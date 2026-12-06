@@ -30,7 +30,7 @@ if errorlevel 1 goto :err
 
 echo [5/5] Dang dong goi file .EXE vao thu muc release\ ...
 set CSC_IDENTITY_AUTO_DISCOVERY=false
-call npx electron-builder --config electron-builder.yml --win
+call npx electron-builder --config electron-builder.yml --win --publish never
 if errorlevel 1 goto :err
 
 echo.

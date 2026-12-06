@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release build-app",
     "lint": "tsc --noEmit",
-    "electron:build": "vite build && node electron/prepare-app.cjs && npx electron-builder --config electron-builder.yml --win"
+    "electron:build": "vite build && node electron/prepare-app.cjs && npx electron-builder --config electron-builder.yml --win --publish never"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
