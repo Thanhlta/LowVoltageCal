@@ -1,17 +1,19 @@
 appId: vn.tanphatlong.lowvoltagecal
 productName: LowVoltageCal
-copyright: Copyright © 2026 Công ty Cổ phần Kỹ thuật Tân Phát Long
+copyright: Copyright 2026 Tan Phat Long Engineering Corp.
+electronVersion: 33.4.11
 npmRebuild: false
+buildDependenciesFromSource: false
 directories:
+  app: build-app
   output: release
 files:
   - dist/**/*
-  - "!dist/assets/aistudio/**/*"
   - electron/**/*
   - package.json
-  - "!node_modules/**/*"
 win:
-  icon: electron/icon.png
+  icon: electron/icon.ico
+  verifyUpdateCodeSignature: false
   target:
     - target: portable
       arch:

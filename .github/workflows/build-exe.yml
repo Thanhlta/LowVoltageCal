@@ -13,6 +13,10 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Enable Windows Developer Mode for symlink extraction
+        shell: cmd
+        run: reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -24,8 +28,11 @@ jobs:
       - name: Build web bundle
         run: npm run build
 
+      - name: Prepare clean Electron app bundle
+        run: node electron/prepare-app.cjs
+
       - name: Install Electron & electron-builder
-        run: npm install -D --legacy-peer-deps electron electron-builder
+        run: npm install -D --legacy-peer-deps electron@33.4.11 electron-builder@24.13.3
 
       - name: Package Windows EXE (Portable + Installer)
         env:
