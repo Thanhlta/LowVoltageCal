@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [1/4] Dang cai dat thu vien web...
-call npm install
+call npm install --legacy-peer-deps
 if errorlevel 1 goto :err
 
 echo [2/4] Dang build giao dien LowVoltageCal...
@@ -21,10 +21,11 @@ call npm run build
 if errorlevel 1 goto :err
 
 echo [3/4] Dang cai dat Electron va electron-builder...
-call npm install --no-save electron electron-builder
+call npm install -D --legacy-peer-deps electron electron-builder
 if errorlevel 1 goto :err
 
 echo [4/4] Dang dong goi file .EXE vao thu muc release\ ...
+set CSC_IDENTITY_AUTO_DISCOVERY=false
 call npx electron-builder --config electron-builder.yml --win
 if errorlevel 1 goto :err
 
