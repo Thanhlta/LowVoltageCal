@@ -17,12 +17,13 @@ import {
   Project,
   SystemCalculationResult,
 } from '../types/electrical';
+import { ensureProjectSubstations } from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
 
 export type SelectionTarget =
-  | { type: 'TRANSFORMER' }
-  | { type: 'GENERATOR' }
-  | { type: 'CAPACITOR' }
+  | { type: 'TRANSFORMER'; substationId: string }
+  | { type: 'GENERATOR'; substationId: string; msbId: string }
+  | { type: 'CAPACITOR'; substationId: string; msbId: string }
   | { type: 'NODE'; nodeId: string };
 
 interface DistributionTreeProps {
@@ -34,7 +35,11 @@ interface DistributionTreeProps {
   onCreateProject: () => void;
   onDeleteProject: (projectId: string) => void;
   onSelectTarget: (target: SelectionTarget) => void;
-  onAddDb: () => void;
+  onAddSubstation: () => void;
+  onDeleteSubstation: (substationId: string) => void;
+  onAddMsb: (substationId: string) => void;
+  onDeleteMsb: (substationId: string, msbId: string) => void;
+  onAddDb: (msbId?: string) => void;
   onAddLoad: (parentId: string) => void;
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -51,6 +56,10 @@ export function DistributionTree({
   onCreateProject,
   onDeleteProject,
   onSelectTarget,
+  onAddSubstation,
+  onDeleteSubstation,
+  onAddMsb,
+  onDeleteMsb,
   onAddDb,
   onAddLoad,
   onDuplicateNode,
@@ -59,12 +68,21 @@ export function DistributionTree({
   onOpenProjectInfo,
 }: DistributionTreeProps) {
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const substations = ensureProjectSubstations(activeProject);
 
   const toggleCollapse = (id: string) => {
     setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const renderNode = (node: DistributionNode, depth: number) => {
+  const renderNode = (
+    node: DistributionNode,
+    depth: number,
+    subId: string,
+    msbId: string,
+    canDeleteMsb: boolean,
+    genEnabledInMsb: boolean,
+    extraMsbHeaderSlot?: React.ReactNode
+  ) => {
     const res = calc.nodesById[node.id];
     const isSelected =
       selection.type === 'NODE' && selection.nodeId === node.id;
@@ -80,7 +98,7 @@ export function DistributionTree({
               ? 'bg-red-50 text-red-900 font-medium'
               : 'text-slate-700 hover:bg-slate-100'
           }`}
-          style={{ paddingLeft: `${depth * 14 + 8}px` }}
+          style={{ paddingLeft: `${depth * 14 + 6}px` }}
           onClick={() => onSelectTarget({ type: 'NODE', nodeId: node.id })}
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -94,7 +112,7 @@ export function DistributionTree({
                 }}
                 className="p-0.5 text-slate-400 hover:text-slate-700 rounded shrink-0"
               >
-                {hasChildren ? (
+                {hasChildren || node.kind === 'MSB' ? (
                   isCollapsed ? (
                     <ChevronRight className="w-3.5 h-3.5" />
                   ) : (
@@ -112,18 +130,22 @@ export function DistributionTree({
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[11px] font-semibold text-slate-500 shrink-0">
+                <span
+                  className={`font-mono text-[11px] font-semibold shrink-0 ${
+                    node.kind === 'MSB' ? 'text-red-700' : 'text-slate-500'
+                  }`}
+                >
                   {node.code}
                 </span>
                 <span className="text-xs truncate">{node.name}</span>
               </div>
               {res && (
-                <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-500">
+                <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-500">
                   <span>{res.activePowerKw.toFixed(1)}kW</span>
                   <span aria-hidden="true">·</span>
                   <span>{res.designCurrentA.toFixed(0)}A</span>
                   {(node.priorityLoad || node.category === 'FIRE_PUMP') &&
-                    calc.generator.enabled && (
+                    genEnabledInMsb && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="text-red-700 font-semibold">MPĐ</span>
@@ -142,6 +164,19 @@ export function DistributionTree({
 
           {/* Actions on hover or selected */}
           <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+            {node.kind === 'MSB' && (
+              <button
+                type="button"
+                title="Thêm tủ phân phối DB vào MSB này"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddDb(msbId);
+                }}
+                className="px-1 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded"
+              >
+                +DB
+              </button>
+            )}
             {isPanel && (
               <button
                 type="button"
@@ -153,6 +188,19 @@ export function DistributionTree({
                 className="p-1 text-slate-500 hover:text-blue-700 hover:bg-blue-100/60 rounded"
               >
                 <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {node.kind === 'MSB' && canDeleteMsb && (
+              <button
+                type="button"
+                title="Xóa tủ tổng MSB này"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteMsb(subId, msbId);
+                }}
+                className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-100/70 rounded"
+              >
+                <Trash2 className="w-3 h-3" />
               </button>
             )}
             {node.kind !== 'MSB' && (
@@ -184,9 +232,15 @@ export function DistributionTree({
           </div>
         </div>
 
-        {!isCollapsed &&
-          hasChildren &&
-          node.children.map((child) => renderNode(child, depth + 1))}
+        {!isCollapsed && (
+          <>
+            {extraMsbHeaderSlot}
+            {hasChildren &&
+              node.children.map((child) =>
+                renderNode(child, depth + 1, subId, msbId, canDeleteMsb, genEnabledInMsb)
+              )}
+          </>
+        )}
       </div>
     );
   };
@@ -230,11 +284,16 @@ export function DistributionTree({
           onChange={(e) => onSelectProject(e.target.value)}
           className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
         >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} ({p.transformer.kva}kVA)
-            </option>
-          ))}
+          {projects.map((p) => {
+            const pSubs = ensureProjectSubstations(p);
+            const totalKva = pSubs.reduce((sum, s) => sum + s.transformer.kva, 0);
+            const prefix = pSubs.length > 1 ? `${pSubs.length} TBA · ` : '';
+            return (
+              <option key={p.id} value={p.id}>
+                {p.name} ({prefix}{totalKva}kVA)
+              </option>
+            );
+          })}
         </select>
 
         <button
@@ -252,119 +311,238 @@ export function DistributionTree({
       </div>
 
       {/* Tree Header & Quick Add */}
-      <div className="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between gap-1.5">
+      <div className="px-3 py-2 border-b border-slate-200 flex items-center justify-between gap-1">
         <span className="text-xs font-semibold text-slate-700 truncate">
-          Cây phân phối
+          Cây phân phối ({substations.length} TBA)
         </span>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onOpenExcelImport}
             title="Nhập danh sách tải từ Excel"
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3 h-3" />
             <span>Excel</span>
           </button>
           <button
             type="button"
-            onClick={onAddDb}
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap shrink-0"
+            onClick={onAddSubstation}
+            title="Thêm Trạm biến áp 22/0.4kV mới"
+            className="inline-flex items-center gap-0.5 px-1.5 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded transition-colors whitespace-nowrap"
           >
             <Plus className="w-3 h-3" />
-            <span>Thêm DB</span>
+            <span>TBA</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddDb()}
+            title="Thêm tủ phân phối nhánh DB"
+            className="inline-flex items-center gap-0.5 px-1.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3" />
+            <span>DB</span>
           </button>
         </div>
       </div>
 
-      {/* Scrollable Tree */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
-        {/* Transformer Root */}
-        <div
-          onClick={() => onSelectTarget({ type: 'TRANSFORMER' })}
-          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded cursor-pointer transition-colors ${
-            selection.type === 'TRANSFORMER'
-              ? 'bg-red-50 text-red-900 font-medium'
-              : 'text-slate-800 hover:bg-slate-100'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Zap className="w-4 h-4 text-red-700 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">
-                {activeProject.transformer.name}
+      {/* Scrollable Multi-Substation Tree */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
+        {substations.map((sub, sIdx) => {
+          const subCalc = calc.substations[sIdx];
+          if (!subCalc) return null;
+          const trSelected =
+            selection.type === 'TRANSFORMER' && selection.substationId === sub.id;
+          const subCollapsed = !!collapsedIds[`sub-${sub.id}`];
+
+          return (
+            <div
+              key={sub.id}
+              className="border border-slate-200/90 rounded-md bg-white overflow-hidden"
+            >
+              {/* Substation Group Bar */}
+              <div className="px-2 py-1.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  onClick={() => toggleCollapse(`sub-${sub.id}`)}
+                  className="flex items-center gap-1 min-w-0 text-left flex-1"
+                >
+                  {subCollapsed ? (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  )}
+                  <span className="font-mono text-[11px] font-bold text-red-700 shrink-0">
+                    {sub.code}
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-700 truncate">
+                    · {sub.transformer.kva}kVA ({sub.msbs.length} MSB)
+                  </span>
+                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onAddMsb(sub.id)}
+                    title={`Thêm tủ tổng MSB vào ${sub.code}`}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100/70 rounded transition-colors"
+                  >
+                    <Plus className="w-2.5 h-2.5" />
+                    <span>MSB</span>
+                  </button>
+                  {substations.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSubstation(sub.id)}
+                      title={`Xóa ${sub.code}`}
+                      className="p-1 text-slate-400 hover:text-rose-700 rounded"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                Mang tải {calc.transformer.loadingPercentAfter.toFixed(1)}% · Ik3{' '}
-                {calc.transformer.ik3SecondaryKa}kA
-              </div>
+
+              {!subCollapsed && (
+                <div className="p-1.5 space-y-1">
+                  {/* Transformer Item */}
+                  <div
+                    onClick={() =>
+                      onSelectTarget({ type: 'TRANSFORMER', substationId: sub.id })
+                    }
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors ${
+                      trSelected
+                        ? 'bg-red-50 text-red-900 font-medium'
+                        : 'text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Zap className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">
+                          {sub.transformer.name}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                          Tải {subCalc.transformer.loadingPercentAfter.toFixed(1)}% · Ik3{' '}
+                          {subCalc.transformer.ik3SecondaryKa}kA
+                        </div>
+                      </div>
+                    </div>
+                    <StatusText status={subCalc.transformer.status} compact />
+                  </div>
+
+                  {/* Each MSB Unit under this Substation */}
+                  {sub.msbs.map((msbUnit, mIdx) => {
+                    const msbCalc = subCalc.msbs[mIdx];
+                    if (!msbCalc) return null;
+                    const capSelected =
+                      selection.type === 'CAPACITOR' &&
+                      selection.substationId === sub.id &&
+                      selection.msbId === msbUnit.id;
+                    const genSelected =
+                      selection.type === 'GENERATOR' &&
+                      selection.substationId === sub.id &&
+                      selection.msbId === msbUnit.id;
+
+                    const msbUtilityItems = (
+                      <div className="ml-4 pl-2 border-l border-slate-200 my-0.5 space-y-0.5">
+                        {/* Capacitor Bank for this MSB */}
+                        <div
+                          onClick={() =>
+                            onSelectTarget({
+                              type: 'CAPACITOR',
+                              substationId: sub.id,
+                              msbId: msbUnit.id,
+                            })
+                          }
+                          className={`flex items-center justify-between gap-2 px-2 py-1 rounded cursor-pointer transition-colors ${
+                            capSelected
+                              ? 'bg-red-50 text-red-900 font-medium'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Gauge className="w-3 h-3 text-slate-600 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-[11px] truncate">
+                                Tủ bù (
+                                {msbCalc.capacitor.enabled
+                                  ? `${msbCalc.capacitor.installedKvar}kVAr`
+                                  : 'Tắt'}
+                                )
+                              </div>
+                              <div className="text-[10px] font-mono tabular-nums text-slate-500">
+                                cosφ {msbCalc.capacitor.cosPhiBefore.toFixed(2)} →{' '}
+                                {msbCalc.capacitor.cosPhiAfter.toFixed(2)}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Generator for this MSB */}
+                        <div
+                          onClick={() =>
+                            onSelectTarget({
+                              type: 'GENERATOR',
+                              substationId: sub.id,
+                              msbId: msbUnit.id,
+                            })
+                          }
+                          className={`flex items-center justify-between gap-2 px-2 py-1 rounded cursor-pointer transition-colors ${
+                            genSelected
+                              ? 'bg-red-50 text-red-900 font-medium'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Power
+                              className={`w-3 h-3 shrink-0 ${
+                                msbCalc.generator.enabled
+                                  ? 'text-red-700'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[11px] truncate">
+                                {msbCalc.generator.enabled
+                                  ? msbCalc.generator.requiresSyncPanel
+                                    ? `MPĐ ${msbCalc.generator.unitCount}×${msbCalc.generator.unitKva}kVA (Hòa)`
+                                    : `MPĐ ${msbCalc.generator.unitKva}kVA`
+                                  : 'MPĐ dự phòng (Tắt)'}
+                              </div>
+                              {msbCalc.generator.enabled && (
+                                <div className="text-[10px] font-mono tabular-nums text-slate-500">
+                                  Tải {msbCalc.generator.loadingPercent}% ·{' '}
+                                  {msbCalc.generator.atsLabel}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          {msbCalc.generator.enabled && (
+                            <StatusText status={msbCalc.generator.status} compact />
+                          )}
+                        </div>
+                      </div>
+                    );
+
+                    return (
+                      <div key={msbUnit.id} className="pt-1 border-t border-slate-100">
+                        {renderNode(
+                          msbUnit.rootMsb,
+                          0,
+                          sub.id,
+                          msbUnit.id,
+                          sub.msbs.length > 1,
+                          msbCalc.generator.enabled,
+                          msbUtilityItems
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-          <StatusText status={calc.transformer.status} compact />
-        </div>
-
-        {/* Backup Generator & Sync Panel / ATS */}
-        <div
-          onClick={() => onSelectTarget({ type: 'GENERATOR' })}
-          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded cursor-pointer transition-colors ${
-            selection.type === 'GENERATOR'
-              ? 'bg-red-50 text-red-900 font-medium'
-              : 'text-slate-800 hover:bg-slate-100'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Power
-              className={`w-4 h-4 shrink-0 ${
-                calc.generator.enabled ? 'text-red-700' : 'text-slate-400'
-              }`}
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">
-                {calc.generator.enabled
-                  ? calc.generator.requiresSyncPanel
-                    ? `MPĐ ${calc.generator.unitCount}×${calc.generator.unitKva}kVA (Hòa ${calc.generator.syncPanelCode})`
-                    : `Máy phát điện ${calc.generator.unitKva}kVA`
-                  : 'Máy phát điện (Chưa bật)'}
-              </div>
-              <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                {calc.generator.enabled
-                  ? `Tải ${calc.generator.loadingPercent}% · ${calc.generator.atsLabel}`
-                  : 'Bấm để cấu hình nguồn dự phòng'}
-              </div>
-            </div>
-          </div>
-          {calc.generator.enabled && (
-            <StatusText status={calc.generator.status} compact />
-          )}
-        </div>
-
-        {/* Capacitor Bank */}
-        <div
-          onClick={() => onSelectTarget({ type: 'CAPACITOR' })}
-          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 ml-3 rounded cursor-pointer transition-colors ${
-            selection.type === 'CAPACITOR'
-              ? 'bg-red-50 text-red-900 font-medium'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Gauge className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs truncate">
-                Tủ bù cos φ ({calc.capacitor.enabled ? `${calc.capacitor.installedKvar}kVAr` : 'Tắt'})
-              </div>
-              <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                {calc.capacitor.cosPhiBefore.toFixed(2)} →{' '}
-                {calc.capacitor.cosPhiAfter.toFixed(2)}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="my-1 border-t border-slate-100" />
-
-        {/* MSB -> DB -> Loads */}
-        {renderNode(activeProject.rootMsb, 0)}
+          );
+        })}
       </div>
     </aside>
   );

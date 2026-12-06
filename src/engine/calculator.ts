@@ -20,13 +20,19 @@ import {
   CableInput,
   CalculatedNodeResult,
   CapacitorCalculation,
+  CapacitorConfig,
   CheckIssue,
   CheckStatus,
   DistributionNode,
   GeneratorCalculation,
   GeneratorConfig,
+  MsbCalculationResult,
+  MsbUnit,
   Project,
+  SubstationCalculationResult,
+  SubstationUnit,
   SystemCalculationResult,
+  SystemTotalsSummary,
   TransformerCalculation,
 } from '../types/electrical';
 
@@ -92,6 +98,31 @@ function formatCableLabel(
   const prefix = runs > 1 ? `${runs}×(` : '';
   const suffix = runs > 1 ? ')' : '';
   return `${prefix}${cable.material}/${cable.insulation} ${cores}${sectionMm2}${pePart}mm²${suffix}`;
+}
+
+/**
+ * Chuẩn hóa danh sách Trạm biến áp & Tủ tổng MSB từ Project (tương thích ngược dự án 1 trạm cũ)
+ */
+export function getNormalizedSubstations(project: Project): SubstationUnit[] {
+  if (project.substations && project.substations.length > 0) {
+    return project.substations;
+  }
+  return [
+    {
+      id: 'sub-1',
+      code: 'TBA-01',
+      name: project.transformer?.name || 'Trạm biến áp TBA-01',
+      transformer: project.transformer,
+      msbs: [
+        {
+          id: project.rootMsb.id,
+          rootMsb: project.rootMsb,
+          capacitor: project.capacitor,
+          generator: project.generator,
+        },
+      ],
+    },
+  ];
 }
 
 /**
@@ -196,6 +227,10 @@ function evaluateSegment(params: {
   kind: 'MSB' | 'DB' | 'LOAD';
   parentId: string | null;
   level: number;
+  substationId: string;
+  substationCode: string;
+  msbId: string;
+  msbCode: string;
   isSinglePhase: boolean;
   isLighting: boolean;
   agg: AggregatedLoad;
@@ -217,6 +252,10 @@ function evaluateSegment(params: {
     kind,
     parentId,
     level,
+    substationId,
+    substationCode,
+    msbId,
+    msbCode,
     isSinglePhase,
     agg,
     cable,
@@ -339,7 +378,6 @@ function evaluateSegment(params: {
       const maxRuns = kind === 'MSB' ? 8 : kind === 'DB' ? 4 : 2;
       for (let runs = 1; runs <= maxRuns; runs++) {
         for (const row of CABLE_TABLE) {
-          // Bỏ qua tiết diện quá nhỏ với dòng lớn khi tự chia mạch
           if (runs > 1 && row.sectionMm2 < 150) continue;
           const candidate = computeCableMetrics(row.sectionMm2, runs);
           const okAmpacity = candidate.correctedAmpacityA >= selectedBreakerInA;
@@ -369,7 +407,7 @@ function evaluateSegment(params: {
   const kappa = 1.02 + 0.98 * Math.exp(-3 * rxRatio);
   const ipkKa = kappa * Math.sqrt(2) * ik3MaxKa;
 
-  // Ngắn mạch 1 pha cực tiểu cuối tuyến (giả sử dây PE/N cùng cỡ hoặc >= 50% pha)
+  // Ngắn mạch 1 pha cực tiểu cuối tuyến
   const rLoop = upstreamImpedance.rOhm + 2 * chosen.rSeg * 1.15;
   const xLoop = upstreamImpedance.xOhm + 2 * chosen.xSeg;
   const zLoop = Math.sqrt(rLoop * rLoop + xLoop * xLoop);
@@ -422,7 +460,7 @@ function evaluateSegment(params: {
     });
   }
 
-  // Kiểm tra cắt từ (magnetic trip) khi ngắn mạch cuối đường dây & tính Lmax theo Ecodial
+  // Kiểm tra cắt từ (magnetic trip) & Lmax (IEC 60364 / Ecodial)
   const magMultiplier =
     selectedBreakerCurve === 'B'
       ? 5
@@ -443,15 +481,14 @@ function evaluateSegment(params: {
     });
   }
 
-  // Lmax theo công thức IEC 60364 / Schneider Ecodial: Lmax = (0.8 * U_phase * S) / (rho * (1 + m) * I_mag)
-  const rho20 = cable.material === 'Cu' ? 0.0225 : 0.036; // Ohm.mm2/m (nhiệt độ sự cố)
+  const rho20 = cable.material === 'Cu' ? 0.0225 : 0.036;
   const effectiveSection = chosen.sectionMm2 * chosen.runs;
   const maxProtectedLengthM =
     magThresholdA > 0
       ? Math.round((0.8 * voltagePhaseV * effectiveSection) / (2 * rho20 * magThresholdA))
       : 999;
 
-  // Kiểm tra phối hợp chọn lọc (Selectivity) với CB cấp trên
+  // Phối hợp chọn lọc (Selectivity)
   let selectivityStatus: 'FULL' | 'PARTIAL' | 'NONE' | 'ROOT' = 'ROOT';
   let selectivityLabel = 'Thiết bị tổng đầu nguồn';
   if (upstreamBreakerInA !== null && upstreamBreakerType !== null) {
@@ -476,7 +513,6 @@ function evaluateSegment(params: {
     }
   }
 
-  // Tra cứu hãng & model thiết bị đóng cắt theo cấu hình
   const effectiveBrand: BreakerBrand =
     breaker.brand && breaker.brand !== 'PROJECT_DEFAULT'
       ? breaker.brand
@@ -499,6 +535,10 @@ function evaluateSegment(params: {
     kind,
     parentId,
     level,
+    substationId,
+    substationCode,
+    msbId,
+    msbCode,
     installedKw: Number(agg.installedKw.toFixed(2)),
     activePowerKw: Number(agg.activeKw.toFixed(2)),
     reactivePowerKvar: Number(agg.reactiveKvar.toFixed(2)),
@@ -549,48 +589,14 @@ function evaluateSegment(params: {
   };
 }
 
-/**
- * Hàm tính toán toàn hệ thống điện hạ thế 22kV/0.4kV
- */
-export function calculateSystem(project: Project): SystemCalculationResult {
-  const { settings, transformer, capacitor, rootMsb } = project;
-  const aggMap: Record<string, AggregatedLoad> = {};
-
-  // 1. Tổng hợp tải ngược từ lá về MSB
-  const msbAgg = aggregateLoads(rootMsb, settings, aggMap);
-
-  // 2. Thông số trở kháng lưới 22kV & Máy biến áp 22/0.4kV (IEC 60909)
-  const uLine = settings.voltageLineV; // 400V
-  const uPhase = settings.voltagePhaseV; // 230V
-  const cMax = 1.05;
-
-  const zGrid = (cMax * uLine * uLine) / (transformer.gridShortCircuitMva * 1e6);
-  const xGrid = 0.995 * zGrid;
-  const rGrid = 0.1 * xGrid;
-
-  const sTrVa = transformer.kva * 1000;
-  const zTr = (transformer.ukPercent / 100) * ((uLine * uLine) / sTrVa);
-  const rTr = (transformer.pkWatts * uLine * uLine) / (sTrVa * sTrVa);
-  const xTr = Math.sqrt(Math.max(0, zTr * zTr - rTr * rTr));
-
-  const rSec = rGrid + rTr;
-  const xSec = xGrid + xTr;
-  const zSec = Math.sqrt(rSec * rSec + xSec * xSec);
-
-  const ik3SecondaryKa = (cMax * uLine) / (Math.sqrt(3) * zSec * 1000);
-  const kappaSec = 1.02 + 0.98 * Math.exp(-3 * (rSec / Math.max(1e-6, xSec)));
-  const ipkSecondaryKa = kappaSec * Math.sqrt(2) * ik3SecondaryKa;
-  const ratedCurrentA = sTrVa / (Math.sqrt(3) * uLine);
-
-  // 3. Tính toán Tủ bù công suất phản kháng (PFC)
-  const pBefore = msbAgg.activeKw;
-  const qBefore = msbAgg.reactiveKvar;
-  const sBefore = msbAgg.apparentKva;
-  const cosBefore = msbAgg.cosPhi;
-
-  let capCalc: CapacitorCalculation;
-  let qAfter = qBefore;
-
+function computeCapacitorForMsb(
+  capacitor: CapacitorConfig,
+  pBefore: number,
+  qBefore: number,
+  cosBefore: number,
+  uLine: number,
+  ik3SecondaryKa: number
+): { capCalc: CapacitorCalculation; qAfter: number } {
   if (capacitor.enabled && pBefore > 0) {
     const tanBefore = qBefore / pBefore;
     const targetCos = Math.max(0.85, Math.min(0.99, capacitor.targetCosPhi));
@@ -602,7 +608,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         ? capacitor.manualSteps
         : Math.max(0, Math.ceil(requiredKvar / stepSize));
     const installedKvar = recommendedSteps * stepSize;
-    qAfter = Math.max(0, qBefore - installedKvar);
+    const qAfter = Math.max(0, qBefore - installedKvar);
 
     const sAfterTmp = Math.sqrt(pBefore * pBefore + qAfter * qAfter);
     const cosAfter = sAfterTmp > 0 ? Math.min(0.999, pBefore / sAfterTmp) : 1;
@@ -610,29 +616,33 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     const breakerInA = pickStandardBreakerIn(capCurrentA * 1.43);
     const breakerIcuKa = pickStandardIcu(ik3SecondaryKa, 'MCCB');
 
-    // Chọn cáp sơ bộ cho tủ bù
-    const capCableTarget = breakerInA;
     const capRow =
-      CABLE_TABLE.find((r) => r.iz0CuXlpe.E * 0.91 >= capCableTarget) ||
+      CABLE_TABLE.find((r) => r.iz0CuXlpe.E * 0.91 >= breakerInA) ||
       CABLE_TABLE[CABLE_TABLE.length - 1];
 
-    capCalc = {
-      enabled: true,
-      requiredKvar: Number(requiredKvar.toFixed(1)),
-      stepSizeKvar: stepSize,
-      recommendedSteps,
-      installedKvar,
-      ratedCurrentA: Number(capCurrentA.toFixed(1)),
-      contactorRatingA: Math.ceil(capCurrentA * 1.43),
-      breakerInA,
-      breakerIcuKa,
-      cableLabel: `Cu/XLPE 3x${capRow.sectionMm2}mm²`,
-      cosPhiBefore: Number(cosBefore.toFixed(3)),
-      cosPhiAfter: Number(cosAfter.toFixed(3)),
-      evnCompliant: cosAfter >= 0.9,
+    return {
+      qAfter,
+      capCalc: {
+        enabled: true,
+        requiredKvar: Number(requiredKvar.toFixed(1)),
+        stepSizeKvar: stepSize,
+        recommendedSteps,
+        installedKvar,
+        ratedCurrentA: Number(capCurrentA.toFixed(1)),
+        contactorRatingA: Math.ceil(capCurrentA * 1.43),
+        breakerInA,
+        breakerIcuKa,
+        cableLabel: `Cu/XLPE 3x${capRow.sectionMm2}mm²`,
+        cosPhiBefore: Number(cosBefore.toFixed(3)),
+        cosPhiAfter: Number(cosAfter.toFixed(3)),
+        evnCompliant: cosAfter >= 0.9,
+      },
     };
-  } else {
-    capCalc = {
+  }
+
+  return {
+    qAfter: qBefore,
+    capCalc: {
       enabled: false,
       requiredKvar: 0,
       stepSizeKvar: capacitor.stepSizeKvar,
@@ -646,144 +656,32 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       cosPhiBefore: Number(cosBefore.toFixed(3)),
       cosPhiAfter: Number(cosBefore.toFixed(3)),
       evnCompliant: cosBefore >= 0.9,
-    };
-  }
-
-  const sAfter = Math.sqrt(pBefore * pBefore + qAfter * qAfter);
-  const cosAfterFinal = sAfter > 0 ? Math.min(0.999, pBefore / sAfter) : 1;
-  const loadingPercentBefore = (sBefore / transformer.kva) * 100;
-  const loadingPercentAfter = (sAfter / transformer.kva) * 100;
-
-  // Tổn thất MBA theo hệ số mang tải sau bù
-  const loadRatio = loadingPercentAfter / 100;
-  const totalLossesKw = (transformer.p0Watts + transformer.pkWatts * loadRatio * loadRatio) / 1000;
-  const efficiencyPercent =
-    pBefore > 0 ? (pBefore / (pBefore + totalLossesKw)) * 100 : 100;
-
-  // 4. Tính tuyến cáp tổng từ MBA -> Tủ MSB (dùng dòng sau bù tại MSB hoặc trước bù tùy vị trí tủ bù; đặt tủ bù tại thanh cái MSB nên cáp MBA->MSB mang dòng sau bù hoặc thiết kế)
-  const msbAfterAgg: AggregatedLoad = {
-    ...msbAgg,
-    reactiveKvar: qAfter,
-    apparentKva: sAfter,
-    cosPhi: cosAfterFinal,
-    designCurrentA: sAfter > 0 ? (sAfter * 1000) / (Math.sqrt(3) * uLine) : 0,
+    },
   };
+}
 
-  const projectBreakerBrand: BreakerBrand = settings.breakerBrand || 'SCHNEIDER';
-
-  const feederResult = evaluateSegment({
-    nodeId: rootMsb.id,
-    code: rootMsb.code,
-    name: rootMsb.name,
-    kind: 'MSB',
-    parentId: null,
-    level: 0,
-    isSinglePhase: false,
-    isLighting: false,
-    agg: msbAfterAgg,
-    cable: transformer.feederCable,
-    breaker: transformer.mainBreaker,
-    upstreamImpedance: { rOhm: rSec, xOhm: xSec },
-    upstreamDropPercent: 0,
-    upstreamBreakerInA: null,
-    upstreamBreakerType: null,
-    voltageLineV: uLine,
-    voltagePhaseV: uPhase,
-    allowedDropPercent: settings.maxDropPowerPercent,
+function computeGeneratorForMsb(params: {
+  genConfig: GeneratorConfig;
+  rootMsb: DistributionNode;
+  aggMap: Record<string, AggregatedLoad>;
+  pBefore: number;
+  qBefore: number;
+  uLine: number;
+  ik3SecondaryKa: number;
+  normalSourceCurrentA: number;
+  projectBreakerBrand: BreakerBrand;
+}): GeneratorCalculation {
+  const {
+    genConfig,
+    rootMsb,
+    aggMap,
+    pBefore,
+    qBefore,
+    uLine,
+    ik3SecondaryKa,
+    normalSourceCurrentA,
     projectBreakerBrand,
-  });
-
-  // Kiểm tra trạng thái MBA
-  const trIssues: CheckIssue[] = [];
-  if (loadingPercentAfter > 100) {
-    trIssues.push({
-      code: 'TR_OVERLOAD',
-      severity: 'FAIL',
-      message: `Máy biến áp quá tải (${loadingPercentAfter.toFixed(1)}% > 100%). Cần nâng công suất MBA.`,
-    });
-  } else if (loadingPercentAfter > 85) {
-    trIssues.push({
-      code: 'TR_HIGH_LOAD',
-      severity: 'WARNING',
-      message: `MBA mang tải cao (${loadingPercentAfter.toFixed(1)}%), ít dự phòng mở rộng (> 85%).`,
-    });
-  }
-  if (!capCalc.evnCompliant && pBefore > 0) {
-    trIssues.push({
-      code: 'COS_PHI_LOW',
-      severity: 'WARNING',
-      message: `Hệ số cos φ (${cosAfterFinal.toFixed(2)}) < 0.90, có nguy cơ bị phạt công suất phản kháng EVN.`,
-    });
-  }
-
-  // 5. Lan truyền tính toán từ thanh cái MSB xuống các tủ DB và lộ phụ tải
-  const nodesById: Record<string, CalculatedNodeResult> = {
-    [rootMsb.id]: feederResult,
-  };
-  const orderedNodes: CalculatedNodeResult[] = [feederResult];
-
-  const traverseDown = (
-    parent: DistributionNode,
-    parentResult: CalculatedNodeResult,
-    level: number
-  ) => {
-    for (const child of parent.children) {
-      const childAgg = aggMap[child.id];
-      const isLighting = child.category === 'LIGHTING';
-      const allowedDrop = isLighting
-        ? settings.maxDropLightingPercent
-        : settings.maxDropPowerPercent;
-
-      const childRes = evaluateSegment({
-        nodeId: child.id,
-        code: child.code,
-        name: child.name,
-        kind: child.kind,
-        parentId: parent.id,
-        level,
-        isSinglePhase: child.phase !== '3P',
-        isLighting,
-        agg: childAgg,
-        cable: child.cable,
-        breaker: child.breaker,
-        upstreamImpedance: {
-          rOhm: parentResult.totalImpedance.rOhm,
-          xOhm: parentResult.totalImpedance.xOhm,
-        },
-        upstreamDropPercent: parentResult.cumulativeDropPercent,
-        upstreamBreakerInA: parentResult.selectedBreakerInA,
-        upstreamBreakerType: parentResult.selectedBreakerType,
-        voltageLineV: uLine,
-        voltagePhaseV: uPhase,
-        allowedDropPercent: allowedDrop,
-        projectBreakerBrand,
-      });
-
-      nodesById[child.id] = childRes;
-      orderedNodes.push(childRes);
-
-      if (child.children.length > 0) {
-        traverseDown(child, childRes, level + 1);
-      }
-    }
-  };
-
-  traverseDown(rootMsb, feederResult, 1);
-
-  // 6. Tính toán Máy phát điện dự phòng, Tủ hòa đồng bộ & ATS (TCVN 9206 / IEC 60364)
-  const genConfig: GeneratorConfig = project.generator || {
-    enabled: false,
-    name: 'Máy phát điện dự phòng',
-    unitCount: 1,
-    unitKva: 250,
-    powerFactor: 0.8,
-    xdPrimePercent: 15,
-    operationMode: 'PRIORITY_ONLY',
-    atsInterlockType: 'ATS_4P',
-    syncPanelCode: 'SYNC-01',
-    cableLengthM: 18,
-    autoSelect: true,
-  };
+  } = params;
 
   const aggregatePriority = (
     node: DistributionNode,
@@ -900,7 +798,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     ? pickGenFeederCable(syncBreakerInA, Math.max(5, Math.round(genCableLen * 0.7)))
     : unitCableLabel;
 
-  const atsTargetA = Math.max(ratedCurrentA, totalRatedCurrentA);
+  const atsTargetA = Math.max(normalSourceCurrentA, totalRatedCurrentA);
   const atsRatingA =
     ATS_RATINGS_A.find((r) => r >= atsTargetA) ||
     ATS_RATINGS_A[ATS_RATINGS_A.length - 1];
@@ -947,7 +845,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     ? worstStatus(genIssues.map((i) => i.severity))
     : 'PASS';
 
-  const generatorCalc: GeneratorCalculation = {
+  return {
     enabled: genConfig.enabled,
     unitCount,
     requiresSyncPanel,
@@ -979,73 +877,402 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     status: genStatus,
     issues: genIssues,
   };
+}
 
-  // Kiểm tra cân bằng pha tại MSB
-  const { L1, L2, L3 } = msbAgg.phaseCurrentsA;
-  const maxPh = Math.max(L1, L2, L3);
-  const minPh = Math.min(L1, L2, L3);
-  const avgPh = (L1 + L2 + L3) / 3;
-  const phaseImbalancePercent = avgPh > 0.1 ? ((maxPh - minPh) / avgPh) * 100 : 0;
+/**
+ * Hàm tính toán toàn hệ thống điện hạ thế 22kV/0.4kV (Hỗ trợ nhiều Trạm BA & nhiều Tủ MSB)
+ */
+export function calculateSystem(project: Project): SystemCalculationResult {
+  const { settings } = project;
+  const substations = getNormalizedSubstations(project);
+  const projectBreakerBrand: BreakerBrand = settings.breakerBrand || 'SCHNEIDER';
 
-  if (phaseImbalancePercent > 15) {
-    trIssues.push({
-      code: 'PHASE_IMBALANCE',
-      severity: 'WARNING',
-      message: `Lệch pha tại thanh cái MSB là ${phaseImbalancePercent.toFixed(1)}% (> 15%). Nên phân bổ lại tải 1 pha.`,
+  const uLine = settings.voltageLineV;
+  const uPhase = settings.voltagePhaseV;
+  const cMax = 1.05;
+
+  const substationResults: SubstationCalculationResult[] = [];
+  const msbsById: Record<string, MsbCalculationResult> = {};
+  const allNodesById: Record<string, CalculatedNodeResult> = {};
+  const allOrderedNodes: CalculatedNodeResult[] = [];
+
+  let totalTransformerKva = 0;
+  let totalInstalledKw = 0;
+  let totalLoadBeforeKw = 0;
+  let totalLoadBeforeKvar = 0;
+  let totalLoadAfterKvar = 0;
+  let totalCapacitorKvar = 0;
+  let totalGenCount = 0;
+  let totalGenKva = 0;
+  let totalMsbCount = 0;
+
+  for (const sub of substations) {
+    const tr = sub.transformer;
+
+    // 1. Trở kháng lưới 22kV & MBA 22/0.4kV (IEC 60909)
+    const zGrid = (cMax * uLine * uLine) / (tr.gridShortCircuitMva * 1e6);
+    const xGrid = 0.995 * zGrid;
+    const rGrid = 0.1 * xGrid;
+
+    const sTrVa = tr.kva * 1000;
+    const zTr = (tr.ukPercent / 100) * ((uLine * uLine) / sTrVa);
+    const rTr = (tr.pkWatts * uLine * uLine) / (sTrVa * sTrVa);
+    const xTr = Math.sqrt(Math.max(0, zTr * zTr - rTr * rTr));
+
+    const rSec = rGrid + rTr;
+    const xSec = xGrid + xTr;
+    const zSec = Math.sqrt(rSec * rSec + xSec * xSec);
+
+    const ik3SecondaryKa = (cMax * uLine) / (Math.sqrt(3) * zSec * 1000);
+    const kappaSec = 1.02 + 0.98 * Math.exp(-3 * (rSec / Math.max(1e-6, xSec)));
+    const ipkSecondaryKa = kappaSec * Math.sqrt(2) * ik3SecondaryKa;
+    const ratedCurrentA = sTrVa / (Math.sqrt(3) * uLine);
+
+    const msbList: MsbUnit[] = sub.msbs;
+    const isSingleMsb = msbList.length === 1;
+    const subMsbResults: MsbCalculationResult[] = [];
+    const subTrIssues: CheckIssue[] = [];
+
+    let subInstalledKw = 0;
+    let subBeforeKw = 0;
+    let subBeforeKvar = 0;
+    let subAfterKvar = 0;
+
+    for (const msbUnit of msbList) {
+      totalMsbCount++;
+      const rootMsb = msbUnit.rootMsb;
+      const aggMap: Record<string, AggregatedLoad> = {};
+
+      // Tổng hợp phụ tải cho riêng MSB này
+      const msbAgg = aggregateLoads(rootMsb, settings, aggMap);
+
+      const pBefore = msbAgg.activeKw;
+      const qBefore = msbAgg.reactiveKvar;
+      const cosBefore = msbAgg.cosPhi;
+
+      // Tính toán Tủ bù của MSB này
+      const { capCalc, qAfter } = computeCapacitorForMsb(
+        msbUnit.capacitor,
+        pBefore,
+        qBefore,
+        cosBefore,
+        uLine,
+        ik3SecondaryKa
+      );
+
+      const sAfter = Math.sqrt(pBefore * pBefore + qAfter * qAfter);
+      const cosAfterFinal = sAfter > 0 ? Math.min(0.999, pBefore / sAfter) : 1;
+
+      const msbAfterAgg: AggregatedLoad = {
+        ...msbAgg,
+        reactiveKvar: qAfter,
+        apparentKva: sAfter,
+        cosPhi: cosAfterFinal,
+        designCurrentA: sAfter > 0 ? (sAfter * 1000) / (Math.sqrt(3) * uLine) : 0,
+      };
+
+      const feederCable = isSingleMsb ? tr.feederCable : rootMsb.cable;
+      const feederBreaker = isSingleMsb ? tr.mainBreaker : rootMsb.breaker;
+
+      const feederResult = evaluateSegment({
+        nodeId: rootMsb.id,
+        code: rootMsb.code,
+        name: rootMsb.name,
+        kind: 'MSB',
+        parentId: null,
+        level: 0,
+        substationId: sub.id,
+        substationCode: sub.code,
+        msbId: msbUnit.id,
+        msbCode: rootMsb.code,
+        isSinglePhase: false,
+        isLighting: false,
+        agg: msbAfterAgg,
+        cable: feederCable,
+        breaker: feederBreaker,
+        upstreamImpedance: { rOhm: rSec, xOhm: xSec },
+        upstreamDropPercent: 0,
+        upstreamBreakerInA: null,
+        upstreamBreakerType: null,
+        voltageLineV: uLine,
+        voltagePhaseV: uPhase,
+        allowedDropPercent: settings.maxDropPowerPercent,
+        projectBreakerBrand,
+      });
+
+      const msbNodesById: Record<string, CalculatedNodeResult> = {
+        [rootMsb.id]: feederResult,
+      };
+      const msbOrderedNodes: CalculatedNodeResult[] = [feederResult];
+
+      const traverseDown = (
+        parent: DistributionNode,
+        parentResult: CalculatedNodeResult,
+        level: number
+      ) => {
+        for (const child of parent.children) {
+          const childAgg = aggMap[child.id];
+          const isLighting = child.category === 'LIGHTING';
+          const allowedDrop = isLighting
+            ? settings.maxDropLightingPercent
+            : settings.maxDropPowerPercent;
+
+          const childRes = evaluateSegment({
+            nodeId: child.id,
+            code: child.code,
+            name: child.name,
+            kind: child.kind,
+            parentId: parent.id,
+            level,
+            substationId: sub.id,
+            substationCode: sub.code,
+            msbId: msbUnit.id,
+            msbCode: rootMsb.code,
+            isSinglePhase: child.phase !== '3P',
+            isLighting,
+            agg: childAgg,
+            cable: child.cable,
+            breaker: child.breaker,
+            upstreamImpedance: {
+              rOhm: parentResult.totalImpedance.rOhm,
+              xOhm: parentResult.totalImpedance.xOhm,
+            },
+            upstreamDropPercent: parentResult.cumulativeDropPercent,
+            upstreamBreakerInA: parentResult.selectedBreakerInA,
+            upstreamBreakerType: parentResult.selectedBreakerType,
+            voltageLineV: uLine,
+            voltagePhaseV: uPhase,
+            allowedDropPercent: allowedDrop,
+            projectBreakerBrand,
+          });
+
+          msbNodesById[child.id] = childRes;
+          msbOrderedNodes.push(childRes);
+
+          if (child.children.length > 0) {
+            traverseDown(child, childRes, level + 1);
+          }
+        }
+      };
+
+      traverseDown(rootMsb, feederResult, 1);
+
+      const genConfig: GeneratorConfig = msbUnit.generator || {
+        enabled: false,
+        name: 'Máy phát điện dự phòng',
+        unitCount: 1,
+        unitKva: 250,
+        powerFactor: 0.8,
+        xdPrimePercent: 15,
+        operationMode: 'PRIORITY_ONLY',
+        atsInterlockType: 'ATS_4P',
+        syncPanelCode: 'SYNC-01',
+        cableLengthM: 18,
+        autoSelect: true,
+      };
+
+      const genCalc = computeGeneratorForMsb({
+        genConfig,
+        rootMsb,
+        aggMap,
+        pBefore,
+        qBefore,
+        uLine,
+        ik3SecondaryKa,
+        normalSourceCurrentA: isSingleMsb
+          ? ratedCurrentA
+          : Math.max(msbAfterAgg.designCurrentA, feederResult.selectedBreakerInA),
+        projectBreakerBrand,
+      });
+
+      // Cân bằng pha tại MSB
+      const { L1, L2, L3 } = msbAgg.phaseCurrentsA;
+      const maxPh = Math.max(L1, L2, L3);
+      const minPh = Math.min(L1, L2, L3);
+      const avgPh = (L1 + L2 + L3) / 3;
+      const msbPhaseImbalance = avgPh > 0.1 ? ((maxPh - minPh) / avgPh) * 100 : 0;
+
+      if (msbPhaseImbalance > 15) {
+        subTrIssues.push({
+          code: 'PHASE_IMBALANCE',
+          severity: 'WARNING',
+          message: `Lệch pha tại thanh cái ${rootMsb.code} là ${msbPhaseImbalance.toFixed(1)}% (> 15%). Nên phân bổ lại tải 1 pha.`,
+        });
+      }
+
+      const msbStatus = worstStatus([
+        ...msbOrderedNodes.map((n) => n.status),
+        ...(genCalc.enabled ? [genCalc.status] : []),
+      ]);
+
+      const msbCalc: MsbCalculationResult = {
+        msbId: msbUnit.id,
+        msbCode: rootMsb.code,
+        msbName: rootMsb.name,
+        substationId: sub.id,
+        substationCode: sub.code,
+        feederResult,
+        capacitor: capCalc,
+        generator: genCalc,
+        nodesById: msbNodesById,
+        orderedNodes: msbOrderedNodes,
+        phaseImbalancePercent: Number(msbPhaseImbalance.toFixed(1)),
+        status: msbStatus,
+      };
+
+      subMsbResults.push(msbCalc);
+      msbsById[msbUnit.id] = msbCalc;
+      Object.assign(allNodesById, msbNodesById);
+      allOrderedNodes.push(...msbOrderedNodes);
+
+      subInstalledKw += msbAgg.installedKw;
+      subBeforeKw += pBefore;
+      subBeforeKvar += qBefore;
+      subAfterKvar += qAfter;
+
+      totalCapacitorKvar += capCalc.enabled ? capCalc.installedKvar : 0;
+      if (genCalc.enabled) {
+        totalGenCount += genCalc.unitCount;
+        totalGenKva += genCalc.totalGenKva;
+      }
+    }
+
+    // Tổng hợp tải cho Trạm biến áp (cộng vector tất cả các tủ MSB thuộc trạm)
+    const subBeforeKva = Math.sqrt(subBeforeKw * subBeforeKw + subBeforeKvar * subBeforeKvar);
+    const subCosBefore =
+      subBeforeKva > 0.001 ? Math.min(0.999, subBeforeKw / subBeforeKva) : 0.9;
+    const subAfterKva = Math.sqrt(subBeforeKw * subBeforeKw + subAfterKvar * subAfterKvar);
+    const subCosAfter =
+      subAfterKva > 0.001 ? Math.min(0.999, subBeforeKw / subAfterKva) : 1;
+
+    const loadingPercentBefore = (subBeforeKva / tr.kva) * 100;
+    const loadingPercentAfter = (subAfterKva / tr.kva) * 100;
+
+    const loadRatio = loadingPercentAfter / 100;
+    const totalLossesKw = (tr.p0Watts + tr.pkWatts * loadRatio * loadRatio) / 1000;
+    const efficiencyPercent =
+      subBeforeKw > 0 ? (subBeforeKw / (subBeforeKw + totalLossesKw)) * 100 : 100;
+
+    if (loadingPercentAfter > 100) {
+      subTrIssues.push({
+        code: 'TR_OVERLOAD',
+        severity: 'FAIL',
+        message: `${sub.code}: Máy biến áp quá tải (${loadingPercentAfter.toFixed(1)}% > 100%). Cần nâng công suất MBA.`,
+      });
+    } else if (loadingPercentAfter > 85) {
+      subTrIssues.push({
+        code: 'TR_HIGH_LOAD',
+        severity: 'WARNING',
+        message: `${sub.code}: MBA mang tải cao (${loadingPercentAfter.toFixed(1)}%), ít dự phòng mở rộng (> 85%).`,
+      });
+    }
+    if (subCosAfter < 0.9 && subBeforeKw > 0) {
+      subTrIssues.push({
+        code: 'COS_PHI_LOW',
+        severity: 'WARNING',
+        message: `${sub.code}: Hệ số cos φ (${subCosAfter.toFixed(2)}) < 0.90, có nguy cơ bị phạt công suất phản kháng EVN.`,
+      });
+    }
+
+    const trStatus = worstStatus([
+      ...subTrIssues.map((i) => i.severity),
+      ...subMsbResults.map((m) => m.feederResult.status),
+    ]);
+
+    const primaryFeeder = subMsbResults[0].feederResult;
+
+    const transformerCalc: TransformerCalculation = {
+      ratedCurrentA: Number(ratedCurrentA.toFixed(1)),
+      rTransformerOhm: Number(rTr.toFixed(5)),
+      xTransformerOhm: Number(xTr.toFixed(5)),
+      zTransformerOhm: Number(zTr.toFixed(5)),
+      rGridOhm: Number(rGrid.toFixed(5)),
+      xGridOhm: Number(xGrid.toFixed(5)),
+      ik3SecondaryKa: Number(ik3SecondaryKa.toFixed(2)),
+      ipkSecondaryKa: Number(ipkSecondaryKa.toFixed(2)),
+      loadBeforeKva: Number(subBeforeKva.toFixed(2)),
+      loadBeforeKw: Number(subBeforeKw.toFixed(2)),
+      loadBeforeKvar: Number(subBeforeKvar.toFixed(2)),
+      cosPhiBefore: Number(subCosBefore.toFixed(3)),
+      loadingPercentBefore: Number(loadingPercentBefore.toFixed(1)),
+      loadAfterKva: Number(subAfterKva.toFixed(2)),
+      loadAfterKw: Number(subBeforeKw.toFixed(2)),
+      loadAfterKvar: Number(subAfterKvar.toFixed(2)),
+      cosPhiAfter: Number(subCosAfter.toFixed(3)),
+      loadingPercentAfter: Number(loadingPercentAfter.toFixed(1)),
+      totalLossesKw: Number(totalLossesKw.toFixed(2)),
+      efficiencyPercent: Number(efficiencyPercent.toFixed(2)),
+      feederResult: primaryFeeder,
+      status: trStatus,
+      issues: subTrIssues,
+    };
+
+    const subStatus = worstStatus([
+      trStatus,
+      ...subMsbResults.map((m) => m.status),
+    ]);
+
+    substationResults.push({
+      substationId: sub.id,
+      substationCode: sub.code,
+      substationName: sub.name,
+      transformer: transformerCalc,
+      msbs: subMsbResults,
+      status: subStatus,
     });
-  }
 
-  const trStatus = worstStatus([...trIssues.map((i) => i.severity), feederResult.status]);
+    totalTransformerKva += tr.kva;
+    totalInstalledKw += subInstalledKw;
+    totalLoadBeforeKw += subBeforeKw;
+    totalLoadBeforeKvar += subBeforeKvar;
+    totalLoadAfterKvar += subAfterKvar;
+  }
 
   let totalPassCount = 0;
   let totalWarningCount = 0;
   let totalFailCount = 0;
 
-  for (const n of orderedNodes) {
+  for (const n of allOrderedNodes) {
     if (n.status === 'PASS') totalPassCount++;
     else if (n.status === 'WARNING') totalWarningCount++;
     else totalFailCount++;
   }
 
-  const overallStatus = worstStatus([
-    trStatus,
-    ...(genConfig.enabled ? [genStatus] : []),
-    ...orderedNodes.map((n) => n.status),
-  ]);
+  const overallStatus = worstStatus(substationResults.map((s) => s.status));
 
-  const transformerCalc: TransformerCalculation = {
-    ratedCurrentA: Number(ratedCurrentA.toFixed(1)),
-    rTransformerOhm: Number(rTr.toFixed(5)),
-    xTransformerOhm: Number(xTr.toFixed(5)),
-    zTransformerOhm: Number(zTr.toFixed(5)),
-    rGridOhm: Number(rGrid.toFixed(5)),
-    xGridOhm: Number(xGrid.toFixed(5)),
-    ik3SecondaryKa: Number(ik3SecondaryKa.toFixed(2)),
-    ipkSecondaryKa: Number(ipkSecondaryKa.toFixed(2)),
-    loadBeforeKva: Number(sBefore.toFixed(2)),
-    loadBeforeKw: Number(pBefore.toFixed(2)),
-    loadBeforeKvar: Number(qBefore.toFixed(2)),
-    cosPhiBefore: Number(cosBefore.toFixed(3)),
-    loadingPercentBefore: Number(loadingPercentBefore.toFixed(1)),
-    loadAfterKva: Number(sAfter.toFixed(2)),
-    loadAfterKw: Number(pBefore.toFixed(2)),
-    loadAfterKvar: Number(qAfter.toFixed(2)),
-    cosPhiAfter: Number(cosAfterFinal.toFixed(3)),
-    loadingPercentAfter: Number(loadingPercentAfter.toFixed(1)),
-    totalLossesKw: Number(totalLossesKw.toFixed(2)),
-    efficiencyPercent: Number(efficiencyPercent.toFixed(2)),
-    feederResult,
-    status: trStatus,
-    issues: trIssues,
+  const totalLoadBeforeKva = Math.sqrt(
+    totalLoadBeforeKw * totalLoadBeforeKw + totalLoadBeforeKvar * totalLoadBeforeKvar
+  );
+  const totalLoadAfterKva = Math.sqrt(
+    totalLoadBeforeKw * totalLoadBeforeKw + totalLoadAfterKvar * totalLoadAfterKvar
+  );
+
+  const totals: SystemTotalsSummary = {
+    substationCount: substationResults.length,
+    msbCount: totalMsbCount,
+    totalTransformerKva,
+    totalInstalledKw: Number(totalInstalledKw.toFixed(2)),
+    totalLoadBeforeKw: Number(totalLoadBeforeKw.toFixed(2)),
+    totalLoadBeforeKva: Number(totalLoadBeforeKva.toFixed(2)),
+    totalLoadAfterKva: Number(totalLoadAfterKva.toFixed(2)),
+    totalCapacitorKvar,
+    totalGenCount,
+    totalGenKva,
   };
 
+  const primarySub = substationResults[0];
+  const primaryMsb = primarySub.msbs[0];
+
   return {
-    transformer: transformerCalc,
-    capacitor: capCalc,
-    generator: generatorCalc,
-    nodesById,
-    orderedNodes,
-    phaseImbalancePercent: Number(phaseImbalancePercent.toFixed(1)),
+    transformer: primarySub.transformer,
+    capacitor: primaryMsb.capacitor,
+    generator: primaryMsb.generator,
+    substations: substationResults,
+    msbsById,
+    totals,
+    nodesById: allNodesById,
+    orderedNodes: allOrderedNodes,
+    phaseImbalancePercent: primaryMsb.phaseImbalancePercent,
     overallStatus,
     totalPassCount,
     totalWarningCount,

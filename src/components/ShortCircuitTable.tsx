@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { Project, SystemCalculationResult } from '../types/electrical';
 import { SelectionTarget } from './DistributionTree';
 import { StatusText } from './StatusText';
@@ -14,12 +15,33 @@ export function ShortCircuitTable({
   selection,
   onSelectTarget,
 }: ShortCircuitTableProps) {
-  const tr = calc.transformer;
-  const msbNode = calc.orderedNodes[0];
+  const isMultiScope = calc.totals.msbCount > 1;
+  const firstMsb = calc.substations[0]?.msbs[0];
+  const [selectedMsbId, setSelectedMsbId] = useState<string>(
+    firstMsb?.msbId ?? ''
+  );
+  const [tableScope, setTableScope] = useState<'ALL' | 'SELECTED'>('ALL');
+
+  const activeMsb =
+    calc.msbsById[selectedMsbId] ?? firstMsb;
+  const activeSub =
+    calc.substations.find((s) => s.substationId === activeMsb?.substationId) ??
+    calc.substations[0];
+
+  const tr = activeSub.transformer;
+  const msbNode = activeMsb?.feederResult ?? calc.orderedNodes[0];
   const l1 = msbNode?.phaseCurrentsA.L1 ?? 0;
   const l2 = msbNode?.phaseCurrentsA.L2 ?? 0;
   const l3 = msbNode?.phaseCurrentsA.L3 ?? 0;
   const maxPhase = Math.max(1, l1, l2, l3);
+  const imbalance = activeMsb?.phaseImbalancePercent ?? calc.phaseImbalancePercent;
+
+  const displayedRows = useMemo(() => {
+    if (!isMultiScope || tableScope === 'ALL' || !activeMsb) {
+      return calc.orderedNodes;
+    }
+    return calc.orderedNodes.filter((r) => r.msbId === activeMsb.msbId);
+  }, [calc.orderedNodes, isMultiScope, tableScope, activeMsb]);
 
   return (
     <div className="h-full flex flex-col bg-white overflow-hidden">
@@ -28,15 +50,46 @@ export function ShortCircuitTable({
         <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Tính toán Ngắn mạch (IEC 60909), Sụt áp & Phối hợp Chọn lọc
+              Tính toán Ngắn mạch (IEC 60909), Sụt áp &amp; Phối hợp Chọn lọc
             </h2>
             <p className="text-xs text-slate-500">
               Kiểm tra dòng cắt Icu, dòng ngắn mạch 1 pha cực tiểu Ik1 min, chiều dài bảo vệ Lmax và ổn định nhiệt cáp Smin
             </p>
           </div>
-          <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+            {isMultiScope && (
+              <div className="flex items-center gap-2 font-sans">
+                <select
+                  value={activeMsb?.msbId ?? ''}
+                  onChange={(e) => setSelectedMsbId(e.target.value)}
+                  className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded text-slate-800"
+                >
+                  {calc.substations.map((sub) =>
+                    sub.msbs.map((msb) => (
+                      <option key={msb.msbId} value={msb.msbId}>
+                        {sub.substationCode} · {msb.msbCode}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTableScope((prev) => (prev === 'ALL' ? 'SELECTED' : 'ALL'))
+                  }
+                  className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+                    tableScope === 'SELECTED'
+                      ? 'bg-red-700 text-white border-red-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {tableScope === 'SELECTED' ? 'Đang lọc MSB này' : 'Hiện tất cả'}
+                </button>
+              </div>
+            )}
             <span>
-              Z_lưới: {(tr.rGridOhm * 1000).toFixed(2)} + j{(tr.xGridOhm * 1000).toFixed(2)} mΩ
+              Z_lưới ({activeSub.substationCode}): {(tr.rGridOhm * 1000).toFixed(2)} + j
+              {(tr.xGridOhm * 1000).toFixed(2)} mΩ
             </span>
             <span className="text-slate-300">|</span>
             <span>
@@ -50,15 +103,15 @@ export function ShortCircuitTable({
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-3 border-t border-slate-200">
           <div className="flex flex-col justify-center">
             <span className="text-[11px] font-medium text-slate-500">
-              Cân bằng pha tại thanh cái MSB
+              Cân bằng pha tại thanh cái {activeMsb?.msbCode ?? 'MSB'}
             </span>
             <span
               className={`text-sm font-mono tabular-nums font-semibold ${
-                calc.phaseImbalancePercent > 15 ? 'text-amber-700' : 'text-emerald-700'
+                imbalance > 15 ? 'text-amber-700' : 'text-emerald-700'
               }`}
             >
-              Độ lệch pha: {calc.phaseImbalancePercent}%{' '}
-              {calc.phaseImbalancePercent <= 15 ? '(● Đạt ≤ 15%)' : '(▲ Lệch cao)'}
+              Độ lệch pha: {imbalance}%{' '}
+              {imbalance <= 15 ? '(● Đạt ≤ 15%)' : '(▲ Lệch cao)'}
             </span>
           </div>
           {[
@@ -87,6 +140,9 @@ export function ShortCircuitTable({
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 z-10">
             <tr className="text-[11px] font-semibold text-slate-600">
+              {isMultiScope && (
+                <th className="py-2.5 px-3 whitespace-nowrap">Trạm / MSB</th>
+              )}
               <th className="py-2.5 px-3 whitespace-nowrap">Mã lộ</th>
               <th className="py-2.5 px-3 whitespace-nowrap">Tên mạch / Tủ</th>
               <th className="py-2.5 px-3 text-right whitespace-nowrap">Z tổng (mΩ)</th>
@@ -103,7 +159,7 @@ export function ShortCircuitTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-xs">
-            {calc.orderedNodes.map((row) => {
+            {displayedRows.map((row) => {
               const isSelected =
                 selection.type === 'NODE' && selection.nodeId === row.nodeId;
               const icuFail = row.selectedBreakerIcuKa < row.upstreamIk3Ka;
@@ -115,6 +171,11 @@ export function ShortCircuitTable({
                     isSelected ? 'bg-red-50/75' : 'hover:bg-slate-50'
                   }`}
                 >
+                  {isMultiScope && (
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {row.substationCode} · {row.msbCode}
+                    </td>
+                  )}
                   <td className="py-2.5 px-3 font-mono font-semibold text-slate-700 whitespace-nowrap">
                     {row.code}
                   </td>

@@ -13,6 +13,7 @@ import {
   Project,
   SystemCalculationResult,
 } from '../types/electrical';
+import { ensureProjectSubstations } from './treeHelpers';
 
 export interface ExcelColumnSpec {
   key: string;
@@ -953,13 +954,14 @@ export async function exportProjectToXlsx(
   wb.creator = project.engineer || 'LowVoltageCal';
   wb.created = new Date();
 
+  const substations = ensureProjectSubstations(project);
   const brandLabel =
     BREAKER_BRAND_LABELS[project.settings.breakerBrand || 'SCHNEIDER'];
 
   // ==================== SHEET 1: THÔNG TIN DỰ ÁN, MBA & TỦ BÙ ====================
   const ws1 = wb.addWorksheet('Thong_tin_MBA_va_Tu_bu');
   ws1.columns = [
-    { width: 34 },
+    { width: 38 },
     { width: 16 },
     { width: 15 },
     { width: 13 },
@@ -968,10 +970,10 @@ export async function exportProjectToXlsx(
     { width: 16 },
     { width: 18 },
     { width: 16 },
-    { width: 22 },
+    { width: 24 },
   ];
 
-  // Rows 1-3: TPLCONS-style Logo + Red Company Name Header Block (A1:B3 logo = 50 chars ~ 360px)
+  // Rows 1-3: TPLCONS-style Logo + Red Company Name Header Block
   await addHeaderBannerBlock(wb, ws1, project, 2, 10, 350);
 
   ws1.getRow(4).height = 8;
@@ -1001,8 +1003,8 @@ export async function exportProjectToXlsx(
     [
       'Tiêu chuẩn áp dụng:',
       project.settings.standardLabel,
-      'Hãng CB mặc định:',
-      brandLabel,
+      'Cấu hình hệ thống:',
+      `${calc.totals.substationCount} Trạm BA · ${calc.totals.msbCount} Tủ MSB · ${brandLabel}`,
     ],
   ];
 
@@ -1077,76 +1079,124 @@ export async function exportProjectToXlsx(
     c.border = HEADER_BORDER;
   });
 
-  const trRowVals = [
-    project.transformer.name,
-    project.transformer.type === 'OIL' ? 'MBA Dầu' : 'MBA Khô',
-    `${project.transformer.kva} kVA`,
-    project.transformer.ukPercent,
-    calc.transformer.ratedCurrentA,
-    calc.transformer.loadAfterKw,
-    calc.transformer.loadBeforeKva,
-    calc.transformer.loadAfterKva,
-    `${calc.transformer.cosPhiBefore} → ${calc.transformer.cosPhiAfter}`,
-    `${calc.transformer.loadingPercentAfter}% (Ik3=${calc.transformer.ik3SecondaryKa}kA)`,
-  ];
-  const trDataRow = ws1.getRow(13);
-  trDataRow.height = 24;
-  trRowVals.forEach((v, i) => {
-    const c = trDataRow.getCell(i + 1);
-    c.value = v;
-    c.font = { name: 'Calibri', size: 10.5, bold: i === 0 || i === 9, color: { argb: 'FF0F172A' } };
-    c.border = THIN_BORDER;
-    c.alignment = {
-      vertical: 'middle',
-      horizontal: i >= 3 && i <= 7 ? 'right' : i === 0 ? 'left' : 'center',
-    };
-  });
-
-  let nextRow = 14;
-  if (calc.capacitor.enabled) {
-    const capRowVals = [
-      `Tủ bù tự động (${calc.capacitor.recommendedSteps} × ${calc.capacitor.stepSizeKvar} kVAr)`,
-      'Tủ bù PFC',
-      `${calc.capacitor.installedKvar} kVAr`,
-      '—',
-      calc.capacitor.ratedCurrentA,
-      '—',
-      '—',
-      `MCCB ${calc.capacitor.breakerInA}A`,
-      `${calc.capacitor.cosPhiBefore} → ${calc.capacitor.cosPhiAfter}`,
-      calc.capacitor.evnCompliant ? 'Đạt chuẩn EVN (≥0.90)' : 'Chưa đạt (<0.90)',
+  let nextRow = 13;
+  for (const subCalc of calc.substations) {
+    const subCfg =
+      substations.find((s) => s.id === subCalc.substationId) ?? substations[0];
+    const tr = subCalc.transformer;
+    const trRowVals = [
+      `[${subCalc.substationCode}] ${subCfg.transformer.name}`,
+      subCfg.transformer.type === 'OIL' ? 'MBA Dầu' : 'MBA Khô',
+      `${subCfg.transformer.kva} kVA`,
+      subCfg.transformer.ukPercent,
+      tr.ratedCurrentA,
+      tr.loadAfterKw,
+      tr.loadBeforeKva,
+      tr.loadAfterKva,
+      `${tr.cosPhiBefore} → ${tr.cosPhiAfter}`,
+      `${tr.loadingPercentAfter}% (Ik3=${tr.ik3SecondaryKa}kA)`,
     ];
-    const capDataRow = ws1.getRow(nextRow);
-    capDataRow.height = 24;
-    capRowVals.forEach((v, i) => {
-      const c = capDataRow.getCell(i + 1);
+    const trDataRow = ws1.getRow(nextRow++);
+    trDataRow.height = 24;
+    trRowVals.forEach((v, i) => {
+      const c = trDataRow.getCell(i + 1);
       c.value = v;
-      c.font = {
-        name: 'Calibri',
-        size: 10.5,
-        bold: i === 9,
-        color: {
-          argb:
-            i === 9
-              ? calc.capacitor.evnCompliant
-                ? 'FF15803D'
-                : 'FFB91C1C'
-              : 'FF0F172A',
-        },
-      };
-      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      c.font = { name: 'Calibri', size: 10.5, bold: i === 0 || i === 9, color: { argb: 'FF0F172A' } };
       c.border = THIN_BORDER;
       c.alignment = {
         vertical: 'middle',
-        horizontal: i === 4 ? 'right' : i === 0 ? 'left' : 'center',
+        horizontal: i >= 3 && i <= 7 ? 'right' : i === 0 ? 'left' : 'center',
       };
     });
-    nextRow++;
+
+    for (const msbCalc of subCalc.msbs) {
+      const cap = msbCalc.capacitor;
+      if (!cap.enabled) continue;
+      const capRowVals = [
+        `[${subCalc.substationCode} · ${msbCalc.msbCode}] Tủ bù (${cap.recommendedSteps} × ${cap.stepSizeKvar} kVAr)`,
+        'Tủ bù PFC',
+        `${cap.installedKvar} kVAr`,
+        '—',
+        cap.ratedCurrentA,
+        '—',
+        '—',
+        `MCCB ${cap.breakerInA}A`,
+        `${cap.cosPhiBefore} → ${cap.cosPhiAfter}`,
+        cap.evnCompliant ? 'Đạt chuẩn EVN (≥0.90)' : 'Chưa đạt (<0.90)',
+      ];
+      const capDataRow = ws1.getRow(nextRow++);
+      capDataRow.height = 24;
+      capRowVals.forEach((v, i) => {
+        const c = capDataRow.getCell(i + 1);
+        c.value = v;
+        c.font = {
+          name: 'Calibri',
+          size: 10.5,
+          bold: i === 9,
+          color: {
+            argb:
+              i === 9
+                ? cap.evnCompliant
+                  ? 'FF15803D'
+                  : 'FFB91C1C'
+                : 'FF0F172A',
+          },
+        };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+        c.border = THIN_BORDER;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal: i === 4 ? 'right' : i === 0 ? 'left' : 'center',
+        };
+      });
+    }
   }
 
-  // Section 2 on Sheet 1: Backup Generator, Sync Panel & ATS
-  if (calc.generator.enabled) {
-    const g = calc.generator;
+  if (calc.totals.substationCount > 1) {
+    const sumRowVals = [
+      `Tổng toàn hệ thống (${calc.totals.substationCount} Trạm BA · ${calc.totals.msbCount} Tủ MSB)`,
+      'Tổng cộng',
+      `${calc.totals.totalTransformerKva} kVA`,
+      '—',
+      '—',
+      calc.totals.totalLoadBeforeKw,
+      calc.totals.totalLoadBeforeKva,
+      calc.totals.totalLoadAfterKva,
+      `Tổng bù: ${calc.totals.totalCapacitorKvar} kVAr`,
+      project.busCouplerEnabled ? 'Có liên lạc thanh cái N.O.' : 'Vận hành độc lập',
+    ];
+    const sumRow = ws1.getRow(nextRow++);
+    sumRow.height = 24;
+    sumRowVals.forEach((v, i) => {
+      const c = sumRow.getCell(i + 1);
+      c.value = v;
+      c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFB91C1C' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF2F2' } };
+      c.border = THIN_BORDER;
+      c.alignment = {
+        vertical: 'middle',
+        horizontal: i >= 5 && i <= 7 ? 'right' : i === 0 ? 'left' : 'center',
+      };
+    });
+  }
+
+  // Section 2 on Sheet 1: Backup Generator, Sync Panel & ATS across all MSBs
+  const enabledGenEntries = calc.substations.flatMap((subCalc) => {
+    const subCfg =
+      substations.find((s) => s.id === subCalc.substationId) ?? substations[0];
+    return subCalc.msbs
+      .filter((m) => m.generator.enabled)
+      .map((msbCalc) => ({
+        subCode: subCalc.substationCode,
+        msbCode: msbCalc.msbCode,
+        genCalc: msbCalc.generator,
+        genCfg:
+          subCfg.msbs.find((m) => m.id === msbCalc.msbId)?.generator ??
+          project.generator,
+      }));
+  });
+
+  if (enabledGenEntries.length > 0) {
     ws1.getRow(nextRow).height = 10;
     nextRow++;
 
@@ -1181,12 +1231,15 @@ export async function exportProjectToXlsx(
     });
     nextRow++;
 
-    const genRows: Array<{ vals: (string | number)[]; status?: string }> = [
-      {
+    const genRows: Array<{ vals: (string | number)[]; status?: string }> = [];
+    for (const entry of enabledGenEntries) {
+      const g = entry.genCalc;
+      const prefix = `[${entry.subCode} · ${entry.msbCode}] `;
+      genRows.push({
         vals: [
-          project.generator.name,
+          `${prefix}${entry.genCfg.name}`,
           `${g.unitCount} × ${g.unitKva} kVA (${
-            project.generator.operationMode === 'PRIORITY_ONLY'
+            entry.genCfg.operationMode === 'PRIORITY_ONLY'
               ? 'Tải ưu tiên'
               : 'Toàn bộ tải'
           })`,
@@ -1200,41 +1253,41 @@ export async function exportProjectToXlsx(
           g.status === 'PASS' ? 'Đạt' : g.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt',
         ],
         status: g.status,
-      },
-    ];
+      });
 
-    if (g.requiresSyncPanel) {
+      if (g.requiresSyncPanel) {
+        genRows.push({
+          vals: [
+            `${prefix}Tủ hòa đồng bộ (${g.syncPanelCode})`,
+            `Hòa song song ${g.unitCount} tổ MPĐ`,
+            `${g.totalGenKva} kVA`,
+            g.totalRatedCurrentA,
+            g.requiredKw,
+            g.requiredKva,
+            'Thanh cái tổng tủ hòa',
+            `${g.ik3TotalKa} kA`,
+            `${g.syncBreakerLabel} · ${g.syncCableLabel}`,
+            'Đồng bộ đa máy',
+          ],
+        });
+      }
+
       genRows.push({
         vals: [
-          `Tủ hòa đồng bộ (${g.syncPanelCode})`,
-          `Hòa song song ${g.unitCount} tổ MPĐ`,
-          `${g.totalGenKva} kVA`,
-          g.totalRatedCurrentA,
-          g.requiredKw,
-          g.requiredKva,
-          'Thanh cái tổng tủ hòa',
-          `${g.ik3TotalKa} kA`,
-          `${g.syncBreakerLabel} · ${g.syncCableLabel}`,
-          'Đồng bộ đa máy',
+          `${prefix}Tủ chuyển nguồn tự động (${g.atsLabel})`,
+          `Chuyển nguồn MBA ↔ ${g.requiresSyncPanel ? g.syncPanelCode : 'MPĐ'}`,
+          `Khung ${g.atsRatingA} A`,
+          g.atsRatingA,
+          '—',
+          '—',
+          'Liên động cơ & điện',
+          '—',
+          `${g.atsLabel} (${g.unitBreakerModel})`,
+          'Đạt',
         ],
+        status: 'PASS',
       });
     }
-
-    genRows.push({
-      vals: [
-        `Tủ chuyển nguồn tự động (${g.atsLabel})`,
-        `Chuyển nguồn MBA ↔ ${g.requiresSyncPanel ? g.syncPanelCode : 'MPĐ'}`,
-        `Khung ${g.atsRatingA} A`,
-        g.atsRatingA,
-        '—',
-        '—',
-        'Liên động cơ & điện',
-        '—',
-        `${g.atsLabel} (${g.unitBreakerModel})`,
-        'Đạt',
-      ],
-      status: 'PASS',
-    });
 
     genRows.forEach((item, idx) => {
       const r = ws1.getRow(nextRow++);
@@ -1282,50 +1335,54 @@ export async function exportProjectToXlsx(
   });
 
   ws2.columns = [
-    { width: 12 }, // Mã lộ
-    { width: 34 }, // Tên
-    { width: 12 }, // Cấp
-    { width: 12 }, // P đặt
-    { width: 12 }, // P tt
-    { width: 12 }, // Q tt
-    { width: 12 }, // S tt
-    { width: 10 }, // cos phi
-    { width: 11 }, // Ib
-    { width: 28 }, // Cáp chọn
-    { width: 11 }, // Iz
-    { width: 24 }, // CB chọn
-    { width: 15 }, // Hãng CB
-    { width: 24 }, // Model
-    { width: 24 }, // Chọn lọc
-    { width: 12 }, // dU đoạn
-    { width: 12 }, // dU tổng
-    { width: 12 }, // Ik3
-    { width: 12 }, // Ik1 min
-    { width: 11 }, // Lmax
-    { width: 12 }, // Smin
-    { width: 14 }, // Trạng thái
+    { width: 17 }, // 0: Trạm / MSB
+    { width: 12 }, // 1: Mã lộ
+    { width: 34 }, // 2: Tên
+    { width: 12 }, // 3: Cấp
+    { width: 12 }, // 4: P đặt
+    { width: 12 }, // 5: P tt
+    { width: 12 }, // 6: Q tt
+    { width: 12 }, // 7: S tt
+    { width: 10 }, // 8: cos phi
+    { width: 11 }, // 9: Ib
+    { width: 28 }, // 10: Cáp chọn
+    { width: 11 }, // 11: Iz
+    { width: 24 }, // 12: CB chọn
+    { width: 15 }, // 13: Hãng CB
+    { width: 24 }, // 14: Model
+    { width: 24 }, // 15: Chọn lọc
+    { width: 12 }, // 16: dU đoạn
+    { width: 12 }, // 17: dU tổng
+    { width: 12 }, // 18: Ik3
+    { width: 12 }, // 19: Ik1 min
+    { width: 11 }, // 20: Lmax
+    { width: 12 }, // 21: Smin
+    { width: 14 }, // 22: Trạng thái
   ];
 
-  // Rows 1-3: TPLCONS-style Logo + Red Company Name Header Block (A1:C3 logo = 58 chars ~ 410px)
-  await addHeaderBannerBlock(wb, ws2, project, 3, 22, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 23, 400);
 
   ws2.getRow(4).height = 8;
 
-  ws2.mergeCells('A5:V5');
+  ws2.mergeCells('A5:W5');
   const s2Title = ws2.getCell('A5');
-  s2Title.value = `BẢNG TỔNG HỢP PHỤ TẢI, CHỌN CÁP, THIẾT BỊ ĐÓNG CẮT, SỤT ÁP & NGẮN MẠCH — MBA ${project.transformer.kva} kVA (Mang tải ${calc.transformer.loadingPercentAfter}%)${
-    calc.generator.enabled
-      ? ` · MPĐ ${calc.generator.unitCount}×${calc.generator.unitKva} kVA${
-          calc.generator.requiresSyncPanel ? ` · Tủ hòa ${calc.generator.syncPanelCode}` : ''
-        }`
-      : ''
-  }`;
+  s2Title.value =
+    calc.totals.substationCount > 1 || calc.totals.msbCount > 1
+      ? `BẢNG TỔNG HỢP PHỤ TẢI, CHỌN CÁP, THIẾT BỊ ĐÓNG CẮT, SỤT ÁP & NGẮN MẠCH — ${calc.totals.substationCount} Trạm BA (${calc.totals.totalTransformerKva} kVA) · ${calc.totals.msbCount} Tủ MSB · Phụ tải sau bù ${calc.totals.totalLoadAfterKva} kVA`
+      : `BẢNG TỔNG HỢP PHỤ TẢI, CHỌN CÁP, THIẾT BỊ ĐÓNG CẮT, SỤT ÁP & NGẮN MẠCH — MBA ${project.transformer.kva} kVA (Mang tải ${calc.transformer.loadingPercentAfter}%)${
+          calc.generator.enabled
+            ? ` · MPĐ ${calc.generator.unitCount}×${calc.generator.unitKva} kVA${
+                calc.generator.requiresSyncPanel ? ` · Tủ hòa ${calc.generator.syncPanelCode}` : ''
+              }`
+            : ''
+        }`;
   s2Title.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FFFFFFFF' } };
   s2Title.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB91C1C' } };
   s2Title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   ws2.getRow(5).height = 24;
 
   const s2Headers = [
+    'Trạm / MSB',
     'Mã lộ',
     'Tên tủ / Phụ tải',
     'Cấp',
@@ -1371,6 +1428,7 @@ export async function exportProjectToXlsx(
       row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
 
     const vals = [
+      `${row.substationCode} · ${row.msbCode}`,
       row.code,
       row.name,
       kindLabel,
@@ -1400,7 +1458,7 @@ export async function exportProjectToXlsx(
       cell.value = v;
       cell.border = THIN_BORDER;
 
-      const isStatusCol = cIdx === 21;
+      const isStatusCol = cIdx === 22;
       let fillArgb = isPanel ? 'FFF1F5F9' : idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
       let textArgb = 'FF0F172A';
 
@@ -1421,21 +1479,21 @@ export async function exportProjectToXlsx(
       cell.font = {
         name: 'Calibri',
         size: 10,
-        bold: isPanel || isStatusCol || cIdx === 0 || cIdx === 8,
+        bold: isPanel || isStatusCol || cIdx === 1 || cIdx === 9,
         color: { argb: textArgb },
       };
 
-      const numericCols = [3, 4, 5, 6, 7, 8, 10, 15, 16, 17, 18, 19, 20];
+      const numericCols = [4, 5, 6, 7, 8, 9, 11, 16, 17, 18, 19, 20, 21];
       if (numericCols.includes(cIdx)) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (cIdx === 7 || cIdx === 15 || cIdx === 16 || cIdx === 17 || cIdx === 18) {
+        if (cIdx === 8 || cIdx === 16 || cIdx === 17 || cIdx === 18 || cIdx === 19) {
           cell.numFmt = '0.00';
-        } else if (cIdx === 19 || cIdx === 10) {
+        } else if (cIdx === 20 || cIdx === 11) {
           cell.numFmt = '0';
         } else {
           cell.numFmt = '#,##0.0';
         }
-      } else if (cIdx === 0 || cIdx === 2 || cIdx === 12 || isStatusCol) {
+      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 13 || isStatusCol) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
       } else {
         cell.alignment = { vertical: 'middle', horizontal: 'left' };

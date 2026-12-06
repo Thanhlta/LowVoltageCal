@@ -130,6 +130,23 @@ export interface GeneratorConfig {
   autoSelect: boolean;
 }
 
+/** Một tủ phân phối tổng MSB (kèm Tủ bù & Nguồn dự phòng MPĐ/ATS riêng nếu có) */
+export interface MsbUnit {
+  id: string;
+  rootMsb: DistributionNode;
+  capacitor: CapacitorConfig;
+  generator: GeneratorConfig;
+}
+
+/** Một Trạm biến áp 22kV/0.4kV (có thể cấp cho 1 hoặc nhiều tủ MSB) */
+export interface SubstationUnit {
+  id: string;
+  code: string;
+  name: string;
+  transformer: TransformerConfig;
+  msbs: MsbUnit[];
+}
+
 export interface ProjectSettings {
   voltageLineV: number; // 400V
   voltagePhaseV: number; // 230V
@@ -149,6 +166,11 @@ export interface Project {
   engineer: string;
   updatedAt: string;
   settings: ProjectSettings;
+  /** Khóa liên động ACB liên lạc thanh cái 0.4kV giữa các trạm/MSB kề nhau (N.O.) */
+  busCouplerEnabled?: boolean;
+  /** Danh sách Trạm biến áp & các tủ MSB thuộc dự án */
+  substations?: SubstationUnit[];
+  /** Trường tương thích ngược với cấu trúc 1 trạm - 1 MSB */
   transformer: TransformerConfig;
   capacitor: CapacitorConfig;
   generator: GeneratorConfig;
@@ -168,6 +190,10 @@ export interface CalculatedNodeResult {
   kind: 'MSB' | 'DB' | 'LOAD';
   parentId: string | null;
   level: number;
+  substationId: string;
+  substationCode: string;
+  msbId: string;
+  msbCode: string;
   /** Công suất đặt tổng hợp (kW) */
   installedKw: number;
   /** Công suất tính toán trước bù (kW, kVAr, kVA) */
@@ -246,7 +272,7 @@ export interface TransformerCalculation {
   /** Tổn thất MBA tại tải hiện tại (kW) */
   totalLossesKw: number;
   efficiencyPercent: number;
-  /** Cáp/thanh cái tổng từ MBA đến MSB */
+  /** Cáp/thanh cái tổng từ MBA đến MSB chính (hoặc MSB đại diện) */
   feederResult: CalculatedNodeResult;
   status: CheckStatus;
   issues: CheckIssue[];
@@ -301,10 +327,52 @@ export interface GeneratorCalculation {
   issues: CheckIssue[];
 }
 
+export interface MsbCalculationResult {
+  msbId: string;
+  msbCode: string;
+  msbName: string;
+  substationId: string;
+  substationCode: string;
+  feederResult: CalculatedNodeResult;
+  capacitor: CapacitorCalculation;
+  generator: GeneratorCalculation;
+  nodesById: Record<string, CalculatedNodeResult>;
+  orderedNodes: CalculatedNodeResult[];
+  phaseImbalancePercent: number;
+  status: CheckStatus;
+}
+
+export interface SubstationCalculationResult {
+  substationId: string;
+  substationCode: string;
+  substationName: string;
+  transformer: TransformerCalculation;
+  msbs: MsbCalculationResult[];
+  status: CheckStatus;
+}
+
+export interface SystemTotalsSummary {
+  substationCount: number;
+  msbCount: number;
+  totalTransformerKva: number;
+  totalInstalledKw: number;
+  totalLoadBeforeKw: number;
+  totalLoadBeforeKva: number;
+  totalLoadAfterKva: number;
+  totalCapacitorKvar: number;
+  totalGenCount: number;
+  totalGenKva: number;
+}
+
 export interface SystemCalculationResult {
+  /** Giá trị trạm chính đầu tiên (giữ tương thích) */
   transformer: TransformerCalculation;
   capacitor: CapacitorCalculation;
   generator: GeneratorCalculation;
+  /** Kết quả chi tiết theo từng Trạm biến áp & từng tủ MSB */
+  substations: SubstationCalculationResult[];
+  msbsById: Record<string, MsbCalculationResult>;
+  totals: SystemTotalsSummary;
   nodesById: Record<string, CalculatedNodeResult>;
   orderedNodes: CalculatedNodeResult[];
   phaseImbalancePercent: number;

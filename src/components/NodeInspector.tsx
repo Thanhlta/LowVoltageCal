@@ -26,7 +26,12 @@ import {
   Project,
   SystemCalculationResult,
 } from '../types/electrical';
-import { findNodeById } from '../utils/treeHelpers';
+import {
+  ensureProjectSubstations,
+  locateNodeContext,
+  updateMsbById,
+  updateSubstationById,
+} from '../utils/treeHelpers';
 import { SelectionTarget } from './DistributionTree';
 import { StatusText } from './StatusText';
 
@@ -39,6 +44,7 @@ interface NodeInspectorProps {
     nodeId: string,
     updater: (node: DistributionNode) => DistributionNode
   ) => void;
+  onSelectTarget?: (target: SelectionTarget) => void;
   onClose?: () => void;
 }
 
@@ -48,18 +54,20 @@ export function NodeInspector({
   selection,
   onUpdateProject,
   onUpdateNode,
+  onSelectTarget,
   onClose,
 }: NodeInspectorProps) {
+  const substations = ensureProjectSubstations(project);
+
   const renderCableFields = (
     cable: CableInput,
-    onChange: (next: CableInput) => void
+    onChange: (next: CableInput) => void,
+    title = 'Tuyến cáp & Lắp đặt (IEC 60364-5-52)'
   ) => (
     <div className="space-y-3 pt-3 border-t border-slate-200">
-      <div className="flex items-center justify-between">
-        <h4 className="text-xs font-semibold text-slate-800">
-          Tuyến cáp & Lắp đặt (IEC 60364-5-52)
-        </h4>
-        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold text-slate-800">{title}</h4>
+        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer shrink-0">
           <input
             type="checkbox"
             checked={cable.autoSelect}
@@ -262,26 +270,50 @@ export function NodeInspector({
 
   // 1. TRANSFORMER INSPECTOR
   if (selection.type === 'TRANSFORMER') {
-    const tr = project.transformer;
-    const trCalc = calc.transformer;
+    const subIdx = Math.max(
+      0,
+      substations.findIndex((s) => s.id === selection.substationId)
+    );
+    const sub = substations[subIdx];
+    const subCalc = calc.substations[subIdx];
+    const tr = sub.transformer;
+    const trCalc = subCalc.transformer;
     const catalog = TRANSFORMER_CATALOG[tr.type];
+
+    const updateThisSub = (
+      updater: (curr: typeof sub) => typeof sub
+    ) => {
+      onUpdateProject((p) => ({
+        ...p,
+        substations: updateSubstationById(
+          ensureProjectSubstations(p),
+          sub.id,
+          updater
+        ),
+      }));
+    };
 
     return (
       <aside className="no-print w-80 xl:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 h-full overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Máy biến áp 22/0.4kV
-            </h3>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-xs font-bold text-red-700">
+                {sub.code}
+              </span>
+              <h3 className="text-sm font-semibold text-slate-900 truncate">
+                Máy biến áp 22/0.4kV
+              </h3>
+            </div>
             <p className="text-xs text-slate-500">
-              Thông số nguồn trung thế & cáp tổng
+              Cấp nguồn cho {sub.msbs.length} tủ tổng MSB
             </p>
           </div>
           {onClose && (
             <button
               type="button"
               onClick={onClose}
-              className="p-1 text-slate-400 hover:text-slate-700 rounded"
+              className="p-1 text-slate-400 hover:text-slate-700 rounded shrink-0"
               aria-label="Đóng bảng thông số"
             >
               <X className="w-4 h-4" />
@@ -315,47 +347,35 @@ export function NodeInspector({
           )}
 
           <div className="space-y-3">
-            <div>
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                Tên công trình
-              </label>
-              <input
-                type="text"
-                value={project.name}
-                onChange={(e) =>
-                  onUpdateProject((p) => ({ ...p, name: e.target.value }))
-                }
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  Kỹ sư thiết kế
+                  Mã trạm
                 </label>
                 <input
                   type="text"
-                  value={project.engineer}
-                  placeholder="Nhập tên kỹ sư..."
+                  value={sub.code}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({ ...p, engineer: e.target.value }))
+                    updateThisSub((s) => ({ ...s, code: e.target.value }))
                   }
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 />
               </div>
-              <div>
+              <div className="col-span-2">
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  Địa điểm
+                  Tên máy biến áp
                 </label>
                 <input
                   type="text"
-                  value={project.location}
-                  placeholder="Nhập địa điểm..."
+                  value={tr.name}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({ ...p, location: e.target.value }))
+                    updateThisSub((s) => ({
+                      ...s,
+                      name: e.target.value,
+                      transformer: { ...s.transformer, name: e.target.value },
+                    }))
                   }
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 />
               </div>
             </div>
@@ -370,20 +390,20 @@ export function NodeInspector({
                   onChange={(e) => {
                     const nextType = e.target.value as 'OIL' | 'DRY';
                     const spec = lookupTransformerSpec(nextType, tr.kva);
-                    onUpdateProject((p) => ({
-                      ...p,
+                    updateThisSub((s) => ({
+                      ...s,
                       transformer: {
-                        ...p.transformer,
+                        ...s.transformer,
                         type: nextType,
                         kva: spec.kva,
                         ukPercent: spec.ukPercent,
                         p0Watts: spec.p0Watts,
                         pkWatts: spec.pkWatts,
-                        name: `MBA ${nextType === 'DRY' ? 'Khô' : 'Dầu'} T1 — ${spec.kva}kVA 22/0.4kV`,
+                        name: `${s.code} (${nextType === 'DRY' ? 'Khô' : 'Dầu'}) — ${spec.kva}kVA 22/0.4kV`,
                       },
                     }));
                   }}
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 >
                   <option value="OIL">MBA Dầu (ONAN)</option>
                   <option value="DRY">MBA Khô (Cast Resin)</option>
@@ -399,19 +419,19 @@ export function NodeInspector({
                   onChange={(e) => {
                     const nextKva = Number(e.target.value);
                     const spec = lookupTransformerSpec(tr.type, nextKva);
-                    onUpdateProject((p) => ({
-                      ...p,
+                    updateThisSub((s) => ({
+                      ...s,
                       transformer: {
-                        ...p.transformer,
+                        ...s.transformer,
                         kva: spec.kva,
                         ukPercent: spec.ukPercent,
                         p0Watts: spec.p0Watts,
                         pkWatts: spec.pkWatts,
-                        name: `MBA ${tr.type === 'DRY' ? 'Khô' : 'Dầu'} T1 — ${spec.kva}kVA 22/0.4kV`,
+                        name: `${s.code} (${tr.type === 'DRY' ? 'Khô' : 'Dầu'}) — ${spec.kva}kVA 22/0.4kV`,
                       },
                     }));
                   }}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 >
                   {catalog.map((c) => (
                     <option key={c.kva} value={c.kva}>
@@ -434,15 +454,15 @@ export function NodeInspector({
                   step={0.1}
                   value={tr.ukPercent}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
+                    updateThisSub((s) => ({
+                      ...s,
                       transformer: {
-                        ...p.transformer,
+                        ...s.transformer,
                         ukPercent: Math.max(2, Number(e.target.value) || 4),
                       },
                     }))
                   }
-                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 />
               </div>
               <div>
@@ -456,31 +476,72 @@ export function NodeInspector({
                   step={50}
                   value={tr.gridShortCircuitMva}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
+                    updateThisSub((s) => ({
+                      ...s,
                       transformer: {
-                        ...p.transformer,
+                        ...s.transformer,
                         gridShortCircuitMva: Math.max(50, Number(e.target.value) || 250),
                       },
                     }))
                   }
-                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 />
               </div>
             </div>
           </div>
 
-          {renderCableFields(tr.feederCable, (nextCable) =>
-            onUpdateProject((p) => ({
-              ...p,
-              transformer: { ...p.transformer, feederCable: nextCable },
-            }))
+          {sub.msbs.length === 1 ? (
+            renderCableFields(
+              tr.feederCable,
+              (nextCable) =>
+                updateThisSub((s) => ({
+                  ...s,
+                  transformer: { ...s.transformer, feederCable: nextCable },
+                  msbs: [
+                    {
+                      ...s.msbs[0],
+                      rootMsb: { ...s.msbs[0].rootMsb, cable: nextCable },
+                    },
+                  ],
+                })),
+              `Cáp tổng ${sub.code} → ${sub.msbs[0].rootMsb.code}`
+            )
+          ) : (
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <div className="text-xs font-semibold text-slate-800">
+                Xuất tuyến đến {sub.msbs.length} tủ MSB (chọn từng tủ để sửa cáp/CB):
+              </div>
+              <div className="space-y-1.5">
+                {subCalc.msbs.map((mCalc) => (
+                  <button
+                    key={mCalc.msbId}
+                    type="button"
+                    onClick={() =>
+                      onSelectTarget?.({ type: 'NODE', nodeId: mCalc.msbId })
+                    }
+                    className="w-full p-2 text-left bg-slate-50 hover:bg-red-50/70 border border-slate-200 rounded transition-colors"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-mono font-bold text-red-700">
+                        {mCalc.msbCode}
+                      </span>
+                      <span className="font-mono text-slate-700">
+                        {mCalc.feederResult.activePowerKw}kW · {mCalc.feederResult.designCurrentA}A
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
+                      {mCalc.feederResult.cableLabel} · {mCalc.feederResult.breakerLabel}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Readout Summary */}
           <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs">
             <h4 className="font-semibold text-slate-800 mb-2">
-              Kết quả tại đầu cực 0.4kV
+              Kết quả tại đầu cực 0.4kV ({sub.code})
             </h4>
             <div className="flex justify-between">
               <span className="text-slate-500">Dòng định mức MBA (In)</span>
@@ -500,24 +561,28 @@ export function NodeInspector({
                 {trCalc.ik3SecondaryKa} kA
               </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Cáp tổng MBA → MSB</span>
-              <span className="font-mono tabular-nums font-medium">
-                {trCalc.feederResult.cableLabel}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">ACB / MCCB Tổng</span>
-              <span className="font-mono tabular-nums font-medium">
-                {trCalc.feederResult.breakerLabel}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Model đóng cắt tổng</span>
-              <span className="font-medium text-blue-700">
-                {trCalc.feederResult.breakerBrandLabel} · {trCalc.feederResult.equipmentSeries}
-              </span>
-            </div>
+            {sub.msbs.length === 1 && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Cáp tổng MBA → MSB</span>
+                  <span className="font-mono tabular-nums font-medium">
+                    {trCalc.feederResult.cableLabel}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">ACB / MCCB Tổng</span>
+                  <span className="font-mono tabular-nums font-medium">
+                    {trCalc.feederResult.breakerLabel}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Model đóng cắt tổng</span>
+                  <span className="font-medium text-blue-700">
+                    {trCalc.feederResult.breakerBrandLabel} · {trCalc.feederResult.equipmentSeries}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </aside>
@@ -526,8 +591,25 @@ export function NodeInspector({
 
   // 2. CAPACITOR BANK INSPECTOR
   if (selection.type === 'CAPACITOR') {
-    const cap = project.capacitor;
-    const capCalc = calc.capacitor;
+    const sub =
+      substations.find((s) => s.id === selection.substationId) || substations[0];
+    const msbUnit =
+      sub.msbs.find((m) => m.id === selection.msbId) || sub.msbs[0];
+    const msbCalc = calc.msbsById[msbUnit.id] || calc.substations[0].msbs[0];
+    const cap = msbUnit.capacitor;
+    const capCalc = msbCalc.capacitor;
+
+    const updateThisCap = (updater: (c: typeof cap) => typeof cap) => {
+      onUpdateProject((p) => ({
+        ...p,
+        substations: updateMsbById(
+          ensureProjectSubstations(p),
+          sub.id,
+          msbUnit.id,
+          (m) => ({ ...m, capacitor: updater(m.capacitor) })
+        ),
+      }));
+    };
 
     return (
       <aside className="no-print w-80 xl:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 h-full overflow-hidden">
@@ -537,7 +619,7 @@ export function NodeInspector({
               Tủ bù công suất phản kháng
             </h3>
             <p className="text-xs text-slate-500">
-              Nâng cao hệ số cos φ tại thanh cái MSB
+              {sub.code} · Thanh cái {msbUnit.rootMsb.code}
             </p>
           </div>
           {onClose && (
@@ -561,12 +643,9 @@ export function NodeInspector({
               type="checkbox"
               checked={cap.enabled}
               onChange={(e) =>
-                onUpdateProject((p) => ({
-                  ...p,
-                  capacitor: { ...p.capacitor, enabled: e.target.checked },
-                }))
+                updateThisCap((c) => ({ ...c, enabled: e.target.checked }))
               }
-              className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+              className="rounded border-slate-300 text-red-700 focus:ring-red-600"
             />
           </label>
 
@@ -582,15 +661,12 @@ export function NodeInspector({
                 step={0.01}
                 value={cap.targetCosPhi}
                 onChange={(e) =>
-                  onUpdateProject((p) => ({
-                    ...p,
-                    capacitor: {
-                      ...p.capacitor,
-                      targetCosPhi: Math.min(0.99, Math.max(0.85, Number(e.target.value) || 0.95)),
-                    },
+                  updateThisCap((c) => ({
+                    ...c,
+                    targetCosPhi: Math.min(0.99, Math.max(0.85, Number(e.target.value) || 0.95)),
                   }))
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
 
@@ -602,12 +678,9 @@ export function NodeInspector({
                 <select
                   value={cap.stepSizeKvar}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
-                      capacitor: {
-                        ...p.capacitor,
-                        stepSizeKvar: Number(e.target.value),
-                      },
+                    updateThisCap((c) => ({
+                      ...c,
+                      stepSizeKvar: Number(e.target.value),
                     }))
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -630,12 +703,9 @@ export function NodeInspector({
                   max={16}
                   value={cap.manualSteps ?? 0}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
-                      capacitor: {
-                        ...p.capacitor,
-                        manualSteps: Math.max(0, Number(e.target.value) || 0),
-                      },
+                    updateThisCap((c) => ({
+                      ...c,
+                      manualSteps: Math.max(0, Number(e.target.value) || 0),
                     }))
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded"
@@ -650,12 +720,9 @@ export function NodeInspector({
               <select
                 value={cap.detunedReactor}
                 onChange={(e) =>
-                  onUpdateProject((p) => ({
-                    ...p,
-                    capacitor: {
-                      ...p.capacitor,
-                      detunedReactor: e.target.value as 'NONE' | '7_PERCENT' | '14_PERCENT',
-                    },
+                  updateThisCap((c) => ({
+                    ...c,
+                    detunedReactor: e.target.value as 'NONE' | '7_PERCENT' | '14_PERCENT',
                   }))
                 }
                 className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
@@ -669,7 +736,7 @@ export function NodeInspector({
 
           <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs">
             <h4 className="font-semibold text-slate-800 mb-2">
-              Kết quả chọn thiết bị tủ bù
+              Kết quả chọn thiết bị tủ bù ({msbUnit.rootMsb.code})
             </h4>
             <div className="flex justify-between">
               <span className="text-slate-500">Qb tính toán yêu cầu</span>
@@ -714,8 +781,25 @@ export function NodeInspector({
 
   // 2B. GENERATOR & SYNC PANEL INSPECTOR
   if (selection.type === 'GENERATOR') {
-    const gen = project.generator;
-    const genCalc = calc.generator;
+    const sub =
+      substations.find((s) => s.id === selection.substationId) || substations[0];
+    const msbUnit =
+      sub.msbs.find((m) => m.id === selection.msbId) || sub.msbs[0];
+    const msbCalc = calc.msbsById[msbUnit.id] || calc.substations[0].msbs[0];
+    const gen = msbUnit.generator;
+    const genCalc = msbCalc.generator;
+
+    const updateThisGen = (updater: (g: typeof gen) => typeof gen) => {
+      onUpdateProject((p) => ({
+        ...p,
+        substations: updateMsbById(
+          ensureProjectSubstations(p),
+          sub.id,
+          msbUnit.id,
+          (m) => ({ ...m, generator: updater(m.generator) })
+        ),
+      }));
+    };
 
     return (
       <aside className="no-print w-80 xl:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 h-full overflow-hidden">
@@ -725,7 +809,7 @@ export function NodeInspector({
               Máy phát điện & Tủ hòa / ATS
             </h3>
             <p className="text-xs text-slate-500">
-              Cấu hình nguồn dự phòng & chuyển nguồn tự động
+              {sub.code} · Cấp nguồn dự phòng cho {msbUnit.rootMsb.code}
             </p>
           </div>
           {onClose && (
@@ -743,16 +827,13 @@ export function NodeInspector({
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <label className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded cursor-pointer">
             <span className="text-xs font-semibold text-slate-800">
-              Trang bị Máy phát điện dự phòng
+              Trang bị Máy phát điện cho {msbUnit.rootMsb.code}
             </span>
             <input
               type="checkbox"
               checked={gen.enabled}
               onChange={(e) =>
-                onUpdateProject((p) => ({
-                  ...p,
-                  generator: { ...p.generator, enabled: e.target.checked },
-                }))
+                updateThisGen((g) => ({ ...g, enabled: e.target.checked }))
               }
               className="rounded border-slate-300 text-red-700 focus:ring-red-600"
             />
@@ -792,21 +873,18 @@ export function NodeInspector({
                   <select
                     value={gen.operationMode}
                     onChange={(e) =>
-                      onUpdateProject((p) => ({
-                        ...p,
-                        generator: {
-                          ...p.generator,
-                          operationMode: e.target.value as GeneratorOperationMode,
-                        },
+                      updateThisGen((g) => ({
+                        ...g,
+                        operationMode: e.target.value as GeneratorOperationMode,
                       }))
                     }
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                   >
                     <option value="PRIORITY_ONLY">
-                      Chỉ cấp tải ưu tiên & PCCC ({genCalc.requiredKva} kVA)
+                      Chỉ cấp tải ưu tiên & PCCC của {msbUnit.rootMsb.code}
                     </option>
                     <option value="ALL_LOADS">
-                      Cấp 100% toàn bộ phụ tải ({calc.transformer.loadBeforeKva} kVA)
+                      Cấp 100% toàn bộ phụ tải của {msbUnit.rootMsb.code}
                     </option>
                   </select>
                 </div>
@@ -818,13 +896,12 @@ export function NodeInspector({
                     </label>
                     <select
                       value={gen.unitCount}
-                      onChange={(e) => {
-                        const count = Number(e.target.value);
-                        onUpdateProject((p) => ({
-                          ...p,
-                          generator: { ...p.generator, unitCount: count },
-                        }));
-                      }}
+                      onChange={(e) =>
+                        updateThisGen((g) => ({
+                          ...g,
+                          unitCount: Number(e.target.value),
+                        }))
+                      }
                       className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                     >
                       <option value={1}>1 tổ máy (Độc lập)</option>
@@ -841,12 +918,9 @@ export function NodeInspector({
                     <select
                       value={gen.atsInterlockType}
                       onChange={(e) =>
-                        onUpdateProject((p) => ({
-                          ...p,
-                          generator: {
-                            ...p.generator,
-                            atsInterlockType: e.target.value as AtsInterlockType,
-                          },
+                        updateThisGen((g) => ({
+                          ...g,
+                          atsInterlockType: e.target.value as AtsInterlockType,
                         }))
                       }
                       className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
@@ -873,9 +947,9 @@ export function NodeInspector({
                         type="text"
                         value={gen.syncPanelCode}
                         onChange={(e) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            generator: { ...p.generator, syncPanelCode: e.target.value },
+                          updateThisGen((g) => ({
+                            ...g,
+                            syncPanelCode: e.target.value,
                           }))
                         }
                         className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -893,10 +967,7 @@ export function NodeInspector({
                       type="checkbox"
                       checked={gen.autoSelect}
                       onChange={(e) =>
-                        onUpdateProject((p) => ({
-                          ...p,
-                          generator: { ...p.generator, autoSelect: e.target.checked },
-                        }))
+                        updateThisGen((g) => ({ ...g, autoSelect: e.target.checked }))
                       }
                       className="rounded border-slate-300 text-red-700"
                     />
@@ -908,12 +979,9 @@ export function NodeInspector({
                   disabled={gen.autoSelect}
                   value={genCalc.unitKva}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
-                      generator: {
-                        ...p.generator,
-                        unitKva: Number(e.target.value),
-                      },
+                    updateThisGen((g) => ({
+                      ...g,
+                      unitKva: Number(e.target.value),
                     }))
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100 disabled:text-slate-600"
@@ -937,12 +1005,9 @@ export function NodeInspector({
                       step={0.05}
                       value={gen.powerFactor}
                       onChange={(e) =>
-                        onUpdateProject((p) => ({
-                          ...p,
-                          generator: {
-                            ...p.generator,
-                            powerFactor: Math.min(0.95, Math.max(0.7, Number(e.target.value) || 0.8)),
-                          },
+                        updateThisGen((g) => ({
+                          ...g,
+                          powerFactor: Math.min(0.95, Math.max(0.7, Number(e.target.value) || 0.8)),
                         }))
                       }
                       className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -959,12 +1024,9 @@ export function NodeInspector({
                       step={1}
                       value={gen.xdPrimePercent}
                       onChange={(e) =>
-                        onUpdateProject((p) => ({
-                          ...p,
-                          generator: {
-                            ...p.generator,
-                            xdPrimePercent: Math.min(30, Math.max(8, Number(e.target.value) || 15)),
-                          },
+                        updateThisGen((g) => ({
+                          ...g,
+                          xdPrimePercent: Math.min(30, Math.max(8, Number(e.target.value) || 15)),
                         }))
                       }
                       className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -981,12 +1043,9 @@ export function NodeInspector({
                       step={1}
                       value={gen.cableLengthM}
                       onChange={(e) =>
-                        onUpdateProject((p) => ({
-                          ...p,
-                          generator: {
-                            ...p.generator,
-                            cableLengthM: Math.max(3, Number(e.target.value) || 18),
-                          },
+                        updateThisGen((g) => ({
+                          ...g,
+                          cableLengthM: Math.max(3, Number(e.target.value) || 18),
                         }))
                       }
                       className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -1066,21 +1125,30 @@ export function NodeInspector({
   }
 
   // 3. NODE (MSB / DB / LOAD) INSPECTOR
-  const node = findNodeById(project.rootMsb, selection.nodeId);
+  const ctx = locateNodeContext(substations, selection.nodeId);
   const res = calc.nodesById[selection.nodeId];
 
-  if (!node || !res) {
+  if (!ctx || !res) {
     return null;
   }
 
+  const { node, substation, msb } = ctx;
   const isLoad = node.kind === 'LOAD';
+  const effectiveCable =
+    node.kind === 'MSB' && substation.msbs.length === 1
+      ? substation.transformer.feederCable
+      : node.cable;
+  const effectiveBreaker =
+    node.kind === 'MSB' && substation.msbs.length === 1
+      ? substation.transformer.mainBreaker
+      : node.breaker;
 
   return (
     <aside className="no-print w-80 xl:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 h-full overflow-hidden">
       <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="font-mono text-xs font-semibold text-blue-700">
+            <span className="font-mono text-xs font-semibold text-red-700">
               {node.code}
             </span>
             <h3 className="text-sm font-semibold text-slate-900 truncate">
@@ -1089,10 +1157,10 @@ export function NodeInspector({
           </div>
           <p className="text-xs text-slate-500">
             {node.kind === 'MSB'
-              ? 'Tủ phân phối tổng hạ thế'
+              ? `${substation.code} · Tủ phân phối tổng hạ thế`
               : node.kind === 'DB'
-                ? 'Tủ phân phối nhánh'
-                : 'Lộ phụ tải tiêu thụ'}
+                ? `${substation.code} → ${msb.rootMsb.code} · Tủ phân phối nhánh`
+                : `${substation.code} → ${msb.rootMsb.code} · Lộ phụ tải`}
           </p>
         </div>
         {onClose && (
@@ -1108,7 +1176,6 @@ export function NodeInspector({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* Verification status */}
         <div className="flex items-center justify-between py-2 px-3 bg-slate-50 border border-slate-200 rounded">
           <span className="text-xs font-medium text-slate-600">
             Kiểm tra IEC / TCVN
@@ -1146,7 +1213,7 @@ export function NodeInspector({
                 onChange={(e) =>
                   onUpdateNode(node.id, (n) => ({ ...n, code: e.target.value }))
                 }
-                className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
             <div className="col-span-2">
@@ -1159,7 +1226,7 @@ export function NodeInspector({
                 onChange={(e) =>
                   onUpdateNode(node.id, (n) => ({ ...n, name: e.target.value }))
                 }
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
           </div>
@@ -1228,7 +1295,7 @@ export function NodeInspector({
                         ratedPowerKw: Math.max(0.1, Number(e.target.value) || 0.1),
                       }))
                     }
-                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                   />
                 </div>
                 <div>
@@ -1314,6 +1381,7 @@ export function NodeInspector({
               />
             </div>
           )}
+
           {node.kind !== 'MSB' && (
             <label className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded cursor-pointer">
               <div>
@@ -1339,11 +1407,15 @@ export function NodeInspector({
           )}
         </div>
 
-        {/* Cable Section (if not MSB, MSB feeder is configured on transformer) */}
-        {node.kind !== 'MSB' &&
-          renderCableFields(node.cable, (nextCable) =>
-            onUpdateNode(node.id, (n) => ({ ...n, cable: nextCable }))
-          )}
+        {/* Cable Section (also editable directly on each MSB feeder!) */}
+        {renderCableFields(
+          effectiveCable,
+          (nextCable) =>
+            onUpdateNode(node.id, (n) => ({ ...n, cable: nextCable })),
+          node.kind === 'MSB'
+            ? `Cáp đầu nguồn ${substation.code} → ${node.code}`
+            : 'Tuyến cáp & Lắp đặt (IEC 60364-5-52)'
+        )}
 
         {/* Breaker Section */}
         <div className="space-y-3 pt-3 border-t border-slate-200">
@@ -1354,14 +1426,14 @@ export function NodeInspector({
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
-                checked={node.breaker.autoSelect}
+                checked={effectiveBreaker.autoSelect}
                 onChange={(e) =>
                   onUpdateNode(node.id, (n) => ({
                     ...n,
-                    breaker: { ...n.breaker, autoSelect: e.target.checked },
+                    breaker: { ...effectiveBreaker, autoSelect: e.target.checked },
                   }))
                 }
-                className="rounded border-slate-300 text-blue-700"
+                className="rounded border-slate-300 text-red-700"
               />
               <span>Tự chọn CB</span>
             </label>
@@ -1372,17 +1444,17 @@ export function NodeInspector({
               Hãng thiết bị đóng cắt
             </label>
             <select
-              value={node.breaker.brand || 'PROJECT_DEFAULT'}
+              value={effectiveBreaker.brand || 'PROJECT_DEFAULT'}
               onChange={(e) =>
                 onUpdateNode(node.id, (n) => ({
                   ...n,
                   breaker: {
-                    ...n.breaker,
+                    ...effectiveBreaker,
                     brand: e.target.value as BreakerBrand | 'PROJECT_DEFAULT',
                   },
                 }))
               }
-              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
             >
               <option value="PROJECT_DEFAULT">
                 Theo dự án ({BREAKER_BRAND_LABELS[project.settings.breakerBrand || 'SCHNEIDER']})
@@ -1395,18 +1467,18 @@ export function NodeInspector({
             </select>
           </div>
 
-          {!node.breaker.autoSelect && (
+          {!effectiveBreaker.autoSelect && (
             <div className="grid grid-cols-2 gap-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded">
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
                   Loại CB
                 </label>
                 <select
-                  value={node.breaker.type}
+                  value={effectiveBreaker.type}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,
-                      breaker: { ...n.breaker, type: e.target.value as BreakerType },
+                      breaker: { ...effectiveBreaker, type: e.target.value as BreakerType },
                     }))
                   }
                   className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
@@ -1421,11 +1493,11 @@ export function NodeInspector({
                   Đặc tính cắt
                 </label>
                 <select
-                  value={node.breaker.curve}
+                  value={effectiveBreaker.curve}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,
-                      breaker: { ...n.breaker, curve: e.target.value as BreakerCurve },
+                      breaker: { ...effectiveBreaker, curve: e.target.value as BreakerCurve },
                     }))
                   }
                   className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
@@ -1442,11 +1514,11 @@ export function NodeInspector({
                   Dòng định mức In (A)
                 </label>
                 <select
-                  value={node.breaker.manualInA}
+                  value={effectiveBreaker.manualInA}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,
-                      breaker: { ...n.breaker, manualInA: Number(e.target.value) },
+                      breaker: { ...effectiveBreaker, manualInA: Number(e.target.value) },
                     }))
                   }
                   className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -1463,11 +1535,11 @@ export function NodeInspector({
                   Dòng cắt Icu (kA)
                 </label>
                 <select
-                  value={node.breaker.manualIcuKa}
+                  value={effectiveBreaker.manualIcuKa}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,
-                      breaker: { ...n.breaker, manualIcuKa: Number(e.target.value) },
+                      breaker: { ...effectiveBreaker, manualIcuKa: Number(e.target.value) },
                     }))
                   }
                   className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"

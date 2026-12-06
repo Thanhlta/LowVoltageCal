@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ATS_INTERLOCK_LABELS,
   CAPACITOR_STEP_SIZES,
@@ -11,6 +12,12 @@ import {
   Project,
   SystemCalculationResult,
 } from '../types/electrical';
+import {
+  ensureProjectSubstations,
+  syncLegacyProjectFields,
+  updateMsbById,
+  updateSubstationById,
+} from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
 
 interface TransformerCapacitorViewProps {
@@ -24,25 +31,171 @@ export function TransformerCapacitorView({
   calc,
   onUpdateProject,
 }: TransformerCapacitorViewProps) {
-  const tr = project.transformer;
-  const trCalc = calc.transformer;
-  const cap = project.capacitor;
-  const capCalc = calc.capacitor;
-  const gen = project.generator;
-  const genCalc = calc.generator;
+  const substations = ensureProjectSubstations(project);
+  const [selectedSubId, setSelectedSubId] = useState<string>(
+    substations[0]?.id ?? 'sub-1'
+  );
+  const [selectedMsbId, setSelectedMsbId] = useState<string>(
+    substations[0]?.msbs[0]?.id ?? project.rootMsb.id
+  );
+
+  const activeSub =
+    substations.find((s) => s.id === selectedSubId) ?? substations[0];
+  const activeSubCalc =
+    calc.substations.find((s) => s.substationId === activeSub.id) ??
+    calc.substations[0];
+
+  const activeMsb =
+    activeSub.msbs.find((m) => m.id === selectedMsbId) ?? activeSub.msbs[0];
+  const activeMsbCalc =
+    activeSubCalc.msbs.find((m) => m.msbId === activeMsb.id) ??
+    activeSubCalc.msbs[0];
+
+  const tr = activeSub.transformer;
+  const trCalc = activeSubCalc.transformer;
+  const cap = activeMsb.capacitor;
+  const capCalc = activeMsbCalc.capacitor;
+  const gen = activeMsb.generator;
+  const genCalc = activeMsbCalc.generator;
   const catalog = TRANSFORMER_CATALOG[tr.type];
+
+  const updateActiveSubstation = (
+    updater: (sub: (typeof substations)[number]) => (typeof substations)[number]
+  ) => {
+    onUpdateProject((p) => {
+      const subs = ensureProjectSubstations(p);
+      return syncLegacyProjectFields({
+        ...p,
+        substations: updateSubstationById(subs, activeSub.id, updater),
+      });
+    });
+  };
+
+  const updateActiveMsb = (
+    updater: (msb: (typeof activeSub.msbs)[number]) => (typeof activeSub.msbs)[number]
+  ) => {
+    onUpdateProject((p) => {
+      const subs = ensureProjectSubstations(p);
+      return syncLegacyProjectFields({
+        ...p,
+        substations: updateMsbById(subs, activeSub.id, activeMsb.id, updater),
+      });
+    });
+  };
 
   return (
     <div className="h-full overflow-y-auto bg-white p-6 space-y-8">
+      {/* Multi-Substation & Multi-MSB Selector Banner */}
+      {(substations.length > 1 || activeSub.msbs.length > 1) && (
+        <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Tổng quan hệ thống đa Trạm biến áp &amp; đa Tủ tổng MSB
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Chọn Trạm biến áp và Tủ tổng MSB cần tính chọn máy biến áp, máy phát điện &amp; tủ bù riêng biệt
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums text-slate-700">
+              <span>
+                Số trạm: <strong>{calc.totals.substationCount}</strong>
+              </span>
+              <span>
+                Số tủ MSB: <strong>{calc.totals.msbCount}</strong>
+              </span>
+              <span>
+                Tổng MBA: <strong>{calc.totals.totalTransformerKva} kVA</strong>
+              </span>
+              <span>
+                Tổng sau bù: <strong>{calc.totals.totalLoadAfterKva} kVA</strong>
+              </span>
+              <span>
+                Tổng bù: <strong>{calc.totals.totalCapacitorKvar} kVAr</strong>
+              </span>
+              {calc.totals.totalGenKva > 0 && (
+                <span>
+                  Tổng MPĐ: <strong>{calc.totals.totalGenKva} kVA</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">
+              Trạm biến áp:
+            </span>
+            {substations.map((sub) => {
+              const sCalc = calc.substations.find(
+                (sc) => sc.substationId === sub.id
+              );
+              const isCurrent = sub.id === activeSub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedSubId(sub.id);
+                    if (!sub.msbs.some((m) => m.id === selectedMsbId)) {
+                      setSelectedMsbId(sub.msbs[0]?.id ?? '');
+                    }
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded border transition-colors ${
+                    isCurrent
+                      ? 'bg-red-700 text-white border-red-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="font-mono font-bold">{sub.code}</span> ·{' '}
+                  {sub.transformer.kva} kVA (
+                  {sCalc?.transformer.loadingPercentAfter ?? 0}%)
+                </button>
+              );
+            })}
+          </div>
+
+          {activeSub.msbs.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                Tủ tổng MSB thuộc {activeSub.code}:
+              </span>
+              {activeSub.msbs.map((msb) => {
+                const mCalc = activeSubCalc.msbs.find(
+                  (mc) => mc.msbId === msb.id
+                );
+                const isCurrentMsb = msb.id === activeMsb.id;
+                return (
+                  <button
+                    key={msb.id}
+                    type="button"
+                    onClick={() => setSelectedMsbId(msb.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+                      isCurrentMsb
+                        ? 'bg-slate-800 text-white border-slate-800'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-mono font-semibold">
+                      {msb.rootMsb.code}
+                    </span>{' '}
+                    · {mCalc?.feederResult.apparentPowerKva ?? 0} kVA
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Section 1: Transformer Sizing */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              1. Tính chọn & Kiểm tra Máy biến áp 22kV/0.4kV
+              1. Tính chọn &amp; Kiểm tra Máy biến áp 22kV/0.4kV ({activeSub.code})
             </h2>
             <p className="text-xs text-slate-500">
-              So sánh dải công suất tiêu chuẩn TCVN 8525 với phụ tải tính toán thực tế sau bù ({trCalc.loadAfterKva} kVA)
+              {tr.name} · So sánh dải công suất tiêu chuẩn TCVN 8525 với phụ tải thực tế sau bù ({trCalc.loadAfterKva} kVA · {activeSub.msbs.length} tủ MSB)
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -51,16 +204,16 @@ export function TransformerCapacitorView({
               onChange={(e) => {
                 const nextType = e.target.value as 'OIL' | 'DRY';
                 const spec = lookupTransformerSpec(nextType, tr.kva);
-                onUpdateProject((p) => ({
-                  ...p,
+                updateActiveSubstation((sub) => ({
+                  ...sub,
                   transformer: {
-                    ...p.transformer,
+                    ...sub.transformer,
                     type: nextType,
                     kva: spec.kva,
                     ukPercent: spec.ukPercent,
                     p0Watts: spec.p0Watts,
                     pkWatts: spec.pkWatts,
-                    name: `MBA ${nextType === 'DRY' ? 'Khô' : 'Dầu'} T1 — ${spec.kva}kVA 22/0.4kV`,
+                    name: `MBA ${nextType === 'DRY' ? 'Khô' : 'Dầu'} ${sub.code} — ${spec.kva}kVA 22/0.4kV`,
                   },
                 }));
               }}
@@ -77,7 +230,7 @@ export function TransformerCapacitorView({
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="p-4 bg-slate-50 border border-slate-200 rounded">
             <div className="text-[11px] font-medium text-slate-500">
-              Công suất MBA đang chọn
+              Công suất MBA đang chọn ({activeSub.code})
             </div>
             <div className="mt-1 text-2xl font-mono tabular-nums font-bold text-slate-900">
               {tr.kva} <span className="text-xs font-normal text-slate-500">kVA</span>
@@ -122,7 +275,7 @@ export function TransformerCapacitorView({
 
           <div className="p-4 bg-slate-50 border border-slate-200 rounded">
             <div className="text-[11px] font-medium text-slate-500">
-              Tổn thất & Hiệu suất MBA
+              Tổn thất &amp; Hiệu suất MBA
             </div>
             <div className="mt-1 text-2xl font-mono tabular-nums font-bold text-slate-900">
               {trCalc.efficiencyPercent}%
@@ -195,15 +348,15 @@ export function TransformerCapacitorView({
                         <button
                           type="button"
                           onClick={() =>
-                            onUpdateProject((p) => ({
-                              ...p,
+                            updateActiveSubstation((sub) => ({
+                              ...sub,
                               transformer: {
-                                ...p.transformer,
+                                ...sub.transformer,
                                 kva: spec.kva,
                                 ukPercent: spec.ukPercent,
                                 p0Watts: spec.p0Watts,
                                 pkWatts: spec.pkWatts,
-                                name: `MBA ${tr.type === 'DRY' ? 'Khô' : 'Dầu'} T1 — ${spec.kva}kVA 22/0.4kV`,
+                                name: `MBA ${tr.type === 'DRY' ? 'Khô' : 'Dầu'} ${sub.code} — ${spec.kva}kVA 22/0.4kV`,
                               },
                             }))
                           }
@@ -226,21 +379,34 @@ export function TransformerCapacitorView({
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              2. Tính chọn Máy phát điện dự phòng, Tủ hòa đồng bộ & ATS
+              2. Tính chọn Máy phát điện dự phòng, Tủ hòa đồng bộ &amp; ATS ({activeSub.code} · {activeMsb.rootMsb.code})
             </h2>
             <p className="text-xs text-slate-500">
-              Tự động phân tích tải ưu tiên / toàn hệ thống · Nếu chọn từ 2 tổ máy trở lên sẽ tự động bổ sung Tủ hòa đồng bộ trên Sơ đồ đơn tuyến
+              Tự động phân tích tải ưu tiên / toàn tủ {activeMsb.rootMsb.code} · Nếu chọn từ 2 tổ máy trở lên sẽ tự động bổ sung Tủ hòa đồng bộ trên Sơ đồ đơn tuyến
             </p>
           </div>
           <div className="flex items-center gap-3">
+            {activeSub.msbs.length > 1 && (
+              <select
+                value={activeMsb.id}
+                onChange={(e) => setSelectedMsbId(e.target.value)}
+                className="px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+              >
+                {activeSub.msbs.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.rootMsb.code}
+                  </option>
+                ))}
+              </select>
+            )}
             <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
               <input
                 type="checkbox"
                 checked={gen.enabled}
                 onChange={(e) =>
-                  onUpdateProject((p) => ({
-                    ...p,
-                    generator: { ...p.generator, enabled: e.target.checked },
+                  updateActiveMsb((msb) => ({
+                    ...msb,
+                    generator: { ...msb.generator, enabled: e.target.checked },
                   }))
                 }
                 className="rounded border-slate-300 text-red-700"
@@ -255,7 +421,7 @@ export function TransformerCapacitorView({
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="p-4 border border-slate-200 rounded space-y-3">
               <h3 className="text-xs font-semibold text-slate-800">
-                Thông số tổ máy phát & ATS
+                Thông số tổ máy phát &amp; ATS ({activeMsb.rootMsb.code})
               </h3>
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
@@ -264,17 +430,17 @@ export function TransformerCapacitorView({
                 <select
                   value={gen.operationMode}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
+                    updateActiveMsb((msb) => ({
+                      ...msb,
                       generator: {
-                        ...p.generator,
+                        ...msb.generator,
                         operationMode: e.target.value as GeneratorOperationMode,
                       },
                     }))
                   }
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
                 >
-                  <option value="PRIORITY_ONLY">Chỉ cấp tải ưu tiên & PCCC</option>
+                  <option value="PRIORITY_ONLY">Chỉ cấp tải ưu tiên &amp; PCCC</option>
                   <option value="ALL_LOADS">Cấp 100% toàn bộ phụ tải</option>
                 </select>
               </div>
@@ -287,10 +453,10 @@ export function TransformerCapacitorView({
                   <select
                     value={gen.unitCount}
                     onChange={(e) =>
-                      onUpdateProject((p) => ({
-                        ...p,
+                      updateActiveMsb((msb) => ({
+                        ...msb,
                         generator: {
-                          ...p.generator,
+                          ...msb.generator,
                           unitCount: Number(e.target.value),
                         },
                       }))
@@ -312,10 +478,10 @@ export function TransformerCapacitorView({
                     disabled={gen.autoSelect}
                     value={genCalc.unitKva}
                     onChange={(e) =>
-                      onUpdateProject((p) => ({
-                        ...p,
+                      updateActiveMsb((msb) => ({
+                        ...msb,
                         generator: {
-                          ...p.generator,
+                          ...msb.generator,
                           unitKva: Number(e.target.value),
                         },
                       }))
@@ -336,14 +502,16 @@ export function TransformerCapacitorView({
                   type="checkbox"
                   checked={gen.autoSelect}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
-                      generator: { ...p.generator, autoSelect: e.target.checked },
+                    updateActiveMsb((msb) => ({
+                      ...msb,
+                      generator: { ...msb.generator, autoSelect: e.target.checked },
                     }))
                   }
                   className="rounded border-slate-300 text-red-700"
                 />
-                <span>Tự động chọn kVA tối ưu theo tải ({genCalc.recommendedUnitKva} kVA)</span>
+                <span>
+                  Tự động chọn kVA tối ưu theo tải ({genCalc.recommendedUnitKva} kVA)
+                </span>
               </label>
 
               <div>
@@ -353,10 +521,10 @@ export function TransformerCapacitorView({
                 <select
                   value={gen.atsInterlockType}
                   onChange={(e) =>
-                    onUpdateProject((p) => ({
-                      ...p,
+                    updateActiveMsb((msb) => ({
+                      ...msb,
                       generator: {
-                        ...p.generator,
+                        ...msb.generator,
                         atsInterlockType: e.target.value as AtsInterlockType,
                       },
                     }))
@@ -375,7 +543,7 @@ export function TransformerCapacitorView({
             <div className="lg:col-span-2 p-4 border border-slate-200 rounded bg-slate-50/50 space-y-3 text-xs">
               <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-slate-800">
-                  Kết quả chọn Máy phát điện, Cáp nguồn & ATS
+                  Kết quả chọn Máy phát điện, Cáp nguồn &amp; ATS
                 </h3>
                 {genCalc.requiresSyncPanel && (
                   <span className="text-[11px] font-semibold text-red-700">
@@ -468,32 +636,47 @@ export function TransformerCapacitorView({
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              3. Tính toán Bù công suất phản kháng (Tủ bù cos φ)
+              3. Tính toán Bù công suất phản kháng — Tủ bù cos φ ({activeSub.code} · {activeMsb.rootMsb.code})
             </h2>
             <p className="text-xs text-slate-500">
               Công thức: Qb = Ptt × (tan φ1 − tan φ2) · Đảm bảo cos φ ≥ 0.90 theo quy định EVN (Tự động khóa liên động cắt khi chạy Máy phát điện)
             </p>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={cap.enabled}
-              onChange={(e) =>
-                onUpdateProject((p) => ({
-                  ...p,
-                  capacitor: { ...p.capacitor, enabled: e.target.checked },
-                }))
-              }
-              className="rounded border-slate-300 text-red-700"
-            />
-            <span>Trang bị tủ bù hạ thế</span>
-          </label>
+          <div className="flex items-center gap-3">
+            {activeSub.msbs.length > 1 && (
+              <select
+                value={activeMsb.id}
+                onChange={(e) => setSelectedMsbId(e.target.value)}
+                className="px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+              >
+                {activeSub.msbs.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.rootMsb.code}
+                  </option>
+                ))}
+              </select>
+            )}
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cap.enabled}
+                onChange={(e) =>
+                  updateActiveMsb((msb) => ({
+                    ...msb,
+                    capacitor: { ...msb.capacitor, enabled: e.target.checked },
+                  }))
+                }
+                className="rounded border-slate-300 text-red-700"
+              />
+              <span>Trang bị tủ bù hạ thế</span>
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="p-4 border border-slate-200 rounded space-y-3">
             <h3 className="text-xs font-semibold text-slate-800">
-              Tham số thiết kế tủ bù
+              Tham số thiết kế tủ bù ({activeMsb.rootMsb.code})
             </h3>
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
@@ -506,10 +689,10 @@ export function TransformerCapacitorView({
                 step={0.01}
                 value={cap.targetCosPhi}
                 onChange={(e) =>
-                  onUpdateProject((p) => ({
-                    ...p,
+                  updateActiveMsb((msb) => ({
+                    ...msb,
                     capacitor: {
-                      ...p.capacitor,
+                      ...msb.capacitor,
                       targetCosPhi: Math.min(0.99, Math.max(0.85, Number(e.target.value) || 0.95)),
                     },
                   }))
@@ -525,10 +708,10 @@ export function TransformerCapacitorView({
               <select
                 value={cap.stepSizeKvar}
                 onChange={(e) =>
-                  onUpdateProject((p) => ({
-                    ...p,
+                  updateActiveMsb((msb) => ({
+                    ...msb,
                     capacitor: {
-                      ...p.capacitor,
+                      ...msb.capacitor,
                       stepSizeKvar: Number(e.target.value),
                     },
                   }))
@@ -550,10 +733,10 @@ export function TransformerCapacitorView({
               <select
                 value={cap.detunedReactor}
                 onChange={(e) =>
-                  onUpdateProject((p) => ({
-                    ...p,
+                  updateActiveMsb((msb) => ({
+                    ...msb,
                     capacitor: {
-                      ...p.capacitor,
+                      ...msb.capacitor,
                       detunedReactor: e.target.value as 'NONE' | '7_PERCENT' | '14_PERCENT',
                     },
                   }))
@@ -569,7 +752,7 @@ export function TransformerCapacitorView({
 
           <div className="lg:col-span-2 p-4 border border-slate-200 rounded bg-slate-50/50 space-y-3 text-xs">
             <h3 className="font-semibold text-slate-800">
-              Kết quả tính toán & Chọn thiết bị tủ bù (VarSet / EasyCan)
+              Kết quả tính toán &amp; Chọn thiết bị tủ bù (VarSet / EasyCan)
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               <div>

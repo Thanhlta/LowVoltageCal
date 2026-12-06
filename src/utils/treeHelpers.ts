@@ -1,4 +1,9 @@
-import { DistributionNode } from '../types/electrical';
+import {
+  DistributionNode,
+  MsbUnit,
+  Project,
+  SubstationUnit,
+} from '../types/electrical';
 
 export function findNodeById(
   root: DistributionNode,
@@ -83,4 +88,160 @@ export function duplicateNodeById(
     ...root,
     children: nextChildren,
   };
+}
+
+export function ensureProjectSubstations(project: Project): SubstationUnit[] {
+  if (project.substations && project.substations.length > 0) {
+    return project.substations;
+  }
+  return [
+    {
+      id: 'sub-1',
+      code: 'TBA-01',
+      name: project.transformer?.name || 'Trạm biến áp TBA-01',
+      transformer: project.transformer,
+      msbs: [
+        {
+          id: project.rootMsb.id,
+          rootMsb: project.rootMsb,
+          capacitor: project.capacitor,
+          generator: project.generator,
+        },
+      ],
+    },
+  ];
+}
+
+export function syncLegacyProjectFields(project: Project): Project {
+  const subs = ensureProjectSubstations(project);
+  const firstSub = subs[0];
+  const firstMsb = firstSub.msbs[0];
+  return {
+    ...project,
+    substations: subs,
+    transformer: firstSub.transformer,
+    capacitor: firstMsb.capacitor,
+    generator: firstMsb.generator,
+    rootMsb: firstMsb.rootMsb,
+  };
+}
+
+export function locateNodeContext(
+  substations: SubstationUnit[],
+  nodeId: string
+): { substation: SubstationUnit; msb: MsbUnit; node: DistributionNode } | null {
+  for (const sub of substations) {
+    for (const msb of sub.msbs) {
+      const found = findNodeById(msb.rootMsb, nodeId);
+      if (found) {
+        return { substation: sub, msb, node: found };
+      }
+    }
+  }
+  return null;
+}
+
+export function findNodeInSubstations(
+  substations: SubstationUnit[],
+  nodeId: string
+): DistributionNode | null {
+  return locateNodeContext(substations, nodeId)?.node || null;
+}
+
+export function updateSubstationById(
+  substations: SubstationUnit[],
+  substationId: string,
+  updater: (sub: SubstationUnit) => SubstationUnit
+): SubstationUnit[] {
+  return substations.map((sub) => (sub.id === substationId ? updater(sub) : sub));
+}
+
+export function updateMsbById(
+  substations: SubstationUnit[],
+  substationId: string,
+  msbId: string,
+  updater: (msb: MsbUnit) => MsbUnit
+): SubstationUnit[] {
+  return substations.map((sub) =>
+    sub.id === substationId
+      ? {
+          ...sub,
+          msbs: sub.msbs.map((m) => (m.id === msbId ? updater(m) : m)),
+        }
+      : sub
+  );
+}
+
+export function updateNodeInSubstations(
+  substations: SubstationUnit[],
+  nodeId: string,
+  updater: (node: DistributionNode) => DistributionNode
+): SubstationUnit[] {
+  return substations.map((sub) => {
+    const isSingleMsb = sub.msbs.length === 1;
+    let nextTransformer = sub.transformer;
+    const nextMsbs = sub.msbs.map((msb) => {
+      if (!findNodeById(msb.rootMsb, nodeId)) return msb;
+      const nextRoot = updateNodeById(msb.rootMsb, nodeId, updater);
+      if (isSingleMsb && msb.rootMsb.id === nodeId) {
+        nextTransformer = {
+          ...nextTransformer,
+          feederCable: nextRoot.cable,
+          mainBreaker: nextRoot.breaker,
+        };
+      }
+      return {
+        ...msb,
+        rootMsb: nextRoot,
+      };
+    });
+    return {
+      ...sub,
+      transformer: nextTransformer,
+      msbs: nextMsbs,
+    };
+  });
+}
+
+export function addChildNodeInSubstations(
+  substations: SubstationUnit[],
+  parentId: string,
+  newChild: DistributionNode
+): SubstationUnit[] {
+  return substations.map((sub) => ({
+    ...sub,
+    msbs: sub.msbs.map((msb) =>
+      findNodeById(msb.rootMsb, parentId)
+        ? { ...msb, rootMsb: addChildNode(msb.rootMsb, parentId, newChild) }
+        : msb
+    ),
+  }));
+}
+
+export function removeNodeInSubstations(
+  substations: SubstationUnit[],
+  targetId: string
+): SubstationUnit[] {
+  return substations.map((sub) => ({
+    ...sub,
+    msbs: sub.msbs.map((msb) =>
+      findNodeById(msb.rootMsb, targetId)
+        ? { ...msb, rootMsb: removeNodeById(msb.rootMsb, targetId) }
+        : msb
+    ),
+  }));
+}
+
+export function duplicateNodeInSubstations(
+  substations: SubstationUnit[],
+  targetId: string
+): SubstationUnit[] {
+  return substations.map((sub) => ({
+    ...sub,
+    msbs: sub.msbs.map((msb) =>
+      findNodeById(msb.rootMsb, targetId)
+        ? { ...msb, rootMsb: duplicateNodeById(msb.rootMsb, targetId) }
+        : msb
+    ),
+  }));
 }

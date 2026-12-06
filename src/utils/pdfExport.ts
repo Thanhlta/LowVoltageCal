@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
 import { Project, SystemCalculationResult } from '../types/electrical';
+import { ensureProjectSubstations } from './treeHelpers';
 
 const PAGE_W = 2380; // A4 Landscape ~200 DPI
 const PAGE_H = 1680;
@@ -391,23 +392,12 @@ export async function buildPdfReportPages(
   }
 
   const pages: HTMLCanvasElement[] = [];
-  const tr = calc.transformer;
-  const cap = calc.capacitor;
-  const gen = calc.generator;
+  const substations = ensureProjectSubstations(project);
+  const isMultiScope = calc.totals.msbCount > 1;
 
   // ================= PAGE 1: MBA, MÁY PHÁT, TỦ BÙ, CÂN BẰNG PHA & MỞ ĐẦU BẢNG TẢI =================
   let { canvas, ctx } = createPageCanvas();
   let y = await drawPageHeaderBanner(ctx, project);
-
-  // Mục 1: Nguồn điện (MBA, Máy phát điện, ATS/Tủ hòa & Tủ bù)
-  ctx.fillStyle = '#B91C1C';
-  ctx.font = `700 24px ${FONT_SANS}`;
-  ctx.fillText(
-    '1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù',
-    MARGIN_X,
-    y
-  );
-  y += 20;
 
   const trCols: TableColumn[] = [
     { label: 'Thiết bị / Hạng mục', width: 470, align: 'left' },
@@ -420,136 +410,258 @@ export async function buildPdfReportPages(
     { label: 'Ik3 (kA) / Đánh giá', width: 578, align: 'left', mono: true },
   ];
 
-  y = drawTableHeaderRow(ctx, trCols, y, 46);
-  y = drawTableDataRow(
-    ctx,
-    trCols,
-    [
-      project.transformer.name,
-      `${project.transformer.kva} kVA`,
-      `${tr.ratedCurrentA} A`,
-      `${tr.loadAfterKw}`,
-      `${tr.loadAfterKva} kVA`,
-      `${tr.cosPhiBefore} → ${tr.cosPhiAfter}`,
-      `${tr.loadingPercentAfter}%`,
-      `Ik3 = ${tr.ik3SecondaryKa} kA · ipk = ${tr.ipkSecondaryKa} kA`,
-    ],
-    y,
-    46,
-    { bold: true }
+  // Mục 1: Nguồn điện (MBA, Máy phát điện, ATS/Tủ hòa & Tủ bù)
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `700 24px ${FONT_SANS}`;
+  ctx.fillText(
+    '1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù',
+    MARGIN_X,
+    y
   );
+  y += 20;
+  y = drawTableHeaderRow(ctx, trCols, y, 44);
 
-  if (cap.enabled) {
+  const ensureSection1Space = (neededH: number) => {
+    if (y + neededH > PAGE_H - MARGIN_BOTTOM) {
+      pages.push(canvas);
+      const next = createPageCanvas();
+      canvas = next.canvas;
+      ctx = next.ctx;
+      ctx.fillStyle = '#B91C1C';
+      ctx.font = `700 22px ${FONT_SANS}`;
+      ctx.fillText(
+        '1. Kết quả tính toán Nguồn điện (tiếp theo)',
+        MARGIN_X,
+        MARGIN_TOP
+      );
+      y = drawTableHeaderRow(ctx, trCols, MARGIN_TOP + 22, 44);
+    }
+  };
+
+  for (const subCalc of calc.substations) {
+    const subCfg =
+      substations.find((s) => s.id === subCalc.substationId) ?? substations[0];
+    const tr = subCalc.transformer;
+
+    ensureSection1Space(44);
     y = drawTableDataRow(
       ctx,
       trCols,
       [
-        `Tủ bù tự động (${cap.recommendedSteps} × ${cap.stepSizeKvar} kVAr)`,
-        `${cap.installedKvar} kVAr`,
-        `${cap.ratedCurrentA} A`,
-        '—',
-        `MCCB ${cap.breakerInA}A (${cap.breakerIcuKa}kA)`,
-        `${cap.cosPhiBefore} → ${cap.cosPhiAfter}`,
-        '—',
-        cap.evnCompliant ? 'Đạt chuẩn EVN (≥ 0.90)' : 'Chưa đạt (< 0.90)',
+        `[${subCalc.substationCode}] ${subCfg.transformer.name}`,
+        `${subCfg.transformer.kva} kVA`,
+        `${tr.ratedCurrentA} A`,
+        `${tr.loadAfterKw}`,
+        `${tr.loadAfterKva} kVA`,
+        `${tr.cosPhiBefore} → ${tr.cosPhiAfter}`,
+        `${tr.loadingPercentAfter}%`,
+        `Ik3 = ${tr.ik3SecondaryKa} kA · ipk = ${tr.ipkSecondaryKa} kA`,
       ],
       y,
-      46,
-      {
-        highlightBg: '#F8FAFC',
-        statusColor: cap.evnCompliant ? '#15803D' : '#B91C1C',
-      }
+      44,
+      { bold: true }
     );
+
+    for (const msbCalc of subCalc.msbs) {
+      const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);
+      const cap = msbCalc.capacitor;
+      const gen = msbCalc.generator;
+
+      if (cap.enabled) {
+        ensureSection1Space(44);
+        y = drawTableDataRow(
+          ctx,
+          trCols,
+          [
+            `[${subCalc.substationCode} · ${msbCalc.msbCode}] Tủ bù (${cap.recommendedSteps} × ${cap.stepSizeKvar} kVAr)`,
+            `${cap.installedKvar} kVAr`,
+            `${cap.ratedCurrentA} A`,
+            '—',
+            `MCCB ${cap.breakerInA}A (${cap.breakerIcuKa}kA)`,
+            `${cap.cosPhiBefore} → ${cap.cosPhiAfter}`,
+            '—',
+            cap.evnCompliant ? 'Đạt chuẩn EVN (≥ 0.90)' : 'Chưa đạt (< 0.90)',
+          ],
+          y,
+          44,
+          {
+            highlightBg: '#F8FAFC',
+            statusColor: cap.evnCompliant ? '#15803D' : '#B91C1C',
+          }
+        );
+      }
+
+      if (gen.enabled) {
+        ensureSection1Space(88);
+        const genStatusColor =
+          gen.status === 'PASS'
+            ? '#15803D'
+            : gen.status === 'WARNING'
+              ? '#B45309'
+              : '#B91C1C';
+        const opModeLabel =
+          (msbCfg?.generator.operationMode ?? project.generator.operationMode) ===
+          'PRIORITY_ONLY'
+            ? 'Ưu tiên'
+            : 'Toàn tải';
+
+        y = drawTableDataRow(
+          ctx,
+          trCols,
+          [
+            `[${subCalc.substationCode} · ${msbCalc.msbCode}] ${
+              msbCfg?.generator.name ?? 'Máy phát điện'
+            } (${gen.unitCount}×${gen.unitKva} kVA)`,
+            `${gen.totalGenKva} kVA`,
+            `${gen.totalRatedCurrentA} A`,
+            `${gen.requiredKw}`,
+            `${gen.requiredKva} kVA`,
+            `${gen.requiredCosPhi} (${opModeLabel})`,
+            `${gen.loadingPercent}%`,
+            `Ik3=${gen.ik3TotalKa}kA · ${gen.unitBreakerLabel} · ${gen.unitCableLabel}`,
+          ],
+          y,
+          44,
+          {
+            bold: true,
+            statusColor: genStatusColor,
+          }
+        );
+
+        y = drawTableDataRow(
+          ctx,
+          trCols,
+          [
+            `[${subCalc.substationCode} · ${msbCalc.msbCode}] ${
+              gen.requiresSyncPanel
+                ? `Tủ hòa ${gen.syncPanelCode} & ${gen.atsLabel}`
+                : `Bộ ATS ${gen.atsLabel}`
+            }`,
+            gen.requiresSyncPanel
+              ? `${gen.totalGenKva} kVA`
+              : `Khung ${gen.atsRatingA}A`,
+            `${gen.atsRatingA} A`,
+            '—',
+            gen.requiresSyncPanel ? gen.syncBreakerLabel : 'Liên động MBA-MPĐ',
+            '—',
+            '—',
+            gen.requiresSyncPanel
+              ? `CB tổng ${gen.syncPanelCode}: ${gen.syncBreakerLabel} · ${gen.syncCableLabel}`
+              : `${gen.atsLabel} (${gen.unitBreakerModel})`,
+          ],
+          y,
+          44,
+          {
+            highlightBg: '#F8FAFC',
+          }
+        );
+      }
+    }
   }
 
-  if (gen.enabled) {
-    const genStatusColor =
-      gen.status === 'PASS'
-        ? '#15803D'
-        : gen.status === 'WARNING'
-          ? '#B45309'
-          : '#B91C1C';
+  if (calc.totals.substationCount > 1) {
+    ensureSection1Space(44);
     y = drawTableDataRow(
       ctx,
       trCols,
       [
-        `${project.generator.name} (${gen.unitCount}×${gen.unitKva} kVA)`,
-        `${gen.totalGenKva} kVA`,
-        `${gen.totalRatedCurrentA} A`,
-        `${gen.requiredKw}`,
-        `${gen.requiredKva} kVA`,
-        `${gen.requiredCosPhi} (${project.generator.operationMode === 'PRIORITY_ONLY' ? 'Ưu tiên' : 'Toàn tải'})`,
-        `${gen.loadingPercent}%`,
-        `Ik3=${gen.ik3TotalKa}kA · ${gen.unitBreakerLabel} · ${gen.unitCableLabel}`,
+        `Tổng hệ thống (${calc.totals.substationCount} Trạm BA · ${calc.totals.msbCount} Tủ MSB)`,
+        `${calc.totals.totalTransformerKva} kVA`,
+        '—',
+        `${calc.totals.totalLoadBeforeKw}`,
+        `${calc.totals.totalLoadAfterKva} kVA`,
+        `Bù ${calc.totals.totalCapacitorKvar} kVAr`,
+        '—',
+        calc.totals.totalGenKva > 0
+          ? `Tổng MPĐ: ${calc.totals.totalGenKva} kVA (${calc.totals.totalGenCount} tổ)`
+          : project.busCouplerEnabled
+            ? 'Liên lạc thanh cái N.O. giữa các trạm'
+            : 'Vận hành độc lập',
       ],
       y,
-      46,
-      {
-        bold: true,
-        statusColor: genStatusColor,
-      }
-    );
-
-    y = drawTableDataRow(
-      ctx,
-      trCols,
-      [
-        gen.requiresSyncPanel
-          ? `Tủ hòa đồng bộ ${gen.syncPanelCode} & ${gen.atsLabel}`
-          : `Bộ chuyển nguồn tự động ${gen.atsLabel}`,
-        gen.requiresSyncPanel ? `${gen.totalGenKva} kVA` : `Khung ${gen.atsRatingA}A`,
-        `${gen.atsRatingA} A`,
-        '—',
-        gen.requiresSyncPanel ? gen.syncBreakerLabel : 'Liên động MBA-MPĐ',
-        '—',
-        '—',
-        gen.requiresSyncPanel
-          ? `CB tổng ${gen.syncPanelCode}: ${gen.syncBreakerLabel} · ${gen.syncCableLabel}`
-          : `${gen.atsLabel} (${gen.unitBreakerModel})`,
-      ],
-      y,
-      46,
-      {
-        highlightBg: '#F8FAFC',
-      }
+      44,
+      { highlightBg: '#FEF2F2', bold: true, statusColor: '#B91C1C' }
     );
   }
 
   // Mục 2: Tổng trở & Cân bằng pha
-  y += 42;
+  const allMsbEntries = calc.substations.flatMap((s) =>
+    s.msbs.map((m) => ({ sub: s, msb: m }))
+  );
+  const phaseBoxH =
+    allMsbEntries.length <= 1 ? 86 : 42 + allMsbEntries.length * 32;
+
+  if (y + 64 + phaseBoxH > PAGE_H - MARGIN_BOTTOM) {
+    pages.push(canvas);
+    const next = createPageCanvas();
+    canvas = next.canvas;
+    ctx = next.ctx;
+    y = MARGIN_TOP;
+  } else {
+    y += 40;
+  }
+
   ctx.fillStyle = '#B91C1C';
   ctx.font = `700 24px ${FONT_SANS}`;
   ctx.fillText('2. Tổng trở nguồn & Cân bằng 3 pha tại thanh cái MSB', MARGIN_X, y);
   y += 22;
 
-  const msbNode = calc.orderedNodes[0];
-  const l1 = msbNode?.phaseCurrentsA.L1 ?? 0;
-  const l2 = msbNode?.phaseCurrentsA.L2 ?? 0;
-  const l3 = msbNode?.phaseCurrentsA.L3 ?? 0;
-
   ctx.fillStyle = '#F8FAFC';
-  ctx.fillRect(MARGIN_X, y, CONTENT_W, 86);
+  ctx.fillRect(MARGIN_X, y, CONTENT_W, phaseBoxH);
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 1.2;
-  ctx.strokeRect(MARGIN_X, y, CONTENT_W, 86);
+  ctx.strokeRect(MARGIN_X, y, CONTENT_W, phaseBoxH);
 
-  ctx.fillStyle = '#334155';
-  ctx.font = `600 19px ${FONT_MONO}`;
-  ctx.fillText(
-    `Z lưới 22kV: ${(tr.rGridOhm * 1000).toFixed(2)} + j${(tr.xGridOhm * 1000).toFixed(2)} mΩ     |     Z MBA: ${(tr.rTransformerOhm * 1000).toFixed(2)} + j${(tr.xTransformerOhm * 1000).toFixed(2)} mΩ     |     Tổn thất MBA: ${tr.totalLossesKw} kW (η=${tr.efficiencyPercent}%)`,
-    MARGIN_X + 24,
-    y + 34
-  );
-  ctx.fillStyle = calc.phaseImbalancePercent > 15 ? '#B45309' : '#0F172A';
-  ctx.fillText(
-    `Dòng pha MSB:   L1 = ${l1.toFixed(1)} A   ·   L2 = ${l2.toFixed(1)} A   ·   L3 = ${l3.toFixed(1)} A   ·   Độ lệch pha: ${calc.phaseImbalancePercent}%`,
-    MARGIN_X + 24,
-    y + 68
-  );
+  if (allMsbEntries.length <= 1) {
+    const tr = calc.transformer;
+    const msbNode = calc.orderedNodes[0];
+    const l1 = msbNode?.phaseCurrentsA.L1 ?? 0;
+    const l2 = msbNode?.phaseCurrentsA.L2 ?? 0;
+    const l3 = msbNode?.phaseCurrentsA.L3 ?? 0;
 
-  y += 120;
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 19px ${FONT_MONO}`;
+    ctx.fillText(
+      `Z lưới 22kV: ${(tr.rGridOhm * 1000).toFixed(2)} + j${(tr.xGridOhm * 1000).toFixed(2)} mΩ     |     Z MBA: ${(tr.rTransformerOhm * 1000).toFixed(2)} + j${(tr.xTransformerOhm * 1000).toFixed(2)} mΩ     |     Tổn thất MBA: ${tr.totalLossesKw} kW (η=${tr.efficiencyPercent}%)`,
+      MARGIN_X + 24,
+      y + 34
+    );
+    ctx.fillStyle = calc.phaseImbalancePercent > 15 ? '#B45309' : '#0F172A';
+    ctx.fillText(
+      `Dòng pha MSB:   L1 = ${l1.toFixed(1)} A   ·   L2 = ${l2.toFixed(1)} A   ·   L3 = ${l3.toFixed(1)} A   ·   Độ lệch pha: ${calc.phaseImbalancePercent}%`,
+      MARGIN_X + 24,
+      y + 68
+    );
+  } else {
+    let lineY = y + 32;
+    for (const { sub, msb } of allMsbEntries) {
+      const tr = sub.transformer;
+      const ph = msb.feederResult.phaseCurrentsA;
+      ctx.fillStyle = msb.phaseImbalancePercent > 15 ? '#B45309' : '#0F172A';
+      ctx.font = `600 17.5px ${FONT_MONO}`;
+      drawTruncatedText(
+        ctx,
+        `${sub.substationCode} · ${msb.msbCode}:   Z_MBA=${(tr.rTransformerOhm * 1000).toFixed(2)}+j${(tr.xTransformerOhm * 1000).toFixed(2)} mΩ   |   L1=${ph.L1.toFixed(0)}A · L2=${ph.L2.toFixed(0)}A · L3=${ph.L3.toFixed(0)}A   |   Lệch pha: ${msb.phaseImbalancePercent}%`,
+        MARGIN_X + 22,
+        lineY,
+        CONTENT_W - 44
+      );
+      lineY += 32;
+    }
+  }
+
+  y += phaseBoxH + 34;
 
   // Mục 3: Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+  const rowH = 44;
+  if (y + 90 + rowH > PAGE_H - MARGIN_BOTTOM) {
+    pages.push(canvas);
+    const next = createPageCanvas();
+    canvas = next.canvas;
+    ctx = next.ctx;
+    y = MARGIN_TOP;
+  }
+
   ctx.fillStyle = '#B91C1C';
   ctx.font = `700 24px ${FONT_SANS}`;
   ctx.fillText(
@@ -559,22 +671,37 @@ export async function buildPdfReportPages(
   );
   y += 20;
 
-  const scheduleCols: TableColumn[] = [
-    { label: 'Mã lộ', width: 120, align: 'left', mono: true },
-    { label: 'Tên tủ / Phụ tải', width: 390, align: 'left' },
-    { label: 'Pđặt (kW)', width: 118, align: 'right', mono: true },
-    { label: 'Ptt (kW)', width: 118, align: 'right', mono: true },
-    { label: 'Ib (A)', width: 112, align: 'right', mono: true },
-    { label: 'Cáp chọn', width: 320, align: 'left', mono: true },
-    { label: 'Iz (A)', width: 100, align: 'right', mono: true },
-    { label: 'CB & Hãng / Model', width: 410, align: 'left' },
-    { label: 'ΔU (%)', width: 110, align: 'right', mono: true },
-    { label: 'Ik3 (kA)', width: 115, align: 'right', mono: true },
-    { label: 'Lmax (m)', width: 115, align: 'right', mono: true },
-    { label: 'Kết quả', width: 160, align: 'center' },
-  ];
+  const scheduleCols: TableColumn[] = isMultiScope
+    ? [
+        { label: 'Trạm / MSB', width: 155, align: 'left', mono: true },
+        { label: 'Mã lộ', width: 115, align: 'left', mono: true },
+        { label: 'Tên tủ / Phụ tải', width: 345, align: 'left' },
+        { label: 'Pđặt (kW)', width: 112, align: 'right', mono: true },
+        { label: 'Ptt (kW)', width: 112, align: 'right', mono: true },
+        { label: 'Ib (A)', width: 105, align: 'right', mono: true },
+        { label: 'Cáp chọn', width: 300, align: 'left', mono: true },
+        { label: 'Iz (A)', width: 95, align: 'right', mono: true },
+        { label: 'CB & Hãng / Model', width: 374, align: 'left' },
+        { label: 'ΔU (%)', width: 105, align: 'right', mono: true },
+        { label: 'Ik3 (kA)', width: 110, align: 'right', mono: true },
+        { label: 'Lmax (m)', width: 110, align: 'right', mono: true },
+        { label: 'Kết quả', width: 150, align: 'center' },
+      ]
+    : [
+        { label: 'Mã lộ', width: 120, align: 'left', mono: true },
+        { label: 'Tên tủ / Phụ tải', width: 390, align: 'left' },
+        { label: 'Pđặt (kW)', width: 118, align: 'right', mono: true },
+        { label: 'Ptt (kW)', width: 118, align: 'right', mono: true },
+        { label: 'Ib (A)', width: 112, align: 'right', mono: true },
+        { label: 'Cáp chọn', width: 320, align: 'left', mono: true },
+        { label: 'Iz (A)', width: 100, align: 'right', mono: true },
+        { label: 'CB & Hãng / Model', width: 410, align: 'left' },
+        { label: 'ΔU (%)', width: 110, align: 'right', mono: true },
+        { label: 'Ik3 (kA)', width: 115, align: 'right', mono: true },
+        { label: 'Lmax (m)', width: 115, align: 'right', mono: true },
+        { label: 'Kết quả', width: 160, align: 'center' },
+      ];
 
-  const rowH = 44;
   y = drawTableHeaderRow(ctx, scheduleCols, y, rowH);
 
   for (const row of calc.orderedNodes) {
@@ -608,23 +735,41 @@ export async function buildPdfReportPages(
           ? '#B45309'
           : '#B91C1C';
 
+    const rowValues = isMultiScope
+      ? [
+          `${row.substationCode}·${row.msbCode}`,
+          row.code,
+          row.name,
+          row.installedKw.toFixed(1),
+          row.activePowerKw.toFixed(1),
+          row.designCurrentA.toFixed(1),
+          row.cableLabel,
+          row.correctedAmpacityA.toFixed(0),
+          `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
+          `${row.cumulativeDropPercent.toFixed(2)}%`,
+          row.ik3MaxKa.toFixed(2),
+          `${row.maxProtectedLengthM}`,
+          statusText,
+        ]
+      : [
+          row.code,
+          row.name,
+          row.installedKw.toFixed(1),
+          row.activePowerKw.toFixed(1),
+          row.designCurrentA.toFixed(1),
+          row.cableLabel,
+          row.correctedAmpacityA.toFixed(0),
+          `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
+          `${row.cumulativeDropPercent.toFixed(2)}%`,
+          row.ik3MaxKa.toFixed(2),
+          `${row.maxProtectedLengthM}`,
+          statusText,
+        ];
+
     y = drawTableDataRow(
       ctx,
       scheduleCols,
-      [
-        row.code,
-        row.name,
-        row.installedKw.toFixed(1),
-        row.activePowerKw.toFixed(1),
-        row.designCurrentA.toFixed(1),
-        row.cableLabel,
-        row.correctedAmpacityA.toFixed(0),
-        `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
-        `${row.cumulativeDropPercent.toFixed(2)}%`,
-        row.ik3MaxKa.toFixed(2),
-        `${row.maxProtectedLengthM}`,
-        statusText,
-      ],
+      rowValues,
       y,
       rowH,
       {

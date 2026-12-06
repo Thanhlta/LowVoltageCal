@@ -1,5 +1,7 @@
+import { Fragment } from 'react';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
 import { Project, SystemCalculationResult } from '../types/electrical';
+import { ensureProjectSubstations } from '../utils/treeHelpers';
 import { SldCanvas } from './SldCanvas';
 
 interface PrintReportProps {
@@ -16,9 +18,8 @@ function formatViDate(isoDate: string): string {
 }
 
 export function PrintReport({ project, calc }: PrintReportProps) {
-  const tr = calc.transformer;
-  const cap = calc.capacitor;
-  const gen = calc.generator;
+  const substations = ensureProjectSubstations(project);
+  const isMultiScope = calc.totals.msbCount > 1;
   const effectiveLogo =
     project.logoDataUrl !== undefined
       ? project.logoDataUrl
@@ -69,10 +70,10 @@ export function PrintReport({ project, calc }: PrintReportProps) {
         </span>
       </div>
 
-      {/* Section 1: MBA, Generator & Capacitor */}
+      {/* Section 1: MBA, Generator & Capacitor across all Substations & MSBs */}
       <section className="print-avoid-break">
         <h2 className="text-sm font-bold text-red-700 mb-2">
-          1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù
+          1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng &amp; Tủ bù
         </h2>
         <table className="w-full border border-slate-300 text-xs border-collapse">
           <thead className="bg-slate-700 text-white">
@@ -88,107 +89,155 @@ export function PrintReport({ project, calc }: PrintReportProps) {
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td className="border border-slate-300 p-1.5 font-medium">
-                {project.transformer.name}
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono">
-                {project.transformer.kva} kVA
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono">
-                {tr.ratedCurrentA} A
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono">
-                {tr.loadAfterKw}
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono">
-                {tr.loadAfterKva} kVA
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono">
-                {tr.cosPhiBefore} → {tr.cosPhiAfter}
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
-                {tr.loadingPercentAfter}%
-              </td>
-              <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
-                {tr.ik3SecondaryKa} kA
-              </td>
-            </tr>
-            {cap.enabled && (
-              <tr className="bg-slate-50">
-                <td className="border border-slate-300 p-1.5 font-medium">
-                  Tủ bù tự động ({cap.recommendedSteps} × {cap.stepSizeKvar} kVAr)
+            {calc.substations.map((subCalc) => {
+              const subCfg =
+                substations.find((s) => s.id === subCalc.substationId) ??
+                substations[0];
+              const tr = subCalc.transformer;
+              return (
+                <Fragment key={subCalc.substationId}>
+                  <tr>
+                    <td className="border border-slate-300 p-1.5 font-semibold">
+                      [{subCalc.substationCode}] {subCfg.transformer.name}
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono">
+                      {subCfg.transformer.kva} kVA
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono">
+                      {tr.ratedCurrentA} A
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono">
+                      {tr.loadAfterKw}
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono">
+                      {tr.loadAfterKva} kVA
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono">
+                      {tr.cosPhiBefore} → {tr.cosPhiAfter}
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
+                      {tr.loadingPercentAfter}%
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
+                      {tr.ik3SecondaryKa} kA
+                    </td>
+                  </tr>
+
+                  {subCalc.msbs.map((msbCalc) => {
+                    const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);
+                    const cap = msbCalc.capacitor;
+                    const gen = msbCalc.generator;
+                    return (
+                      <Fragment key={msbCalc.msbId}>
+                        {cap.enabled && (
+                          <tr className="bg-slate-50">
+                            <td className="border border-slate-300 p-1.5 font-medium">
+                              [{subCalc.substationCode} · {msbCalc.msbCode}] Tủ bù ({cap.recommendedSteps} × {cap.stepSizeKvar} kVAr)
+                            </td>
+                            <td className="border border-slate-300 p-1.5 text-right font-mono">
+                              {cap.installedKvar} kVAr
+                            </td>
+                            <td className="border border-slate-300 p-1.5 text-right font-mono">
+                              {cap.ratedCurrentA} A
+                            </td>
+                            <td className="border border-slate-300 p-1.5 text-right font-mono">—</td>
+                            <td className="border border-slate-300 p-1.5 text-right font-mono">
+                              MCCB {cap.breakerInA}A ({cap.breakerIcuKa}kA)
+                            </td>
+                            <td className="border border-slate-300 p-1.5 text-right font-mono">
+                              {cap.cableLabel}
+                            </td>
+                            <td className="border border-slate-300 p-1.5 text-right font-mono" colSpan={2}>
+                              {cap.evnCompliant ? 'Đạt chuẩn EVN (≥0.90)' : 'Dưới 0.90'}
+                            </td>
+                          </tr>
+                        )}
+                        {gen.enabled && (
+                          <>
+                            <tr>
+                              <td className="border border-slate-300 p-1.5 font-medium">
+                                [{subCalc.substationCode} · {msbCalc.msbCode}] {msbCfg?.generator.name || 'Máy phát điện'} ({gen.unitCount}×{gen.unitKva} kVA)
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.totalGenKva} kVA
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.totalRatedCurrentA} A
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.requiredKw}
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.requiredKva} kVA
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.unitCableLabel}
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
+                                {gen.loadingPercent}%
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                Ik3={gen.ik3TotalKa}kA · {gen.unitBreakerLabel}
+                              </td>
+                            </tr>
+                            <tr className="bg-slate-50">
+                              <td className="border border-slate-300 p-1.5 font-medium">
+                                [{subCalc.substationCode} · {msbCalc.msbCode}]{' '}
+                                {gen.requiresSyncPanel
+                                  ? `Tủ hòa đồng bộ ${gen.syncPanelCode} & ${gen.atsLabel}`
+                                  : `Bộ chuyển nguồn ${gen.atsLabel}`}
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                Khung {gen.atsRatingA}A
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.atsRatingA} A
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">—</td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.requiresSyncPanel ? gen.syncBreakerLabel : gen.atsLabel}
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                {gen.requiresSyncPanel ? gen.syncCableLabel : 'Liên động MBA-MPĐ'}
+                              </td>
+                              <td className="border border-slate-300 p-1.5 text-right font-mono" colSpan={2}>
+                                {gen.status === 'PASS' ? 'Đạt' : gen.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt'}
+                              </td>
+                            </tr>
+                          </>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </Fragment>
+              );
+            })}
+            {calc.totals.substationCount > 1 && (
+              <tr className="bg-red-50 font-semibold">
+                <td className="border border-slate-300 p-1.5 text-red-800">
+                  Tổng toàn hệ thống ({calc.totals.substationCount} TBA · {calc.totals.msbCount} MSB)
                 </td>
-                <td className="border border-slate-300 p-1.5 text-right font-mono">
-                  {cap.installedKvar} kVAr
-                </td>
-                <td className="border border-slate-300 p-1.5 text-right font-mono">
-                  {cap.ratedCurrentA} A
+                <td className="border border-slate-300 p-1.5 text-right font-mono text-red-800">
+                  {calc.totals.totalTransformerKva} kVA
                 </td>
                 <td className="border border-slate-300 p-1.5 text-right font-mono">—</td>
                 <td className="border border-slate-300 p-1.5 text-right font-mono">
-                  MCCB {cap.breakerInA}A ({cap.breakerIcuKa}kA)
+                  {calc.totals.totalLoadBeforeKw}
                 </td>
                 <td className="border border-slate-300 p-1.5 text-right font-mono">
-                  {cap.cableLabel}
+                  {calc.totals.totalLoadAfterKva} kVA
+                </td>
+                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                  Bù {calc.totals.totalCapacitorKvar} kVAr
                 </td>
                 <td className="border border-slate-300 p-1.5 text-right font-mono" colSpan={2}>
-                  {cap.evnCompliant ? 'Đạt chuẩn EVN (≥0.90)' : 'Dưới 0.90'}
+                  {calc.totals.totalGenKva > 0
+                    ? `MPĐ: ${calc.totals.totalGenKva} kVA`
+                    : project.busCouplerEnabled
+                      ? 'Có liên lạc thanh cái N.O.'
+                      : '—'}
                 </td>
               </tr>
-            )}
-            {gen.enabled && (
-              <>
-                <tr>
-                  <td className="border border-slate-300 p-1.5 font-medium">
-                    {project.generator.name} ({gen.unitCount}×{gen.unitKva} kVA)
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.totalGenKva} kVA
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.totalRatedCurrentA} A
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.requiredKw}
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.requiredKva} kVA
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.unitCableLabel}
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
-                    {gen.loadingPercent}%
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    Ik3={gen.ik3TotalKa}kA · {gen.unitBreakerLabel}
-                  </td>
-                </tr>
-                <tr className="bg-slate-50">
-                  <td className="border border-slate-300 p-1.5 font-medium">
-                    {gen.requiresSyncPanel
-                      ? `Tủ hòa đồng bộ ${gen.syncPanelCode} & ${gen.atsLabel}`
-                      : `Bộ chuyển nguồn ${gen.atsLabel}`}
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    Khung {gen.atsRatingA}A
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.atsRatingA} A
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">—</td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.requiresSyncPanel ? gen.syncBreakerLabel : gen.atsLabel}
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono">
-                    {gen.requiresSyncPanel ? gen.syncCableLabel : 'Liên động MBA-MPĐ'}
-                  </td>
-                  <td className="border border-slate-300 p-1.5 text-right font-mono" colSpan={2}>
-                    {gen.status === 'PASS' ? 'Đạt' : gen.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt'}
-                  </td>
-                </tr>
-              </>
             )}
           </tbody>
         </table>
@@ -197,11 +246,14 @@ export function PrintReport({ project, calc }: PrintReportProps) {
       {/* Section 2: Load & Cable Schedule */}
       <section>
         <h2 className="text-sm font-bold text-red-700 mb-2">
-          2. Bảng tính phụ tải, chọn cáp điện, thiết bị đóng cắt, sụt áp & ngắn mạch
+          2. Bảng tính phụ tải, chọn cáp điện, thiết bị đóng cắt, sụt áp &amp; ngắn mạch
         </h2>
         <table className="w-full border border-slate-300 text-[10.5px] border-collapse">
           <thead className="bg-slate-700 text-white">
             <tr>
+              {isMultiScope && (
+                <th className="border border-slate-600 p-1 text-left">Trạm / MSB</th>
+              )}
               <th className="border border-slate-600 p-1 text-left">Mã</th>
               <th className="border border-slate-600 p-1 text-left">Tên tủ / Phụ tải</th>
               <th className="border border-slate-600 p-1 text-right">Pđặt (kW)</th>
@@ -219,6 +271,11 @@ export function PrintReport({ project, calc }: PrintReportProps) {
           <tbody>
             {calc.orderedNodes.map((row) => (
               <tr key={row.nodeId}>
+                {isMultiScope && (
+                  <td className="border border-slate-300 p-1 font-mono text-slate-600">
+                    {row.substationCode}·{row.msbCode}
+                  </td>
+                )}
                 <td className="border border-slate-300 p-1 font-mono font-semibold">
                   {row.code}
                 </td>
@@ -272,7 +329,7 @@ export function PrintReport({ project, calc }: PrintReportProps) {
           <SldCanvas
             project={project}
             calc={calc}
-            selection={{ type: 'TRANSFORMER' }}
+            selection={{ type: 'TRANSFORMER', substationId: substations[0].id }}
             onSelectTarget={() => {}}
             printMode
           />

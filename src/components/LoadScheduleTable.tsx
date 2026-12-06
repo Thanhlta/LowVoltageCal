@@ -20,23 +20,35 @@ export function LoadScheduleTable({
 }: LoadScheduleTableProps) {
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'ALL' | 'PANELS' | 'ISSUES'>('ALL');
+  const [scopeFilter, setScopeFilter] = useState<string>('ALL');
+
+  const isMultiScope = calc.totals.msbCount > 1;
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return calc.orderedNodes.filter((r) => {
+      if (scopeFilter.startsWith('sub:')) {
+        const subId = scopeFilter.slice(4);
+        if (r.substationId !== subId) return false;
+      } else if (scopeFilter.startsWith('msb:')) {
+        const msbId = scopeFilter.slice(4);
+        if (r.msbId !== msbId) return false;
+      }
       if (filterMode === 'PANELS' && r.kind === 'LOAD') return false;
       if (filterMode === 'ISSUES' && r.status === 'PASS') return false;
       if (q) {
         return (
           r.code.toLowerCase().includes(q) ||
           r.name.toLowerCase().includes(q) ||
+          r.substationCode.toLowerCase().includes(q) ||
+          r.msbCode.toLowerCase().includes(q) ||
           r.cableLabel.toLowerCase().includes(q) ||
           r.equipmentSeries.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [calc.orderedNodes, query, filterMode]);
+  }, [calc.orderedNodes, query, filterMode, scopeFilter]);
 
   return (
     <div className="h-full flex flex-col bg-white overflow-hidden">
@@ -44,14 +56,14 @@ export function LoadScheduleTable({
       <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <h2 className="text-sm font-semibold text-slate-900">
-            Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+            Bảng tổng hợp Phụ tải, Chọn cáp &amp; Thiết bị đóng cắt
           </h2>
           <span className="text-xs text-slate-500">
             {rows.length} mạch / tủ điện
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onOpenExcelImport}
@@ -60,6 +72,33 @@ export function LoadScheduleTable({
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Nhập từ Excel</span>
           </button>
+
+          {isMultiScope && (
+            <select
+              value={scopeFilter}
+              onChange={(e) => setScopeFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded text-slate-700"
+            >
+              <option value="ALL">
+                Tất cả ({calc.totals.substationCount} TBA · {calc.totals.msbCount} MSB)
+              </option>
+              {calc.substations.map((sub) => (
+                <optgroup
+                  key={sub.substationId}
+                  label={`${sub.substationCode} (${sub.transformer.loadAfterKva} kVA)`}
+                >
+                  <option value={`sub:${sub.substationId}`}>
+                    Cả trạm {sub.substationCode}
+                  </option>
+                  {sub.msbs.map((msb) => (
+                    <option key={msb.msbId} value={`msb:${msb.msbId}`}>
+                      ↳ {sub.substationCode} · {msb.msbCode}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          )}
 
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -122,6 +161,7 @@ export function LoadScheduleTable({
               onClick={() => {
                 setQuery('');
                 setFilterMode('ALL');
+                setScopeFilter('ALL');
               }}
               className="mt-3 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded"
             >
@@ -132,6 +172,9 @@ export function LoadScheduleTable({
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 z-10">
               <tr className="text-[11px] font-semibold text-slate-600">
+                {isMultiScope && (
+                  <th className="py-2.5 px-3 whitespace-nowrap">Trạm / MSB</th>
+                )}
                 <th className="py-2.5 px-3 whitespace-nowrap">Mã lộ</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Tên tủ / Phụ tải</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">P đặt (kW)</th>
@@ -142,7 +185,7 @@ export function LoadScheduleTable({
                 <th className="py-2.5 px-3 whitespace-nowrap">Cáp chọn</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Iz (A)</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">CB đề xuất</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Hãng & Model thiết bị</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Hãng &amp; Model thiết bị</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">ΔU tổng (%)</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
               </tr>
@@ -164,6 +207,11 @@ export function LoadScheduleTable({
                           : 'hover:bg-slate-50'
                     }`}
                   >
+                    {isMultiScope && (
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {row.substationCode} · {row.msbCode}
+                      </td>
+                    )}
                     <td className="py-2.5 px-3 font-mono font-semibold text-slate-700 whitespace-nowrap">
                       <span
                         style={{ paddingLeft: `${row.level * 10}px` }}

@@ -3,9 +3,14 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckStatus,
   DistributionNode,
+  MsbCalculationResult,
+  MsbUnit,
   Project,
+  SubstationCalculationResult,
+  SubstationUnit,
   SystemCalculationResult,
 } from '../types/electrical';
+import { ensureProjectSubstations } from '../utils/treeHelpers';
 import { SelectionTarget } from './DistributionTree';
 
 interface SldCanvasProps {
@@ -13,6 +18,7 @@ interface SldCanvasProps {
   calc: SystemCalculationResult;
   selection: SelectionTarget;
   onSelectTarget: (target: SelectionTarget) => void;
+  onUpdateProject?: (updater: (prev: Project) => Project) => void;
   printMode?: boolean;
   svgId?: string;
 }
@@ -22,6 +28,42 @@ interface SldLayers {
   cable: boolean;
   shortCircuit: boolean;
   breaker: boolean;
+}
+
+interface PositionedBranch {
+  node: DistributionNode;
+  x: number;
+  parentBusY: number;
+  busY: number;
+  children: PositionedBranch[];
+}
+
+interface MsbLayout {
+  msbUnit: MsbUnit;
+  msbCalc: MsbCalculationResult;
+  subId: string;
+  xStart: number;
+  width: number;
+  msbBusLeft: number;
+  msbBusRight: number;
+  normalInX: number;
+  atsX: number;
+  syncCenterX: number;
+  genSpacing: number;
+  syncSpan: number;
+  capacitorX: number;
+  topBranches: PositionedBranch[];
+}
+
+interface SubstationLayout {
+  sub: SubstationUnit;
+  subCalc: SubstationCalculationResult;
+  xStart: number;
+  width: number;
+  transformerX: number;
+  secBusLeft: number;
+  secBusRight: number;
+  msbs: MsbLayout[];
 }
 
 function getStatusStroke(status: CheckStatus): string {
@@ -36,7 +78,6 @@ function getStatusBadgeFill(status: CheckStatus): { bg: string; text: string; la
   return { bg: '#DCFCE7', text: '#15803D', label: '● Đạt' };
 }
 
-/** Tính bề rộng cây con để bố trí nhánh SLD không bao giờ chồng chéo */
 function measureSubtreeLeaves(node: DistributionNode): number {
   if (node.children.length === 0) return 1;
   return node.children.reduce((sum, ch) => sum + measureSubtreeLeaves(ch), 0);
@@ -47,13 +88,15 @@ export function SldCanvas({
   calc,
   selection,
   onSelectTarget,
+  onUpdateProject,
   printMode = false,
   svgId,
 }: SldCanvasProps) {
-  const [zoom, setZoom] = useState(0.92);
+  const [zoom, setZoom] = useState(0.9);
   const [pan, setPan] = useState({ x: 24, y: 20 });
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+  const [subFilter, setSubFilter] = useState<string>('ALL');
   const [layers, setLayers] = useState<SldLayers>({
     power: true,
     cable: true,
@@ -61,55 +104,42 @@ export function SldCanvas({
     breaker: true,
   });
 
-  const msb = project.rootMsb;
-  const msbRes = calc.nodesById[msb.id];
-  const trCalc = calc.transformer;
-  const capCalc = calc.capacitor;
-  const genCalc = calc.generator;
+  const substations = ensureProjectSubstations(project);
+  const activeFilterId =
+    !printMode && subFilter !== 'ALL' && substations.some((s) => s.id === subFilter)
+      ? subFilter
+      : 'ALL';
 
-  // Bố cục hình học động dựa trên tổng số lá dưới MSB và cấu hình 1 hoặc 2 nguồn (MBA + MPĐ / Tủ hòa)
   const layout = useMemo(() => {
     const leafUnitWidth = 176;
-    const totalLeaves = Math.max(3, measureSubtreeLeaves(msb));
-    const msbChildrenSpan = totalLeaves * leafUnitWidth;
-    const capWidth = capCalc.enabled ? 190 : 0;
+    const msbGap = 96;
+    const subGap = project.busCouplerEnabled ? 170 : 120;
 
-    const genEnabled = genCalc.enabled;
-    const genCount = genEnabled ? genCalc.unitCount : 0;
-    const genSpacing = 148;
-    const syncSpan = genCount >= 2 ? (genCount - 1) * genSpacing : 0;
+    const visiblePairs = substations
+      .map((sub, idx) => ({ sub, subCalc: calc.substations[idx] }))
+      .filter(
+        (item) =>
+          item.subCalc &&
+          (activeFilterId === 'ALL' || item.sub.id === activeFilterId)
+      );
 
-    const msbBusY = genEnabled ? 500 : 390;
-    const dbBusY = genEnabled ? 750 : 640;
-    const loadY = genEnabled ? 1000 : 890;
-    const directLoadY = genEnabled ? 750 : 640;
-
-    const treeStartX = 80;
-    const baseMsbCenter = treeStartX + msbChildrenSpan * 0.45;
-    const atsX = genEnabled ? Math.max(360, baseMsbCenter) : baseMsbCenter;
-    const transformerX = genEnabled ? atsX - 210 : baseMsbCenter;
-    const syncCenterX =
-      genCount >= 2 ? atsX + 195 + syncSpan / 2 : atsX + 215;
-
-    const msbBusLeft = treeStartX + 30;
-    const msbBusRight = Math.max(
-      treeStartX + msbChildrenSpan + capWidth - 10,
-      atsX + 160
-    );
-    const capacitorX = msbBusRight - 95;
-    const canvasWidth = Math.max(
-      1140,
-      msbBusRight + 90,
-      genEnabled ? syncCenterX + syncSpan / 2 + 150 : 0
+    const anyMultiMsb = visiblePairs.some((p) => p.sub.msbs.length > 1);
+    const anyGen = visiblePairs.some((p) =>
+      p.subCalc.msbs.some((m) => m.generator.enabled)
     );
 
-    interface PositionedBranch {
-      node: DistributionNode;
-      x: number;
-      parentBusY: number;
-      busY: number;
-      children: PositionedBranch[];
-    }
+    // Chiều cao thanh cái MSB thống nhất giữa các trạm để kẻ Thanh cái liên lạc (Bus Coupler) thẳng hàng
+    const msbBusY = anyMultiMsb
+      ? anyGen
+        ? 585
+        : 405
+      : anyGen
+        ? 500
+        : 390;
+    const secBusY = 230;
+    const dbBusY = msbBusY + 250;
+    const loadY = msbBusY + 500;
+    const directLoadY = msbBusY + 250;
 
     const assignPositions = (
       node: DistributionNode,
@@ -141,39 +171,121 @@ export function SldCanvas({
       };
     };
 
-    const topBranches: PositionedBranch[] = [];
-    let cursor = treeStartX;
-    for (const child of msb.children) {
-      const chLeaves = measureSubtreeLeaves(child);
-      const chSpan = chLeaves * leafUnitWidth;
-      topBranches.push(assignPositions(child, cursor, msbBusY, 1));
-      cursor += chSpan;
+    const subLayouts: SubstationLayout[] = [];
+    let globalCursorX = 50;
+    let maxDepthHasSubChildren = false;
+
+    for (const { sub, subCalc } of visiblePairs) {
+      const subStartX = globalCursorX;
+      const isSingleMsbSub = sub.msbs.length === 1;
+      let msbCursorX = subStartX;
+      const msbLayouts: MsbLayout[] = [];
+
+      for (let mIdx = 0; mIdx < sub.msbs.length; mIdx++) {
+        const msbUnit = sub.msbs[mIdx];
+        const msbCalc = subCalc.msbs[mIdx];
+        const rootMsb = msbUnit.rootMsb;
+
+        if (rootMsb.children.some((c) => c.children.length > 0)) {
+          maxDepthHasSubChildren = true;
+        }
+
+        const totalLeaves = Math.max(
+          msbCalc.generator.enabled ? 3 : 2,
+          measureSubtreeLeaves(rootMsb)
+        );
+        const msbChildrenSpan = totalLeaves * leafUnitWidth;
+        const capWidth = msbCalc.capacitor.enabled ? 190 : 0;
+
+        const genEnabled = msbCalc.generator.enabled;
+        const genCount = genEnabled ? msbCalc.generator.unitCount : 0;
+        const genSpacing = isSingleMsbSub ? 148 : 134;
+        const syncSpan = genCount >= 2 ? (genCount - 1) * genSpacing : 0;
+
+        const treeStartX = msbCursorX + 20;
+        const baseCenter = treeStartX + msbChildrenSpan * 0.45;
+        const atsX = genEnabled ? Math.max(msbCursorX + 250, baseCenter) : baseCenter;
+        const normalInX = genEnabled ? atsX - 165 : baseCenter;
+        const syncCenterX =
+          genCount >= 2 ? atsX + 185 + syncSpan / 2 : atsX + 195;
+
+        const msbBusLeft = treeStartX + 10;
+        const msbBusRight = Math.max(
+          treeStartX + msbChildrenSpan + capWidth - 15,
+          atsX + 150
+        );
+        const capacitorX = msbBusRight - 88;
+        const blockRightEdge = Math.max(
+          msbBusRight + 20,
+          genEnabled ? syncCenterX + syncSpan / 2 + 125 : 0
+        );
+        const msbWidth = blockRightEdge - msbCursorX;
+
+        const topBranches: PositionedBranch[] = [];
+        let branchCursor = treeStartX;
+        for (const child of rootMsb.children) {
+          const chLeaves = measureSubtreeLeaves(child);
+          const chSpan = chLeaves * leafUnitWidth;
+          topBranches.push(assignPositions(child, branchCursor, msbBusY, 1));
+          branchCursor += chSpan;
+        }
+
+        msbLayouts.push({
+          msbUnit,
+          msbCalc,
+          subId: sub.id,
+          xStart: msbCursorX,
+          width: msbWidth,
+          msbBusLeft,
+          msbBusRight,
+          normalInX,
+          atsX,
+          syncCenterX,
+          genSpacing,
+          syncSpan,
+          capacitorX,
+          topBranches,
+        });
+
+        msbCursorX += msbWidth + (mIdx < sub.msbs.length - 1 ? msbGap : 0);
+      }
+
+      const subWidth = msbCursorX - subStartX;
+      const firstMsb = msbLayouts[0];
+      const lastMsb = msbLayouts[msbLayouts.length - 1];
+      const transformerX = isSingleMsbSub
+        ? firstMsb.normalInX
+        : (firstMsb.normalInX + lastMsb.normalInX) / 2;
+
+      const secBusLeft = Math.min(transformerX - 60, firstMsb.normalInX - 30);
+      const secBusRight = Math.max(transformerX + 60, lastMsb.normalInX + 30);
+
+      subLayouts.push({
+        sub,
+        subCalc,
+        xStart: subStartX,
+        width: subWidth,
+        transformerX,
+        secBusLeft,
+        secBusRight,
+        msbs: msbLayouts,
+      });
+
+      globalCursorX = subStartX + subWidth + subGap;
     }
 
-    const hasDeepLoads = msb.children.some((c) => c.children.length > 0);
-    const canvasHeight = genEnabled
-      ? hasDeepLoads
-        ? 1160
-        : 920
-      : hasDeepLoads
-        ? 1050
-        : 810;
+    const canvasWidth = Math.max(1140, globalCursorX - subGap + 80);
+    const canvasHeight = maxDepthHasSubChildren ? msbBusY + 670 : msbBusY + 420;
 
     return {
       canvasWidth,
       canvasHeight,
-      transformerX,
-      atsX,
-      syncCenterX,
-      genSpacing,
-      syncSpan,
-      capacitorX,
-      msbBusLeft,
-      msbBusRight,
       msbBusY,
-      topBranches,
+      secBusY,
+      anyMultiMsb,
+      subLayouts,
     };
-  }, [msb, capCalc.enabled, genCalc.enabled, genCalc.unitCount]);
+  }, [substations, calc.substations, activeFilterId, project.busCouplerEnabled]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (printMode) return;
@@ -199,18 +311,16 @@ export function SldCanvas({
 
   const handleWheel = (e: React.WheelEvent) => {
     if (printMode) return;
-    if (e.ctrlKey || e.metaKey || true) {
-      const factor = e.deltaY < 0 ? 1.08 : 0.92;
-      setZoom((z) => Math.min(1.8, Math.max(0.45, Number((z * factor).toFixed(2)))));
-    }
+    const factor = e.deltaY < 0 ? 1.08 : 0.92;
+    setZoom((z) => Math.min(1.8, Math.max(0.35, Number((z * factor).toFixed(2)))));
   };
 
   const resetView = () => {
-    setZoom(0.92);
-    setPan({ x: 24, y: 20 });
+    setZoom(layout.subLayouts.length > 1 ? 0.65 : 0.9);
+    setPan({ x: 20, y: 18 });
   };
 
-  /** Ký hiệu CB chuẩn IEC 60617 (giống Ecodial) */
+  /** Ký hiệu CB chuẩn IEC 60617 */
   const renderBreakerSymbol = (
     x: number,
     y: number,
@@ -268,11 +378,8 @@ export function SldCanvas({
     );
   };
 
-  /** Vẽ một nhánh phụ tải hoặc tủ DB đệ quy */
-  const renderBranch = (
-    branch: (typeof layout.topBranches)[number],
-    isDbChild: boolean
-  ) => {
+  /** Vẽ nhánh DB hoặc Phụ tải đệ quy */
+  const renderBranch = (branch: PositionedBranch, genEnabledInMsb: boolean) => {
     const { node, x, parentBusY } = branch;
     const res = calc.nodesById[node.id];
     if (!res) return null;
@@ -281,7 +388,7 @@ export function SldCanvas({
     const stroke = isSelected ? '#B91C1C' : getStatusStroke(res.status);
     const badge = getStatusBadgeFill(res.status);
     const isPriority =
-      genCalc.enabled && (node.priorityLoad === true || node.category === 'FIRE_PUMP');
+      genEnabledInMsb && (node.priorityLoad === true || node.category === 'FIRE_PUMP');
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
@@ -468,7 +575,7 @@ export function SldCanvas({
                 x={-76}
                 y={34}
                 width={152}
-                height={isDbChild ? 74 : 74}
+                height={74}
                 rx={4}
                 fill={isSelected ? '#FEF2F2' : '#FFFFFF'}
                 stroke={
@@ -545,22 +652,582 @@ export function SldCanvas({
           )}
         </g>
 
-        {branch.children.map((ch) => renderBranch(ch, true))}
+        {branch.children.map((ch) => renderBranch(ch, genEnabledInMsb))}
       </g>
     );
   };
 
-  const trSelected = selection.type === 'TRANSFORMER';
-  const genSelected = selection.type === 'GENERATOR';
-  const capSelected = selection.type === 'CAPACITOR';
-  const msbSelected = selection.type === 'NODE' && selection.nodeId === msb.id;
+  /** Vẽ phần Nguồn dự phòng (MPĐ + Tủ hòa + ATS) cho 1 tủ MSB */
+  const renderMsbGeneratorAndAts = (
+    subLayout: SubstationLayout,
+    mLayout: MsbLayout,
+    isSingleMsbSub: boolean
+  ) => {
+    const { msbUnit, msbCalc, normalInX, atsX, syncCenterX, genSpacing, syncSpan } = mLayout;
+    const genCalc = msbCalc.generator;
+    const gen = msbUnit.generator;
+    const trCalc = subLayout.subCalc.transformer;
+    const feeder = msbCalc.feederResult;
+
+    const genSelected =
+      selection.type === 'GENERATOR' &&
+      selection.substationId === subLayout.sub.id &&
+      selection.msbId === msbUnit.id;
+    const msbSelected =
+      selection.type === 'NODE' && selection.nodeId === msbUnit.rootMsb.id;
+
+    // Tọa độ Y động theo chế độ 1 MSB vs nhiều MSB trên cùng 1 MBA
+    const startY = isSingleMsbSub ? 202 : layout.secBusY;
+    const feederCbY = isSingleMsbSub ? 262 : 284;
+    const elbowY = isSingleMsbSub ? 312 : 332;
+    const atsTopY = isSingleMsbSub ? 340 : 458;
+    const genCardY = isSingleMsbSub ? 130 : 326;
+    const genMultiCardY = isSingleMsbSub ? 82 : 278;
+    const genMultiCbY = isSingleMsbSub ? 164 : 348;
+    const genSyncBusY = isSingleMsbSub ? 216 : 386;
+    const genSyncCbY = isSingleMsbSub ? 270 : 422;
+
+    if (!genCalc.enabled) {
+      return (
+        <>
+          <line
+            x1={normalInX}
+            y1={startY}
+            x2={normalInX}
+            y2={feederCbY - 18}
+            stroke="#0F172A"
+            strokeWidth={3}
+          />
+          {layers.cable && (
+            <text
+              x={normalInX + 12}
+              y={startY + 26}
+              fontSize={9.5}
+              fill="#334155"
+              fontFamily="JetBrains Mono, monospace"
+            >
+              {feeder.cableLabel} (L=
+              {isSingleMsbSub
+                ? subLayout.sub.transformer.feederCable.lengthM
+                : msbUnit.rootMsb.cable.lengthM}
+              m)
+            </text>
+          )}
+          <g
+            data-sld-node="true"
+            className="cursor-pointer"
+            onClick={() => onSelectTarget({ type: 'NODE', nodeId: msbUnit.rootMsb.id })}
+          >
+            {renderBreakerSymbol(
+              normalInX,
+              feederCbY,
+              feeder.selectedBreakerInA,
+              feeder.selectedBreakerIcuKa,
+              feeder.selectedBreakerType,
+              msbSelected,
+              feeder.status,
+              `${feeder.breakerBrandLabel} · ${feeder.equipmentSeries}`
+            )}
+          </g>
+          <line
+            x1={normalInX}
+            y1={feederCbY + 18}
+            x2={normalInX}
+            y2={layout.msbBusY}
+            stroke="#0F172A"
+            strokeWidth={3}
+          />
+        </>
+      );
+    }
+
+    // Chế độ 2 nguồn: Lưới + Máy phát điện -> ATS -> Thanh cái MSB
+    return (
+      <>
+        <line
+          x1={normalInX}
+          y1={startY}
+          x2={normalInX}
+          y2={feederCbY - 18}
+          stroke="#0F172A"
+          strokeWidth={2.5}
+        />
+        {layers.cable && (
+          <text
+            x={normalInX - 115}
+            y={startY + 22}
+            fontSize={9}
+            fill="#475569"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            {feeder.cableLabel}
+          </text>
+        )}
+        <g
+          data-sld-node="true"
+          className="cursor-pointer"
+          onClick={() => onSelectTarget({ type: 'NODE', nodeId: msbUnit.rootMsb.id })}
+        >
+          {renderBreakerSymbol(
+            normalInX,
+            feederCbY,
+            feeder.selectedBreakerInA,
+            feeder.selectedBreakerIcuKa,
+            feeder.selectedBreakerType,
+            msbSelected,
+            feeder.status
+          )}
+        </g>
+        <polyline
+          points={`${normalInX},${feederCbY + 18} ${normalInX},${elbowY} ${atsX - 65},${elbowY} ${atsX - 65},${atsTopY}`}
+          fill="none"
+          stroke="#0F172A"
+          strokeWidth={2.5}
+        />
+
+        {!genCalc.requiresSyncPanel ? (
+          <g>
+            <g
+              data-sld-node="true"
+              className="cursor-pointer"
+              transform={`translate(${syncCenterX}, ${genCardY})`}
+              onClick={() =>
+                onSelectTarget({
+                  type: 'GENERATOR',
+                  substationId: subLayout.sub.id,
+                  msbId: msbUnit.id,
+                })
+              }
+            >
+              <rect
+                x={-108}
+                y={-28}
+                width={216}
+                height={96}
+                rx={6}
+                fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
+                stroke={genSelected ? '#B91C1C' : getStatusStroke(genCalc.status)}
+                strokeWidth={genSelected ? 2 : 1.2}
+              />
+              <circle
+                cx={-60}
+                cy={20}
+                r={21}
+                fill="#FFFFFF"
+                stroke="#B91C1C"
+                strokeWidth={2}
+              />
+              <text
+                x={-60}
+                y={19}
+                textAnchor="middle"
+                fontSize={12.5}
+                fontWeight={800}
+                fill="#B91C1C"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                G1
+              </text>
+              <text
+                x={-60}
+                y={32}
+                textAnchor="middle"
+                fontSize={9.5}
+                fill="#475569"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                3~
+              </text>
+              <text
+                x={-30}
+                y={-3}
+                fontSize={11}
+                fontWeight={700}
+                fill="#0F172A"
+                fontFamily="Plus Jakarta Sans, sans-serif"
+              >
+                MPĐ {genCalc.unitKva} kVA
+              </text>
+              <text
+                x={-30}
+                y={13}
+                fontSize={9.5}
+                fill="#334155"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                400V · cosφ {gen.powerFactor}
+              </text>
+              <text
+                x={-30}
+                y={27}
+                fontSize={9.5}
+                fontWeight={600}
+                fill={genCalc.loadingPercent > 100 ? '#DC2626' : '#0F172A'}
+                fontFamily="JetBrains Mono, monospace"
+              >
+                Tải {genCalc.loadingPercent}% · In={genCalc.ratedCurrentPerUnitA}A
+              </text>
+              <text
+                x={-30}
+                y={41}
+                fontSize={9.5}
+                fill="#475569"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                Ik3={genCalc.ik3TotalKa}kA · X''d={gen.xdPrimePercent}%
+              </text>
+              <text
+                x={-30}
+                y={55}
+                fontSize={9}
+                fill="#B91C1C"
+                fontFamily="Plus Jakarta Sans, sans-serif"
+              >
+                {gen.operationMode === 'ALL_LOADS'
+                  ? 'Cấp 100% tải'
+                  : `Ưu tiên (${genCalc.requiredKva}kVA)`}
+              </text>
+            </g>
+
+            <line
+              x1={syncCenterX}
+              y1={genCardY + 68}
+              x2={syncCenterX}
+              y2={genCardY + 86}
+              stroke="#B91C1C"
+              strokeWidth={2.5}
+            />
+            <g
+              data-sld-node="true"
+              className="cursor-pointer"
+              onClick={() =>
+                onSelectTarget({
+                  type: 'GENERATOR',
+                  substationId: subLayout.sub.id,
+                  msbId: msbUnit.id,
+                })
+              }
+            >
+              {renderBreakerSymbol(
+                syncCenterX,
+                genCardY + 104,
+                genCalc.unitBreakerInA,
+                genCalc.unitBreakerIcuKa,
+                genCalc.unitBreakerType,
+                genSelected,
+                genCalc.status
+              )}
+            </g>
+            <polyline
+              points={`${syncCenterX},${genCardY + 122} ${syncCenterX},${atsTopY - 22} ${atsX + 65},${atsTopY - 22} ${atsX + 65},${atsTopY}`}
+              fill="none"
+              stroke="#B91C1C"
+              strokeWidth={2.5}
+            />
+          </g>
+        ) : (
+          <g>
+            {Array.from({ length: genCalc.unitCount }).map((_, idx) => {
+              const gx = syncCenterX - syncSpan / 2 + idx * genSpacing;
+              return (
+                <g key={idx}>
+                  <g
+                    data-sld-node="true"
+                    className="cursor-pointer"
+                    transform={`translate(${gx}, ${genMultiCardY})`}
+                    onClick={() =>
+                      onSelectTarget({
+                        type: 'GENERATOR',
+                        substationId: subLayout.sub.id,
+                        msbId: msbUnit.id,
+                      })
+                    }
+                  >
+                    <rect
+                      x={-60}
+                      y={-28}
+                      width={120}
+                      height={70}
+                      rx={5}
+                      fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
+                      stroke={genSelected ? '#B91C1C' : getStatusStroke(genCalc.status)}
+                      strokeWidth={genSelected ? 2 : 1.2}
+                    />
+                    <circle
+                      cx={-34}
+                      cy={6}
+                      r={15}
+                      fill="#FFFFFF"
+                      stroke="#B91C1C"
+                      strokeWidth={1.8}
+                    />
+                    <text
+                      x={-34}
+                      y={10}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fontWeight={800}
+                      fill="#B91C1C"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      G{idx + 1}
+                    </text>
+                    <text
+                      x={-11}
+                      y={-6}
+                      fontSize={10}
+                      fontWeight={700}
+                      fill="#0F172A"
+                      fontFamily="Plus Jakarta Sans, sans-serif"
+                    >
+                      {genCalc.unitKva} kVA
+                    </text>
+                    <text
+                      x={-11}
+                      y={9}
+                      fontSize={9}
+                      fill="#334155"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      In={genCalc.ratedCurrentPerUnitA}A
+                    </text>
+                    <text
+                      x={-11}
+                      y={23}
+                      fontSize={9}
+                      fill="#475569"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      Ik={genCalc.ik3PerUnitKa}kA
+                    </text>
+                  </g>
+
+                  <line
+                    x1={gx}
+                    y1={genMultiCardY + 42}
+                    x2={gx}
+                    y2={genMultiCbY - 18}
+                    stroke="#B91C1C"
+                    strokeWidth={2}
+                  />
+                  <g
+                    data-sld-node="true"
+                    className="cursor-pointer"
+                    onClick={() =>
+                      onSelectTarget({
+                        type: 'GENERATOR',
+                        substationId: subLayout.sub.id,
+                        msbId: msbUnit.id,
+                      })
+                    }
+                  >
+                    {renderBreakerSymbol(
+                      gx,
+                      genMultiCbY,
+                      genCalc.unitBreakerInA,
+                      genCalc.unitBreakerIcuKa,
+                      genCalc.unitBreakerType,
+                      genSelected,
+                      genCalc.status
+                    )}
+                  </g>
+                  <line
+                    x1={gx}
+                    y1={genMultiCbY + 18}
+                    x2={gx}
+                    y2={genSyncBusY}
+                    stroke="#B91C1C"
+                    strokeWidth={2}
+                  />
+                </g>
+              );
+            })}
+
+            <g
+              data-sld-node="true"
+              className="cursor-pointer"
+              onClick={() =>
+                onSelectTarget({
+                  type: 'GENERATOR',
+                  substationId: subLayout.sub.id,
+                  msbId: msbUnit.id,
+                })
+              }
+            >
+              <line
+                x1={syncCenterX - syncSpan / 2 - 48}
+                y1={genSyncBusY}
+                x2={syncCenterX + syncSpan / 2 + 48}
+                y2={genSyncBusY}
+                stroke="#B91C1C"
+                strokeWidth={5}
+                strokeLinecap="round"
+              />
+              <rect
+                x={syncCenterX - 130}
+                y={genSyncBusY + 5}
+                width={260}
+                height={20}
+                rx={3}
+                fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
+                stroke="#B91C1C"
+                strokeWidth={1}
+              />
+              <text
+                x={syncCenterX}
+                y={genSyncBusY + 18}
+                textAnchor="middle"
+                fontSize={9}
+                fontWeight={700}
+                fill="#B91C1C"
+                fontFamily="Plus Jakarta Sans, sans-serif"
+              >
+                TỦ HÒA {genCalc.syncPanelCode} · {genCalc.unitCount}×{genCalc.unitKva}={genCalc.totalGenKva}kVA
+              </text>
+            </g>
+
+            <g
+              data-sld-node="true"
+              className="cursor-pointer"
+              onClick={() =>
+                onSelectTarget({
+                  type: 'GENERATOR',
+                  substationId: subLayout.sub.id,
+                  msbId: msbUnit.id,
+                })
+              }
+            >
+              {renderBreakerSymbol(
+                syncCenterX,
+                genSyncCbY,
+                genCalc.syncBreakerInA,
+                genCalc.unitBreakerIcuKa,
+                genCalc.syncBreakerInA >= 630 ? 'ACB' : 'MCCB',
+                genSelected,
+                genCalc.status
+              )}
+            </g>
+            <polyline
+              points={`${syncCenterX},${genSyncCbY + 18} ${syncCenterX},${atsTopY - 14} ${atsX + 65},${atsTopY - 14} ${atsX + 65},${atsTopY}`}
+              fill="none"
+              stroke="#B91C1C"
+              strokeWidth={2.5}
+            />
+          </g>
+        )}
+
+        {/* ATS Box */}
+        <g
+          data-sld-node="true"
+          className="cursor-pointer"
+          onClick={() =>
+            onSelectTarget({
+              type: 'GENERATOR',
+              substationId: subLayout.sub.id,
+              msbId: msbUnit.id,
+            })
+          }
+        >
+          <rect
+            x={atsX - 108}
+            y={atsTopY}
+            width={216}
+            height={54}
+            rx={5}
+            fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
+            stroke={genSelected ? '#B91C1C' : '#334155'}
+            strokeWidth={genSelected ? 2 : 1.6}
+          />
+          <text
+            x={atsX}
+            y={atsTopY + 17}
+            textAnchor="middle"
+            fontSize={10.5}
+            fontWeight={800}
+            fill="#0F172A"
+            fontFamily="Plus Jakarta Sans, sans-serif"
+          >
+            {genCalc.atsLabel}
+          </text>
+          <text
+            x={atsX}
+            y={atsTopY + 32}
+            textAnchor="middle"
+            fontSize={9}
+            fontWeight={600}
+            fill="#B91C1C"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            LƯỚI ⇄ MÁY PHÁT ({msbUnit.rootMsb.code})
+          </text>
+          <text
+            x={atsX}
+            y={atsTopY + 45}
+            textAnchor="middle"
+            fontSize={8.5}
+            fill="#475569"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            Ik3 MBA={trCalc.ik3SecondaryKa}kA · MPĐ={genCalc.ik3TotalKa}kA
+          </text>
+        </g>
+
+        <line
+          x1={atsX}
+          y1={atsTopY + 54}
+          x2={atsX}
+          y2={layout.msbBusY}
+          stroke="#0F172A"
+          strokeWidth={3.5}
+        />
+      </>
+    );
+  };
 
   return (
     <div className="relative w-full h-full flex flex-col bg-slate-50 overflow-hidden">
-      {/* Toolbar HUD (hidden in print) */}
+      {/* Toolbar HUD */}
       {!printMode && (
         <div className="no-print px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+            {substations.length > 1 && (
+              <>
+                <select
+                  value={activeFilterId}
+                  onChange={(e) => setSubFilter(e.target.value)}
+                  className="px-2 py-1 text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                >
+                  <option value="ALL">
+                    Tất cả Trạm BA ({substations.length} TBA)
+                  </option>
+                  {substations.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Chỉ xem {s.code} ({s.transformer.kva}kVA)
+                    </option>
+                  ))}
+                </select>
+                {onUpdateProject && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-red-800">
+                    <input
+                      type="checkbox"
+                      checked={!!project.busCouplerEnabled}
+                      onChange={(e) =>
+                        onUpdateProject((p) => ({
+                          ...p,
+                          busCouplerEnabled: e.target.checked,
+                        }))
+                      }
+                      className="rounded border-slate-300 text-red-700"
+                    />
+                    <span>ACB Liên lạc thanh cái (N.O.)</span>
+                  </label>
+                )}
+                <span aria-hidden="true" className="text-slate-300">
+                  |
+                </span>
+              </>
+            )}
+
             <span className="font-semibold text-slate-800">Lớp thông số:</span>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input
@@ -608,7 +1275,7 @@ export function SldCanvas({
             </span>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.1).toFixed(2))))}
               className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded"
               title="Thu nhỏ"
             >
@@ -672,735 +1339,414 @@ export function SldCanvas({
                 : `translate(${pan.x}, ${pan.y}) scale(${zoom})`
             }
           >
-            {/* 1. Lưới Trung thế 22kV & Tủ RMU */}
-            <g transform={`translate(${layout.transformerX}, 24)`}>
-              <line
-                x1={-110}
-                y1={12}
-                x2={110}
-                y2={12}
-                stroke="#B91C1C"
-                strokeWidth={3.5}
-              />
-              <text
-                x={0}
-                y={3}
-                textAnchor="middle"
-                fontSize={11}
-                fontWeight={700}
-                fill="#991B1B"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                Lưới 22kV · 3 Pha 50Hz (SkQ = {project.transformer.gridShortCircuitMva} MVA)
-              </text>
-              <line x1={0} y1={12} x2={0} y2={38} stroke="#B91C1C" strokeWidth={2} />
-              <line x1={-6} y1={38} x2={0} y2={58} stroke="#B91C1C" strokeWidth={2} />
-              <line x1={0} y1={58} x2={0} y2={78} stroke="#0F172A" strokeWidth={2} />
-              <text
-                x={14}
-                y={48}
-                fontSize={9.5}
-                fill="#64748B"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                RMU 24kV / FCO
-              </text>
-            </g>
+            {layout.subLayouts.map((subLayout, sIdx) => {
+              const { sub, subCalc, transformerX, secBusLeft, secBusRight, msbs } = subLayout;
+              const isSingleMsbSub = msbs.length === 1;
+              const trSelected =
+                selection.type === 'TRANSFORMER' && selection.substationId === sub.id;
 
-            {/* 2. Máy biến áp 22/0.4kV */}
-            <g
-              data-sld-node="true"
-              className="cursor-pointer"
-              transform={`translate(${layout.transformerX}, 130)`}
-              onClick={() => onSelectTarget({ type: 'TRANSFORMER' })}
-            >
-              <rect
-                x={-118}
-                y={-28}
-                width={236}
-                height={100}
-                rx={6}
-                fill={trSelected ? '#FEF2F2' : '#FFFFFF'}
-                stroke={trSelected ? '#B91C1C' : getStatusStroke(trCalc.status)}
-                strokeWidth={trSelected ? 2 : 1.2}
-              />
-              <circle cx={-62} cy={12} r={17} fill="none" stroke="#B91C1C" strokeWidth={2} />
-              <circle cx={-62} cy={32} r={17} fill="none" stroke="#0F172A" strokeWidth={2} />
-              <text x={-62} y={16} textAnchor="middle" fontSize={9} fontWeight={700} fill="#B91C1C">
-                Δ
-              </text>
-              <text x={-62} y={36} textAnchor="middle" fontSize={9} fontWeight={700} fill="#0F172A">
-                Yn
-              </text>
-
-              <text
-                x={-34}
-                y={-2}
-                fontSize={11.5}
-                fontWeight={700}
-                fill="#0F172A"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                MBA {project.transformer.kva} kVA
-              </text>
-              <text
-                x={-34}
-                y={14}
-                fontSize={10}
-                fill="#334155"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                22/0.4kV · uk={project.transformer.ukPercent}%
-              </text>
-              <text
-                x={-34}
-                y={29}
-                fontSize={10}
-                fontWeight={600}
-                fill={trCalc.loadingPercentAfter > 100 ? '#DC2626' : '#0F172A'}
-                fontFamily="JetBrains Mono, monospace"
-              >
-                Tải {trCalc.loadingPercentAfter}% · In={trCalc.ratedCurrentA}A
-              </text>
-              <text
-                x={-34}
-                y={44}
-                fontSize={10}
-                fill="#475569"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                Ik3={trCalc.ik3SecondaryKa}kA · ipk={trCalc.ipkSecondaryKa}kA
-              </text>
-              <text
-                x={-34}
-                y={58}
-                fontSize={9.5}
-                fill="#B91C1C"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                cos φ sau bù: {trCalc.cosPhiAfter}
-              </text>
-            </g>
-
-            {/* 3. Nhánh ra từ MBA tới ACB Tổng -> MSB (hoặc tới ATS khi có Máy phát điện) */}
-            {!genCalc.enabled ? (
-              <>
-                <line
-                  x1={layout.transformerX}
-                  y1={202}
-                  x2={layout.transformerX}
-                  y2={252}
-                  stroke="#0F172A"
-                  strokeWidth={3}
-                />
-                {layers.cable && (
-                  <text
-                    x={layout.transformerX + 12}
-                    y={230}
-                    fontSize={10}
-                    fill="#334155"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {trCalc.feederResult.cableLabel} (L={project.transformer.feederCable.lengthM}m)
-                  </text>
-                )}
-
-                <g
-                  data-sld-node="true"
-                  className="cursor-pointer"
-                  onClick={() => onSelectTarget({ type: 'NODE', nodeId: msb.id })}
-                >
-                  {renderBreakerSymbol(
-                    layout.transformerX,
-                    272,
-                    trCalc.feederResult.selectedBreakerInA,
-                    trCalc.feederResult.selectedBreakerIcuKa,
-                    trCalc.feederResult.selectedBreakerType,
-                    msbSelected,
-                    trCalc.feederResult.status,
-                    `${trCalc.feederResult.breakerBrandLabel} · ${trCalc.feederResult.equipmentSeries}`
-                  )}
-                </g>
-
-                <line
-                  x1={layout.transformerX}
-                  y1={290}
-                  x2={layout.transformerX}
-                  y2={layout.msbBusY}
-                  stroke="#0F172A"
-                  strokeWidth={3}
-                />
-              </>
-            ) : (
-              /* CHẾ ĐỘ HAI NGUỒN: MBA + MÁY PHÁT ĐIỆN (+ TỦ HÒA ĐỒNG BỘ) -> ATS -> MSB */
-              <>
-                {/* Nhánh nguồn Lưới (Trái): MBA -> CB đầu vào Lưới -> ATS */}
-                <line
-                  x1={layout.transformerX}
-                  y1={202}
-                  x2={layout.transformerX}
-                  y2={244}
-                  stroke="#0F172A"
-                  strokeWidth={2.5}
-                />
-                {layers.cable && (
-                  <text
-                    x={layout.transformerX - 115}
-                    y={224}
-                    fontSize={9}
-                    fill="#475569"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {trCalc.feederResult.cableLabel}
-                  </text>
-                )}
-                <g
-                  data-sld-node="true"
-                  className="cursor-pointer"
-                  onClick={() => onSelectTarget({ type: 'NODE', nodeId: msb.id })}
-                >
-                  {renderBreakerSymbol(
-                    layout.transformerX,
-                    262,
-                    trCalc.feederResult.selectedBreakerInA,
-                    trCalc.feederResult.selectedBreakerIcuKa,
-                    trCalc.feederResult.selectedBreakerType,
-                    msbSelected,
-                    trCalc.feederResult.status
-                  )}
-                </g>
-                <polyline
-                  points={`${layout.transformerX},280 ${layout.transformerX},312 ${layout.atsX - 65},312 ${layout.atsX - 65},340`}
-                  fill="none"
-                  stroke="#0F172A"
-                  strokeWidth={2.5}
-                />
-
-                {/* Nhánh nguồn Máy phát điện (Phải): 1 máy hoặc nhiều máy + Tủ hòa đồng bộ */}
-                {!genCalc.requiresSyncPanel ? (
-                  /* 1 Tổ máy phát đơn lẻ */
-                  <g>
-                    <g
-                      data-sld-node="true"
-                      className="cursor-pointer"
-                      transform={`translate(${layout.syncCenterX}, 130)`}
-                      onClick={() => onSelectTarget({ type: 'GENERATOR' })}
-                    >
-                      <rect
-                        x={-112}
-                        y={-28}
-                        width={224}
-                        height={100}
-                        rx={6}
-                        fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
-                        stroke={genSelected ? '#B91C1C' : getStatusStroke(genCalc.status)}
-                        strokeWidth={genSelected ? 2 : 1.2}
-                      />
-                      <circle
-                        cx={-62}
-                        cy={22}
-                        r={22}
-                        fill="#FFFFFF"
-                        stroke="#B91C1C"
-                        strokeWidth={2}
-                      />
-                      <text
-                        x={-62}
-                        y={21}
-                        textAnchor="middle"
-                        fontSize={13}
-                        fontWeight={800}
-                        fill="#B91C1C"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        G1
-                      </text>
-                      <text
-                        x={-62}
-                        y={34}
-                        textAnchor="middle"
-                        fontSize={10}
-                        fill="#475569"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        3~
-                      </text>
-
-                      <text
-                        x={-30}
-                        y={-2}
-                        fontSize={11.5}
-                        fontWeight={700}
-                        fill="#0F172A"
-                        fontFamily="Plus Jakarta Sans, sans-serif"
-                      >
-                        MPĐ {genCalc.unitKva} kVA
-                      </text>
-                      <text
-                        x={-30}
-                        y={14}
-                        fontSize={10}
-                        fill="#334155"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        400V · cosφ {project.generator.powerFactor}
-                      </text>
-                      <text
-                        x={-30}
-                        y={29}
-                        fontSize={10}
-                        fontWeight={600}
-                        fill={genCalc.loadingPercent > 100 ? '#DC2626' : '#0F172A'}
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        Tải {genCalc.loadingPercent}% · In={genCalc.ratedCurrentPerUnitA}A
-                      </text>
-                      <text
-                        x={-30}
-                        y={44}
-                        fontSize={10}
-                        fill="#475569"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        Ik3={genCalc.ik3TotalKa}kA · X''d={project.generator.xdPrimePercent}%
-                      </text>
-                      <text
-                        x={-30}
-                        y={58}
-                        fontSize={9.5}
-                        fill="#B91C1C"
-                        fontFamily="Plus Jakarta Sans, sans-serif"
-                      >
-                        {project.generator.operationMode === 'ALL_LOADS'
-                          ? 'Cấp 100% tải'
-                          : `Ưu tiên (${genCalc.requiredKva}kVA)`}
-                      </text>
-                    </g>
-
+              return (
+                <g key={sub.id}>
+                  {/* 1. Lưới Trung thế 22kV & Tủ RMU */}
+                  <g transform={`translate(${transformerX}, 24)`}>
                     <line
-                      x1={layout.syncCenterX}
-                      y1={202}
-                      x2={layout.syncCenterX}
-                      y2={244}
+                      x1={-110}
+                      y1={12}
+                      x2={110}
+                      y2={12}
                       stroke="#B91C1C"
-                      strokeWidth={2.5}
+                      strokeWidth={3.5}
                     />
-                    {layers.cable && (
-                      <text
-                        x={layout.syncCenterX + 12}
-                        y={224}
-                        fontSize={9.2}
-                        fill="#334155"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {genCalc.unitCableLabel}
-                      </text>
-                    )}
-                    <g
-                      data-sld-node="true"
-                      className="cursor-pointer"
-                      onClick={() => onSelectTarget({ type: 'GENERATOR' })}
+                    <text
+                      x={0}
+                      y={3}
+                      textAnchor="middle"
+                      fontSize={10.5}
+                      fontWeight={700}
+                      fill="#991B1B"
+                      fontFamily="Plus Jakarta Sans, sans-serif"
                     >
-                      {renderBreakerSymbol(
-                        layout.syncCenterX,
-                        262,
-                        genCalc.unitBreakerInA,
-                        genCalc.unitBreakerIcuKa,
-                        genCalc.unitBreakerType,
-                        genSelected,
-                        genCalc.status,
-                        genCalc.unitBreakerModel
-                      )}
-                    </g>
-                    <polyline
-                      points={`${layout.syncCenterX},280 ${layout.syncCenterX},312 ${layout.atsX + 65},312 ${layout.atsX + 65},340`}
-                      fill="none"
-                      stroke="#B91C1C"
-                      strokeWidth={2.5}
-                    />
+                      {sub.code} · Lưới 22kV (SkQ = {sub.transformer.gridShortCircuitMva} MVA)
+                    </text>
+                    <line x1={0} y1={12} x2={0} y2={38} stroke="#B91C1C" strokeWidth={2} />
+                    <line x1={-6} y1={38} x2={0} y2={58} stroke="#B91C1C" strokeWidth={2} />
+                    <line x1={0} y1={58} x2={0} y2={78} stroke="#0F172A" strokeWidth={2} />
+                    <text
+                      x={14}
+                      y={48}
+                      fontSize={9.5}
+                      fill="#64748B"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      RMU 24kV / FCO
+                    </text>
                   </g>
-                ) : (
-                  /* >= 2 Tổ máy phát + Tủ hòa đồng bộ (SYNC PANEL) */
-                  <g>
-                    {Array.from({ length: genCalc.unitCount }).map((_, idx) => {
-                      const gx =
-                        layout.syncCenterX -
-                        layout.syncSpan / 2 +
-                        idx * layout.genSpacing;
-                      return (
-                        <g key={idx}>
-                          <g
-                            data-sld-node="true"
-                            className="cursor-pointer"
-                            transform={`translate(${gx}, 82)`}
-                            onClick={() => onSelectTarget({ type: 'GENERATOR' })}
-                          >
-                            <rect
-                              x={-64}
-                              y={-32}
-                              width={128}
-                              height={76}
-                              rx={5}
-                              fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
-                              stroke={
-                                genSelected
-                                  ? '#B91C1C'
-                                  : getStatusStroke(genCalc.status)
-                              }
-                              strokeWidth={genSelected ? 2 : 1.2}
-                            />
-                            <circle
-                              cx={-36}
-                              cy={6}
-                              r={16}
-                              fill="#FFFFFF"
-                              stroke="#B91C1C"
-                              strokeWidth={1.8}
-                            />
-                            <text
-                              x={-36}
-                              y={10}
-                              textAnchor="middle"
-                              fontSize={10.5}
-                              fontWeight={800}
-                              fill="#B91C1C"
-                              fontFamily="JetBrains Mono, monospace"
-                            >
-                              G{idx + 1}
-                            </text>
-                            <text
-                              x={-12}
-                              y={-8}
-                              fontSize={10.5}
-                              fontWeight={700}
-                              fill="#0F172A"
-                              fontFamily="Plus Jakarta Sans, sans-serif"
-                            >
-                              {genCalc.unitKva} kVA
-                            </text>
-                            <text
-                              x={-12}
-                              y={8}
-                              fontSize={9.2}
-                              fill="#334155"
-                              fontFamily="JetBrains Mono, monospace"
-                            >
-                              In={genCalc.ratedCurrentPerUnitA}A
-                            </text>
-                            <text
-                              x={-12}
-                              y={23}
-                              fontSize={9.2}
-                              fill="#475569"
-                              fontFamily="JetBrains Mono, monospace"
-                            >
-                              Ik={genCalc.ik3PerUnitKa}kA
-                            </text>
-                          </g>
 
-                          <line
-                            x1={gx}
-                            y1={126}
-                            x2={gx}
-                            y2={146}
-                            stroke="#B91C1C"
-                            strokeWidth={2}
-                          />
-                          <g
-                            data-sld-node="true"
-                            className="cursor-pointer"
-                            onClick={() => onSelectTarget({ type: 'GENERATOR' })}
-                          >
-                            {renderBreakerSymbol(
-                              gx,
-                              164,
-                              genCalc.unitBreakerInA,
-                              genCalc.unitBreakerIcuKa,
-                              genCalc.unitBreakerType,
-                              genSelected,
-                              genCalc.status
-                            )}
-                          </g>
-                          <line
-                            x1={gx}
-                            y1={182}
-                            x2={gx}
-                            y2={216}
-                            stroke="#B91C1C"
-                            strokeWidth={2}
-                          />
-                        </g>
-                      );
-                    })}
+                  {/* 2. Máy biến áp 22/0.4kV */}
+                  <g
+                    data-sld-node="true"
+                    className="cursor-pointer"
+                    transform={`translate(${transformerX}, 130)`}
+                    onClick={() =>
+                      onSelectTarget({ type: 'TRANSFORMER', substationId: sub.id })
+                    }
+                  >
+                    <rect
+                      x={-122}
+                      y={-28}
+                      width={244}
+                      height={100}
+                      rx={6}
+                      fill={trSelected ? '#FEF2F2' : '#FFFFFF'}
+                      stroke={
+                        trSelected ? '#B91C1C' : getStatusStroke(subCalc.transformer.status)
+                      }
+                      strokeWidth={trSelected ? 2 : 1.2}
+                    />
+                    <circle cx={-66} cy={12} r={17} fill="none" stroke="#B91C1C" strokeWidth={2} />
+                    <circle cx={-66} cy={32} r={17} fill="none" stroke="#0F172A" strokeWidth={2} />
+                    <text x={-66} y={16} textAnchor="middle" fontSize={9} fontWeight={700} fill="#B91C1C">
+                      Δ
+                    </text>
+                    <text x={-66} y={36} textAnchor="middle" fontSize={9} fontWeight={700} fill="#0F172A">
+                      Yn
+                    </text>
 
-                    {/* Thanh cái Tủ hòa đồng bộ */}
-                    <g
-                      data-sld-node="true"
-                      className="cursor-pointer"
-                      onClick={() => onSelectTarget({ type: 'GENERATOR' })}
+                    <text
+                      x={-38}
+                      y={-2}
+                      fontSize={11}
+                      fontWeight={700}
+                      fill="#0F172A"
+                      fontFamily="Plus Jakarta Sans, sans-serif"
                     >
+                      {sub.code} · {sub.transformer.kva} kVA
+                    </text>
+                    <text
+                      x={-38}
+                      y={14}
+                      fontSize={9.8}
+                      fill="#334155"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      22/0.4kV · uk={sub.transformer.ukPercent}%
+                    </text>
+                    <text
+                      x={-38}
+                      y={29}
+                      fontSize={9.8}
+                      fontWeight={600}
+                      fill={
+                        subCalc.transformer.loadingPercentAfter > 100
+                          ? '#DC2626'
+                          : '#0F172A'
+                      }
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      Tải {subCalc.transformer.loadingPercentAfter}% · In=
+                      {subCalc.transformer.ratedCurrentA}A
+                    </text>
+                    <text
+                      x={-38}
+                      y={44}
+                      fontSize={9.5}
+                      fill="#475569"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      Ik3={subCalc.transformer.ik3SecondaryKa}kA · ipk=
+                      {subCalc.transformer.ipkSecondaryKa}kA
+                    </text>
+                    <text
+                      x={-38}
+                      y={58}
+                      fontSize={9.3}
+                      fill="#B91C1C"
+                      fontFamily="Plus Jakarta Sans, sans-serif"
+                    >
+                      cos φ sau bù: {subCalc.transformer.cosPhiAfter} ({sub.msbs.length} MSB)
+                    </text>
+                  </g>
+
+                  {/* Nếu 1 trạm cấp >= 2 tủ MSB: Thanh cái phân phối đầu cực 0.4kV MBA */}
+                  {!isSingleMsbSub && (
+                    <g>
                       <line
-                        x1={layout.syncCenterX - layout.syncSpan / 2 - 50}
-                        y1={216}
-                        x2={layout.syncCenterX + layout.syncSpan / 2 + 50}
-                        y2={216}
-                        stroke="#B91C1C"
+                        x1={transformerX}
+                        y1={202}
+                        x2={transformerX}
+                        y2={layout.secBusY}
+                        stroke="#0F172A"
+                        strokeWidth={3.5}
+                      />
+                      <line
+                        x1={secBusLeft}
+                        y1={layout.secBusY}
+                        x2={secBusRight}
+                        y2={layout.secBusY}
+                        stroke="#0F172A"
                         strokeWidth={5}
                         strokeLinecap="round"
                       />
-                      <rect
-                        x={layout.syncCenterX - 135}
-                        y={222}
-                        width={270}
-                        height={22}
-                        rx={3}
-                        fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
-                        stroke="#B91C1C"
-                        strokeWidth={1}
-                      />
                       <text
-                        x={layout.syncCenterX}
-                        y={236}
-                        textAnchor="middle"
-                        fontSize={9.5}
-                        fontWeight={700}
-                        fill="#B91C1C"
-                        fontFamily="Plus Jakarta Sans, sans-serif"
+                        x={transformerX + 10}
+                        y={layout.secBusY - 7}
+                        fontSize={9}
+                        fontWeight={600}
+                        fill="#475569"
+                        fontFamily="JetBrains Mono, monospace"
                       >
-                        TỦ HÒA ĐỒNG BỘ {genCalc.syncPanelCode} · {genCalc.unitCount}×{genCalc.unitKva}={genCalc.totalGenKva}kVA
+                        BUS 0.4kV ({sub.code})
                       </text>
                     </g>
+                  )}
 
-                    {/* CB tổng tủ hòa đồng bộ -> ATS */}
-                    <line
-                      x1={layout.syncCenterX}
-                      y1={244}
-                      x2={layout.syncCenterX}
-                      y2={252}
-                      stroke="#B91C1C"
-                      strokeWidth={2.5}
-                    />
-                    <g
-                      data-sld-node="true"
-                      className="cursor-pointer"
-                      onClick={() => onSelectTarget({ type: 'GENERATOR' })}
-                    >
-                      {renderBreakerSymbol(
-                        layout.syncCenterX,
-                        270,
-                        genCalc.syncBreakerInA,
-                        genCalc.unitBreakerIcuKa,
-                        genCalc.syncBreakerInA >= 630 ? 'ACB' : 'MCCB',
-                        genSelected,
-                        genCalc.status,
-                        genCalc.syncBreakerModel
-                      )}
-                    </g>
-                    <polyline
-                      points={`${layout.syncCenterX},288 ${layout.syncCenterX},314 ${layout.atsX + 65},314 ${layout.atsX + 65},340`}
-                      fill="none"
-                      stroke="#B91C1C"
-                      strokeWidth={2.5}
-                    />
-                  </g>
-                )}
+                  {/* Các tủ tổng MSB thuộc Trạm BA này */}
+                  {msbs.map((mLayout) => {
+                    const { msbUnit, msbCalc, msbBusLeft, msbBusRight, capacitorX, topBranches } =
+                      mLayout;
+                    const msbNode = msbUnit.rootMsb;
+                    const msbRes = msbCalc.feederResult;
+                    const capCalc = msbCalc.capacitor;
+                    const msbSelected =
+                      selection.type === 'NODE' && selection.nodeId === msbNode.id;
+                    const capSelected =
+                      selection.type === 'CAPACITOR' &&
+                      selection.substationId === sub.id &&
+                      selection.msbId === msbUnit.id;
 
-                {/* Tủ chuyển nguồn tự động ATS */}
-                <g
-                  data-sld-node="true"
-                  className="cursor-pointer"
-                  onClick={() => onSelectTarget({ type: 'GENERATOR' })}
-                >
-                  <rect
-                    x={layout.atsX - 112}
-                    y={340}
-                    width={224}
-                    height={58}
-                    rx={5}
-                    fill={genSelected ? '#FEF2F2' : '#FFFFFF'}
-                    stroke={genSelected ? '#B91C1C' : '#334155'}
-                    strokeWidth={genSelected ? 2 : 1.6}
-                  />
-                  <text
-                    x={layout.atsX}
-                    y={358}
-                    textAnchor="middle"
-                    fontSize={11}
-                    fontWeight={800}
-                    fill="#0F172A"
-                    fontFamily="Plus Jakarta Sans, sans-serif"
-                  >
-                    {genCalc.atsLabel}
-                  </text>
-                  <text
-                    x={layout.atsX}
-                    y={374}
-                    textAnchor="middle"
-                    fontSize={9.5}
-                    fontWeight={600}
-                    fill="#B91C1C"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    LƯỚI ⇄ MÁY PHÁT (Liên động)
-                  </text>
-                  <text
-                    x={layout.atsX}
-                    y={389}
-                    textAnchor="middle"
-                    fontSize={9}
-                    fill="#475569"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    Ik3 MBA={trCalc.ik3SecondaryKa}kA · MPĐ={genCalc.ik3TotalKa}kA
-                  </text>
+                    return (
+                      <g key={msbUnit.id}>
+                        {renderMsbGeneratorAndAts(subLayout, mLayout, isSingleMsbSub)}
+
+                        {/* Thanh cái tổng MSB */}
+                        <g
+                          data-sld-node="true"
+                          className="cursor-pointer"
+                          onClick={() =>
+                            onSelectTarget({ type: 'NODE', nodeId: msbNode.id })
+                          }
+                        >
+                          <line
+                            x1={msbBusLeft}
+                            y1={layout.msbBusY}
+                            x2={msbBusRight}
+                            y2={layout.msbBusY}
+                            stroke={msbSelected ? '#B91C1C' : '#0F172A'}
+                            strokeWidth={6}
+                            strokeLinecap="round"
+                          />
+                          <rect
+                            x={msbBusLeft}
+                            y={layout.msbBusY - 38}
+                            width={Math.min(340, msbBusRight - msbBusLeft)}
+                            height={30}
+                            rx={4}
+                            fill={msbSelected ? '#FEF2F2' : '#FFFFFF'}
+                            stroke={msbSelected ? '#B91C1C' : '#CBD5E1'}
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={msbBusLeft + 10}
+                            y={layout.msbBusY - 19}
+                            fontSize={10.5}
+                            fontWeight={700}
+                            fill="#0F172A"
+                            fontFamily="Plus Jakarta Sans, sans-serif"
+                          >
+                            {msbNode.code}: {msbNode.name.slice(0, 18)} ·{' '}
+                            <tspan fontFamily="JetBrains Mono, monospace" fontWeight={600}>
+                              {msbRes.activePowerKw}kW / {msbRes.designCurrentA}A · Ik3=
+                              {msbRes.ik3MaxKa}kA
+                            </tspan>
+                          </text>
+                        </g>
+
+                        {/* Tủ bù cos phi của MSB này */}
+                        {capCalc.enabled && (
+                          <g
+                            data-sld-node="true"
+                            className="cursor-pointer"
+                            onClick={() =>
+                              onSelectTarget({
+                                type: 'CAPACITOR',
+                                substationId: sub.id,
+                                msbId: msbUnit.id,
+                              })
+                            }
+                          >
+                            <line
+                              x1={capacitorX}
+                              y1={layout.msbBusY}
+                              x2={capacitorX}
+                              y2={layout.msbBusY + 28}
+                              stroke="#0F172A"
+                              strokeWidth={2}
+                            />
+                            {renderBreakerSymbol(
+                              capacitorX,
+                              layout.msbBusY + 46,
+                              capCalc.breakerInA,
+                              capCalc.breakerIcuKa,
+                              'MCCB',
+                              capSelected,
+                              'PASS'
+                            )}
+                            <line
+                              x1={capacitorX}
+                              y1={layout.msbBusY + 64}
+                              x2={capacitorX}
+                              y2={layout.msbBusY + 100}
+                              stroke="#0F172A"
+                              strokeWidth={2}
+                            />
+                            <line
+                              x1={capacitorX - 16}
+                              y1={layout.msbBusY + 100}
+                              x2={capacitorX + 16}
+                              y2={layout.msbBusY + 100}
+                              stroke="#0F172A"
+                              strokeWidth={2.5}
+                            />
+                            <line
+                              x1={capacitorX - 16}
+                              y1={layout.msbBusY + 108}
+                              x2={capacitorX + 16}
+                              y2={layout.msbBusY + 108}
+                              stroke="#0F172A"
+                              strokeWidth={2.5}
+                            />
+                            <rect
+                              x={capacitorX - 72}
+                              y={layout.msbBusY + 120}
+                              width={144}
+                              height={62}
+                              rx={4}
+                              fill={capSelected ? '#FEF2F2' : '#FFFFFF'}
+                              stroke={capSelected ? '#B91C1C' : '#CBD5E1'}
+                              strokeWidth={capSelected ? 2 : 1}
+                            />
+                            <text
+                              x={capacitorX}
+                              y={layout.msbBusY + 137}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fontWeight={700}
+                              fill="#0F172A"
+                            >
+                              TỦ BÙ {msbNode.code}
+                            </text>
+                            <text
+                              x={capacitorX}
+                              y={layout.msbBusY + 153}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fontWeight={600}
+                              fill="#15803D"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {capCalc.recommendedSteps}×{capCalc.stepSizeKvar} ={' '}
+                              {capCalc.installedKvar} kVAr
+                            </text>
+                            <text
+                              x={capacitorX}
+                              y={layout.msbBusY + 169}
+                              textAnchor="middle"
+                              fontSize={9.5}
+                              fill="#475569"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {capCalc.cosPhiBefore} → {capCalc.cosPhiAfter}
+                            </text>
+                          </g>
+                        )}
+
+                        {/* Các nhánh DB & Tải xuất tuyến */}
+                        {topBranches.map((branch) =>
+                          renderBranch(branch, msbCalc.generator.enabled)
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {/* Khóa liên động liên lạc thanh cái N.O. (Bus Coupler) giữa các trạm kề nhau */}
+                  {project.busCouplerEnabled &&
+                    sIdx < layout.subLayouts.length - 1 && (() => {
+                      const nextSub = layout.subLayouts[sIdx + 1];
+                      const xLeft = msbs[msbs.length - 1].msbBusRight;
+                      const xRight = nextSub.msbs[0].msbBusLeft;
+                      const midX = (xLeft + xRight) / 2;
+                      const by = layout.msbBusY;
+                      const tieInA = Math.max(
+                        msbs[msbs.length - 1].msbCalc.feederResult.selectedBreakerInA,
+                        nextSub.msbs[0].msbCalc.feederResult.selectedBreakerInA
+                      );
+                      return (
+                        <g>
+                          <line
+                            x1={xLeft}
+                            y1={by}
+                            x2={midX - 14}
+                            y2={by}
+                            stroke="#B91C1C"
+                            strokeWidth={3}
+                            strokeDasharray="6 4"
+                          />
+                          <line
+                            x1={midX + 14}
+                            y1={by}
+                            x2={xRight}
+                            y2={by}
+                            stroke="#B91C1C"
+                            strokeWidth={3}
+                            strokeDasharray="6 4"
+                          />
+                          {/* Biểu tượng ACB liên lạc thường mở (N.O.) */}
+                          <rect
+                            x={midX - 18}
+                            y={by - 14}
+                            width={36}
+                            height={28}
+                            rx={3}
+                            fill="#FFFFFF"
+                            stroke="#B91C1C"
+                            strokeWidth={2}
+                          />
+                          <line
+                            x1={midX - 10}
+                            y1={by}
+                            x2={midX + 8}
+                            y2={by - 8}
+                            stroke="#B91C1C"
+                            strokeWidth={2}
+                          />
+                          <text
+                            x={midX}
+                            y={by - 22}
+                            textAnchor="middle"
+                            fontSize={9.5}
+                            fontWeight={700}
+                            fill="#B91C1C"
+                            fontFamily="Plus Jakarta Sans, sans-serif"
+                          >
+                            ACB LIÊN LẠC (N.O.)
+                          </text>
+                          <text
+                            x={midX}
+                            y={by + 27}
+                            textAnchor="middle"
+                            fontSize={9}
+                            fontWeight={600}
+                            fill="#475569"
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            {tieInA}A · Khóa liên động
+                          </text>
+                        </g>
+                      );
+                    })()}
                 </g>
-
-                {/* Tuyến tổng từ ATS xuống thanh cái MSB */}
-                <line
-                  x1={layout.atsX}
-                  y1={398}
-                  x2={layout.atsX}
-                  y2={layout.msbBusY}
-                  stroke="#0F172A"
-                  strokeWidth={3.5}
-                />
-              </>
-            )}
-
-            {/* 4. Thanh cái tổng MSB 0.4kV */}
-            <g
-              data-sld-node="true"
-              className="cursor-pointer"
-              onClick={() => onSelectTarget({ type: 'NODE', nodeId: msb.id })}
-            >
-              <line
-                x1={layout.msbBusLeft}
-                y1={layout.msbBusY}
-                x2={layout.msbBusRight}
-                y2={layout.msbBusY}
-                stroke={msbSelected ? '#B91C1C' : '#0F172A'}
-                strokeWidth={6}
-                strokeLinecap="round"
-              />
-              <rect
-                x={layout.msbBusLeft}
-                y={layout.msbBusY - 38}
-                width={320}
-                height={30}
-                rx={4}
-                fill={msbSelected ? '#FEF2F2' : '#FFFFFF'}
-                stroke={msbSelected ? '#B91C1C' : '#CBD5E1'}
-                strokeWidth={1}
-              />
-              <text
-                x={layout.msbBusLeft + 10}
-                y={layout.msbBusY - 19}
-                fontSize={11}
-                fontWeight={700}
-                fill="#0F172A"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                {msb.code}: {msb.name} ·{' '}
-                <tspan fontFamily="JetBrains Mono, monospace" fontWeight={600}>
-                  {msbRes?.activePowerKw}kW / {msbRes?.designCurrentA}A · Ik3={msbRes?.ik3MaxKa}kA
-                </tspan>
-              </text>
-            </g>
-
-            {/* 5. Tủ bù công suất phản kháng (nếu bật) */}
-            {capCalc.enabled && (
-              <g
-                data-sld-node="true"
-                className="cursor-pointer"
-                onClick={() => onSelectTarget({ type: 'CAPACITOR' })}
-              >
-                <line
-                  x1={layout.capacitorX}
-                  y1={layout.msbBusY}
-                  x2={layout.capacitorX}
-                  y2={layout.msbBusY + 28}
-                  stroke="#0F172A"
-                  strokeWidth={2}
-                />
-                {renderBreakerSymbol(
-                  layout.capacitorX,
-                  layout.msbBusY + 46,
-                  capCalc.breakerInA,
-                  capCalc.breakerIcuKa,
-                  'MCCB',
-                  capSelected,
-                  'PASS'
-                )}
-                <line
-                  x1={layout.capacitorX}
-                  y1={layout.msbBusY + 64}
-                  x2={layout.capacitorX}
-                  y2={layout.msbBusY + 100}
-                  stroke="#0F172A"
-                  strokeWidth={2}
-                />
-                <line
-                  x1={layout.capacitorX - 16}
-                  y1={layout.msbBusY + 100}
-                  x2={layout.capacitorX + 16}
-                  y2={layout.msbBusY + 100}
-                  stroke="#0F172A"
-                  strokeWidth={2.5}
-                />
-                <line
-                  x1={layout.capacitorX - 16}
-                  y1={layout.msbBusY + 108}
-                  x2={layout.capacitorX + 16}
-                  y2={layout.msbBusY + 108}
-                  stroke="#0F172A"
-                  strokeWidth={2.5}
-                />
-                <rect
-                  x={layout.capacitorX - 72}
-                  y={layout.msbBusY + 120}
-                  width={144}
-                  height={62}
-                  rx={4}
-                  fill={capSelected ? '#FEF2F2' : '#FFFFFF'}
-                  stroke={capSelected ? '#B91C1C' : '#CBD5E1'}
-                  strokeWidth={capSelected ? 2 : 1}
-                />
-                <text
-                  x={layout.capacitorX}
-                  y={layout.msbBusY + 137}
-                  textAnchor="middle"
-                  fontSize={10.5}
-                  fontWeight={700}
-                  fill="#0F172A"
-                >
-                  TỦ BÙ COS φ (PFC)
-                </text>
-                <text
-                  x={layout.capacitorX}
-                  y={layout.msbBusY + 153}
-                  textAnchor="middle"
-                  fontSize={10}
-                  fontWeight={600}
-                  fill="#15803D"
-                  fontFamily="JetBrains Mono, monospace"
-                >
-                  {capCalc.recommendedSteps}×{capCalc.stepSizeKvar} = {capCalc.installedKvar} kVAr
-                </text>
-                <text
-                  x={layout.capacitorX}
-                  y={layout.msbBusY + 169}
-                  textAnchor="middle"
-                  fontSize={9.5}
-                  fill="#475569"
-                  fontFamily="JetBrains Mono, monospace"
-                >
-                  {capCalc.cosPhiBefore} → {capCalc.cosPhiAfter}
-                </text>
-              </g>
-            )}
-
-            {/* 6. Các nhánh xuất tuyến từ MSB */}
-            {layout.topBranches.map((branch) => renderBranch(branch, false))}
+              );
+            })}
           </g>
         </svg>
       </div>

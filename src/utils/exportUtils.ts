@@ -1,4 +1,5 @@
 import { Project, SystemCalculationResult } from '../types/electrical';
+import { ensureProjectSubstations } from './treeHelpers';
 
 function escapeCsv(val: string | number): string {
   const str = String(val);
@@ -15,6 +16,7 @@ export function exportProjectToCsv(
   project: Project,
   calc: SystemCalculationResult
 ): void {
+  const substations = ensureProjectSubstations(project);
   const lines: string[] = [];
   lines.push(`HỒ SƠ TÍNH TOÁN ĐIỆN HẠ THẾ 22kV/0.4kV — ${project.name}`);
   lines.push(
@@ -22,10 +24,11 @@ export function exportProjectToCsv(
   );
   lines.push('');
 
-  lines.push('1. THÔNG SỐ MÁY BIẾN ÁP & TỦ BÙ CÔNG SUẤT PHẢN KHÁNG');
+  lines.push('1. THÔNG SỐ MÁY BIẾN ÁP, TỦ BÙ & MÁY PHÁT ĐIỆN');
   lines.push(
     [
-      'Máy biến áp',
+      'Trạm BA / Tủ MSB',
+      'Máy biến áp / Hạng mục',
       'Loại',
       'S_dm (kVA)',
       'uk (%)',
@@ -43,30 +46,93 @@ export function exportProjectToCsv(
       .join(',')
   );
 
-  lines.push(
-    [
-      project.transformer.name,
-      project.transformer.type === 'OIL' ? 'MBA Dầu' : 'MBA Khô',
-      project.transformer.kva,
-      project.transformer.ukPercent,
-      calc.transformer.ratedCurrentA,
-      calc.transformer.loadAfterKw,
-      calc.transformer.loadBeforeKva,
-      calc.transformer.cosPhiBefore,
-      calc.capacitor.installedKvar,
-      calc.transformer.loadAfterKva,
-      calc.transformer.cosPhiAfter,
-      calc.transformer.loadingPercentAfter,
-      calc.transformer.ik3SecondaryKa,
-    ]
-      .map(escapeCsv)
-      .join(',')
-  );
+  for (const subCalc of calc.substations) {
+    const subCfg =
+      substations.find((s) => s.id === subCalc.substationId) ?? substations[0];
+    const tr = subCalc.transformer;
+    const subCapKvar = subCalc.msbs.reduce(
+      (sum, m) => sum + (m.capacitor.enabled ? m.capacitor.installedKvar : 0),
+      0
+    );
+
+    lines.push(
+      [
+        subCalc.substationCode,
+        subCfg.transformer.name,
+        subCfg.transformer.type === 'OIL' ? 'MBA Dầu' : 'MBA Khô',
+        subCfg.transformer.kva,
+        subCfg.transformer.ukPercent,
+        tr.ratedCurrentA,
+        tr.loadAfterKw,
+        tr.loadBeforeKva,
+        tr.cosPhiBefore,
+        subCapKvar,
+        tr.loadAfterKva,
+        tr.cosPhiAfter,
+        tr.loadingPercentAfter,
+        tr.ik3SecondaryKa,
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+
+    for (const msbCalc of subCalc.msbs) {
+      if (msbCalc.generator.enabled) {
+        const g = msbCalc.generator;
+        lines.push(
+          [
+            `${subCalc.substationCode} / ${msbCalc.msbCode}`,
+            `MPĐ dự phòng (${g.unitCount}×${g.unitKva} kVA)${
+              g.requiresSyncPanel ? ` + ${g.syncPanelCode}` : ''
+            } + ${g.atsLabel}`,
+            'Máy phát điện',
+            g.totalGenKva,
+            '—',
+            g.totalRatedCurrentA,
+            g.requiredKw,
+            g.requiredKva,
+            g.requiredCosPhi,
+            0,
+            g.requiredKva,
+            g.requiredCosPhi,
+            g.loadingPercent,
+            g.ik3TotalKa,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+      }
+    }
+  }
+
+  if (calc.totals.substationCount > 1) {
+    lines.push(
+      [
+        `TỔNG (${calc.totals.substationCount} TBA · ${calc.totals.msbCount} MSB)`,
+        'Tổng cộng toàn hệ thống',
+        '—',
+        calc.totals.totalTransformerKva,
+        '—',
+        '—',
+        calc.totals.totalLoadBeforeKw,
+        calc.totals.totalLoadBeforeKva,
+        '—',
+        calc.totals.totalCapacitorKvar,
+        calc.totals.totalLoadAfterKva,
+        '—',
+        '—',
+        '—',
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+  }
 
   lines.push('');
   lines.push('2. BẢNG TỔNG HỢP PHỤ TẢI, CHỌN CÁP, CB, SỤT ÁP & NGẮN MẠCH');
   lines.push(
     [
+      'Trạm BA / Tủ MSB',
       'Mã lộ',
       'Tên tủ / Phụ tải',
       'Cấp',
@@ -100,6 +166,7 @@ export function exportProjectToCsv(
       row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
     lines.push(
       [
+        `${row.substationCode} / ${row.msbCode}`,
         row.code,
         row.name,
         kindLabel,

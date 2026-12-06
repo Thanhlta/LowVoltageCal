@@ -16,6 +16,8 @@ import {
   createBlankProject,
   createNewDbNode,
   createNewLoadNode,
+  createNewMsbUnit,
+  createNewSubstation,
   DEFAULT_GENERATOR,
   PRESET_PROJECTS,
 } from './data/presets';
@@ -25,7 +27,12 @@ import {
 } from './data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from './data/tplLogo';
 import { calculateSystem } from './engine/calculator';
-import { BreakerBrand, DistributionNode, Project } from './types/electrical';
+import {
+  BreakerBrand,
+  DistributionNode,
+  Project,
+  SubstationUnit,
+} from './types/electrical';
 import {
   downloadSampleExcelTemplate,
   ExcelParseResult,
@@ -34,11 +41,15 @@ import {
 import { exportProjectJson, exportProjectToCsv } from './utils/exportUtils';
 import { exportProjectToPdf } from './utils/pdfExport';
 import {
-  addChildNode,
-  duplicateNodeById,
-  findNodeById,
-  removeNodeById,
-  updateNodeById,
+  addChildNodeInSubstations,
+  duplicateNodeInSubstations,
+  ensureProjectSubstations,
+  findNodeInSubstations,
+  locateNodeContext,
+  removeNodeInSubstations,
+  syncLegacyProjectFields,
+  updateNodeInSubstations,
+  updateSubstationById,
 } from './utils/treeHelpers';
 
 const STORAGE_PROJECTS_KEY = 'hathecalc_projects_v1';
@@ -49,7 +60,7 @@ function normalizeProject(p: Project, upgradeDefaultLogo = false): Project {
   const firm = p.designFirm || DEFAULT_TPL_FIRM_NAME;
   const shouldUpgradeLogo =
     upgradeDefaultLogo && firm === DEFAULT_TPL_FIRM_NAME && p.logoDataUrl !== '';
-  return {
+  const base: Project = {
     ...p,
     designFirm: firm,
     logoDataUrl: shouldUpgradeLogo
@@ -59,6 +70,12 @@ function normalizeProject(p: Project, upgradeDefaultLogo = false): Project {
         : getDefaultTplLogoDataUrl(),
     generator: p.generator ?? { ...DEFAULT_GENERATOR, enabled: false },
   };
+  return syncLegacyProjectFields(base);
+}
+
+function getDefaultSelection(project: Project): SelectionTarget {
+  const subs = ensureProjectSubstations(project);
+  return { type: 'TRANSFORMER', substationId: subs[0].id };
 }
 
 function loadInitialProjects(): Project[] {
@@ -72,7 +89,13 @@ function loadInitialProjects(): Project[] {
         if (!alreadyMigrated) {
           localStorage.setItem(STORAGE_LOGO_MIGRATED_KEY, '1');
         }
-        return parsed.map((p) => normalizeProject(p, !alreadyMigrated));
+        const normalized = parsed.map((p) => normalizeProject(p, !alreadyMigrated));
+        // Đảm bảo mẫu đa trạm mới cũng có sẵn nếu chưa tồn tại trong localStorage cũ
+        const existingIds = new Set(normalized.map((p) => p.id));
+        const missingPresets = PRESET_PROJECTS.filter(
+          (preset) => preset.id === 'preset-multi-substation-tpl' && !existingIds.has(preset.id)
+        );
+        return [...normalized, ...missingPresets];
       }
     }
   } catch {
@@ -98,10 +121,15 @@ export default function App() {
     [projects, activeProjectId]
   );
 
+  const substations = useMemo(
+    () => ensureProjectSubstations(activeProject),
+    [activeProject]
+  );
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('sld');
-  const [selection, setSelection] = useState<SelectionTarget>({
-    type: 'TRANSFORMER',
-  });
+  const [selection, setSelection] = useState<SelectionTarget>(() =>
+    getDefaultSelection(activeProject)
+  );
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -135,10 +163,10 @@ export default function App() {
     setProjects((prevList) =>
       prevList.map((p) =>
         p.id === activeProject.id
-          ? {
-              ...updater(p),
+          ? syncLegacyProjectFields({
+              ...updater(syncLegacyProjectFields(p)),
               updatedAt: new Date().toISOString().slice(0, 10),
-            }
+            })
           : p
       )
     );
@@ -150,20 +178,21 @@ export default function App() {
   ) => {
     handleUpdateProject((p) => ({
       ...p,
-      rootMsb: updateNodeById(p.rootMsb, nodeId, updater),
+      substations: updateNodeInSubstations(ensureProjectSubstations(p), nodeId, updater),
     }));
   };
 
   const handleSelectProject = (projectId: string) => {
     setActiveProjectId(projectId);
-    setSelection({ type: 'TRANSFORMER' });
+    const target = projects.find((p) => p.id === projectId) || projects[0];
+    setSelection(getDefaultSelection(target));
   };
 
   const handleCreateProject = () => {
     const fresh = createBlankProject();
     setProjects((prev) => [fresh, ...prev]);
     setActiveProjectId(fresh.id);
-    setSelection({ type: 'TRANSFORMER' });
+    setSelection(getDefaultSelection(fresh));
     showToast('Đã khởi tạo dự án trạm biến áp mới.');
   };
 
@@ -172,29 +201,121 @@ export default function App() {
     const remaining = projects.filter((p) => p.id !== projectId);
     setProjects(remaining);
     setActiveProjectId(remaining[0].id);
-    setSelection({ type: 'TRANSFORMER' });
+    setSelection(getDefaultSelection(remaining[0]));
     showToast('Đã xóa dự án.');
   };
 
-  const handleAddDb = () => {
-    const nextIndex = activeProject.rootMsb.children.length + 1;
+  const handleAddSubstation = () => {
+    const totalMsbs = substations.reduce((s, sub) => s + sub.msbs.length, 0);
+    const newSub = createNewSubstation(substations.length + 1, totalMsbs + 1);
+    handleUpdateProject((p) => ({
+      ...p,
+      substations: [...ensureProjectSubstations(p), newSub],
+    }));
+    setSelection({ type: 'TRANSFORMER', substationId: newSub.id });
+    setInspectorOpen(true);
+    showToast(`Đã thêm ${newSub.code} vào công trình.`);
+  };
+
+  const handleDeleteSubstation = (substationId: string) => {
+    if (substations.length <= 1) return;
+    const remaining = substations.filter((s) => s.id !== substationId);
+    handleUpdateProject((p) => ({
+      ...p,
+      substations: ensureProjectSubstations(p).filter((s) => s.id !== substationId),
+    }));
+    setSelection({ type: 'TRANSFORMER', substationId: remaining[0].id });
+    showToast('Đã xóa Trạm biến áp.');
+  };
+
+  const handleAddMsb = (substationId: string) => {
+    const targetSub = substations.find((s) => s.id === substationId) || substations[0];
+    const totalMsbs = substations.reduce((s, sub) => s + sub.msbs.length, 0);
+    const newMsb = createNewMsbUnit(targetSub.code, totalMsbs + 1);
+    handleUpdateProject((p) => ({
+      ...p,
+      substations: updateSubstationById(
+        ensureProjectSubstations(p),
+        targetSub.id,
+        (sub) => ({
+          ...sub,
+          msbs: [...sub.msbs, newMsb],
+        })
+      ),
+    }));
+    setSelection({ type: 'NODE', nodeId: newMsb.rootMsb.id });
+    setInspectorOpen(true);
+    showToast(`Đã thêm tủ tổng ${newMsb.rootMsb.code} vào ${targetSub.code}.`);
+  };
+
+  const handleDeleteMsb = (substationId: string, msbId: string) => {
+    const sub = substations.find((s) => s.id === substationId);
+    if (!sub || sub.msbs.length <= 1) return;
+    const remaining = sub.msbs.filter((m) => m.id !== msbId);
+    handleUpdateProject((p) => ({
+      ...p,
+      substations: updateSubstationById(
+        ensureProjectSubstations(p),
+        substationId,
+        (s) => ({
+          ...s,
+          msbs: s.msbs.filter((m) => m.id !== msbId),
+        })
+      ),
+    }));
+    setSelection({ type: 'NODE', nodeId: remaining[0].rootMsb.id });
+    showToast('Đã xóa tủ phân phối tổng MSB.');
+  };
+
+  const resolveTargetMsb = (preferredMsbId?: string) => {
+    if (preferredMsbId) {
+      for (const s of substations) {
+        const found = s.msbs.find((m) => m.id === preferredMsbId);
+        if (found) return { substation: s, msb: found };
+      }
+    }
+    if (selection.type === 'NODE') {
+      const ctx = locateNodeContext(substations, selection.nodeId);
+      if (ctx) return { substation: ctx.substation, msb: ctx.msb };
+    } else if (selection.type === 'CAPACITOR' || selection.type === 'GENERATOR') {
+      const s = substations.find((sub) => sub.id === selection.substationId);
+      const m = s?.msbs.find((msb) => msb.id === selection.msbId);
+      if (s && m) return { substation: s, msb: m };
+    } else if (selection.type === 'TRANSFORMER') {
+      const s = substations.find((sub) => sub.id === selection.substationId);
+      if (s) return { substation: s, msb: s.msbs[0] };
+    }
+    return { substation: substations[0], msb: substations[0].msbs[0] };
+  };
+
+  const handleAddDb = (msbId?: string) => {
+    const { msb } = resolveTargetMsb(msbId);
+    const nextIndex = msb.rootMsb.children.length + 1;
     const newDb = createNewDbNode(nextIndex);
     handleUpdateProject((p) => ({
       ...p,
-      rootMsb: addChildNode(p.rootMsb, p.rootMsb.id, newDb),
+      substations: addChildNodeInSubstations(
+        ensureProjectSubstations(p),
+        msb.rootMsb.id,
+        newDb
+      ),
     }));
     setSelection({ type: 'NODE', nodeId: newDb.id });
     setInspectorOpen(true);
   };
 
   const handleAddLoad = (parentId: string) => {
-    const parent = findNodeById(activeProject.rootMsb, parentId);
+    const parent = findNodeInSubstations(substations, parentId);
     const prefix = parent?.kind === 'MSB' ? 'F0' : parent?.code.replace('DB-', 'F') || 'F';
     const nextIdx = (parent?.children.length || 0) + 1;
     const newLoad = createNewLoadNode(prefix, nextIdx);
     handleUpdateProject((p) => ({
       ...p,
-      rootMsb: addChildNode(p.rootMsb, parentId, newLoad),
+      substations: addChildNodeInSubstations(
+        ensureProjectSubstations(p),
+        parentId,
+        newLoad
+      ),
     }));
     setSelection({ type: 'NODE', nodeId: newLoad.id });
     setInspectorOpen(true);
@@ -203,18 +324,22 @@ export default function App() {
   const handleDuplicateNode = (nodeId: string) => {
     handleUpdateProject((p) => ({
       ...p,
-      rootMsb: duplicateNodeById(p.rootMsb, nodeId),
+      substations: duplicateNodeInSubstations(ensureProjectSubstations(p), nodeId),
     }));
     showToast('Đã nhân bản mạch điện.');
   };
 
   const handleDeleteNode = (nodeId: string) => {
+    const ctx = locateNodeContext(substations, nodeId);
     handleUpdateProject((p) => ({
       ...p,
-      rootMsb: removeNodeById(p.rootMsb, nodeId),
+      substations: removeNodeInSubstations(ensureProjectSubstations(p), nodeId),
     }));
     if (selection.type === 'NODE' && selection.nodeId === nodeId) {
-      setSelection({ type: 'NODE', nodeId: activeProject.rootMsb.id });
+      setSelection({
+        type: 'NODE',
+        nodeId: ctx?.msb.rootMsb.id || substations[0].msbs[0].rootMsb.id,
+      });
     }
   };
 
@@ -237,7 +362,7 @@ export default function App() {
       });
       setProjects((prev) => [uniqueProject, ...prev]);
       setActiveProjectId(uniqueProject.id);
-      setSelection({ type: 'TRANSFORMER' });
+      setSelection(getDefaultSelection(uniqueProject));
       showToast(`Đã nạp dự án "${uniqueProject.name}".`);
     } catch {
       showToast('Không thể đọc file JSON. Vui lòng kiểm tra lại.');
@@ -250,54 +375,87 @@ export default function App() {
     newProjectName?: string
   ) => {
     if (mode === 'REPLACE_CURRENT') {
+      const { substation, msb } = resolveTargetMsb();
       handleUpdateProject((p) => ({
         ...p,
-        rootMsb: {
-          ...p.rootMsb,
-          children: result.childrenTree,
-        },
+        substations: updateSubstationById(
+          ensureProjectSubstations(p),
+          substation.id,
+          (s) => ({
+            ...s,
+            msbs: s.msbs.map((m) =>
+              m.id === msb.id
+                ? {
+                    ...m,
+                    rootMsb: {
+                      ...m.rootMsb,
+                      children: result.childrenTree,
+                    },
+                  }
+                : m
+            ),
+          })
+        ),
       }));
-      setSelection({ type: 'NODE', nodeId: activeProject.rootMsb.id });
+      setSelection({ type: 'NODE', nodeId: msb.rootMsb.id });
       setExcelModalOpen(false);
       showToast(
-        `Đã nhập ${result.dbCount} tủ DB và ${result.loadCount} phụ tải từ Excel và tính toán lại.`
+        `Đã nhập ${result.dbCount} tủ DB và ${result.loadCount} phụ tải vào ${msb.rootMsb.code}.`
       );
       return;
     }
 
-    // Tạo dự án mới & tự gợi ý công suất MBA tối ưu (~70% tải)
     const blank = createBlankProject();
-    const estS = result.totalInstalledKw * 0.95; // ước lượng kVA sau hệ số đồng thời & cos phi
+    const estS = result.totalInstalledKw * 0.95;
     const targetKva = estS / 0.7;
     const oilList = TRANSFORMER_CATALOG.OIL;
     const pickedSpec =
       oilList.find((s) => s.kva >= targetKva) || oilList[oilList.length - 1];
 
-    const created: Project = {
-      ...blank,
-      name: newProjectName?.trim() || 'Dự án nhập từ Excel',
+    const blankSubs = ensureProjectSubstations(blank);
+    const updatedSub: SubstationUnit = {
+      ...blankSubs[0],
       transformer: {
-        ...blank.transformer,
+        ...blankSubs[0].transformer,
         kva: pickedSpec.kva,
         ukPercent: pickedSpec.ukPercent,
         p0Watts: pickedSpec.p0Watts,
         pkWatts: pickedSpec.pkWatts,
-        name: `MBA Dầu T1 — ${pickedSpec.kva}kVA 22/0.4kV`,
+        name: `TBA-01 — ${pickedSpec.kva}kVA 22/0.4kV`,
       },
-      rootMsb: {
-        ...blank.rootMsb,
-        children: result.childrenTree,
-      },
+      msbs: [
+        {
+          ...blankSubs[0].msbs[0],
+          rootMsb: {
+            ...blankSubs[0].msbs[0].rootMsb,
+            children: result.childrenTree,
+          },
+        },
+      ],
     };
+
+    const created = syncLegacyProjectFields({
+      ...blank,
+      name: newProjectName?.trim() || 'Dự án nhập từ Excel',
+      substations: [updatedSub],
+    });
 
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.id);
-    setSelection({ type: 'TRANSFORMER' });
+    setSelection(getDefaultSelection(created));
     setExcelModalOpen(false);
     showToast(
       `Đã tạo dự án mới (${pickedSpec.kva}kVA) với ${result.loadCount} lộ tải từ Excel.`
     );
   };
+
+  const firstGenMsb =
+    calc.substations.flatMap((s) => s.msbs).find((m) => m.generator.enabled) ||
+    calc.substations[0].msbs[0];
+
+  const maxIk3SecondaryKa = Math.max(
+    ...calc.substations.map((s) => s.transformer.ik3SecondaryKa)
+  );
 
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
@@ -335,14 +493,14 @@ export default function App() {
         onImportJson={handleImportJson}
       />
 
-      {/* Contextual Summary Ribbon (unboxed engineering metadata) */}
+      {/* Contextual Summary Ribbon */}
       <div className="no-print px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 text-xs shrink-0">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600">
           <button
             type="button"
             onClick={() => setProjectInfoOpen(true)}
             title="Chỉnh sửa thông tin dự án & kỹ sư thiết kế"
-            className="inline-flex items-center gap-1.5 font-semibold text-slate-900 hover:text-red-700 truncate max-w-[260px] transition-colors"
+            className="inline-flex items-center gap-1.5 font-semibold text-slate-900 hover:text-red-700 truncate max-w-[240px] transition-colors"
           >
             <span className="truncate">{activeProject.name}</span>
             <Edit3 className="w-3 h-3 text-slate-400 shrink-0" />
@@ -350,28 +508,39 @@ export default function App() {
           <span aria-hidden="true" className="text-slate-300">
             ·
           </span>
-          <span className="font-mono tabular-nums">
-            MBA <strong className="text-slate-900">{activeProject.transformer.kva} kVA</strong> (
-            {calc.transformer.loadingPercentAfter}% tải)
-          </span>
-          {calc.generator.enabled && (
+          {calc.totals.substationCount > 1 ? (
+            <span className="font-mono tabular-nums">
+              <strong className="text-red-700">{calc.totals.substationCount} Trạm BA</strong>{' '}
+              ({calc.totals.totalTransformerKva} kVA · {calc.totals.msbCount} MSB)
+            </span>
+          ) : (
+            <span className="font-mono tabular-nums">
+              MBA <strong className="text-slate-900">{activeProject.transformer.kva} kVA</strong> (
+              {calc.transformer.loadingPercentAfter}% tải
+              {calc.totals.msbCount > 1 ? ` · ${calc.totals.msbCount} MSB` : ''})
+            </span>
+          )}
+          {calc.totals.totalGenCount > 0 && (
             <>
               <span aria-hidden="true" className="text-slate-300">
                 ·
               </span>
               <button
                 type="button"
-                onClick={() => handleSelectTarget({ type: 'GENERATOR' })}
+                onClick={() =>
+                  handleSelectTarget({
+                    type: 'GENERATOR',
+                    substationId: firstGenMsb.substationId,
+                    msbId: firstGenMsb.msbId,
+                  })
+                }
                 className="font-mono tabular-nums hover:text-red-700 transition-colors"
                 title="Xem cấu hình Máy phát điện dự phòng & ATS"
               >
                 MPĐ{' '}
                 <strong className="text-slate-900">
-                  {calc.generator.unitCount}×{calc.generator.unitKva} kVA
+                  {calc.totals.totalGenCount} tổ ({calc.totals.totalGenKva} kVA)
                 </strong>
-                {calc.generator.requiresSyncPanel
-                  ? ` (Hòa ${calc.generator.syncPanelCode})`
-                  : ''}
               </button>
             </>
           )}
@@ -379,24 +548,28 @@ export default function App() {
             ·
           </span>
           <span className="font-mono tabular-nums">
-            Ptt <strong className="text-slate-900">{calc.transformer.loadAfterKw} kW</strong>
+            Tổng Ptt <strong className="text-slate-900">{calc.totals.totalLoadBeforeKw} kW</strong>
           </span>
+          {calc.totals.substationCount === 1 && (
+            <>
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
+              <span className="font-mono tabular-nums">
+                cos φ{' '}
+                <strong className="text-slate-900">
+                  {calc.transformer.cosPhiBefore} → {calc.transformer.cosPhiAfter}
+                </strong>
+              </span>
+            </>
+          )}
           <span aria-hidden="true" className="text-slate-300">
             ·
           </span>
           <span className="font-mono tabular-nums">
-            cos φ{' '}
+            Ik3 max{' '}
             <strong className="text-slate-900">
-              {calc.transformer.cosPhiBefore} → {calc.transformer.cosPhiAfter}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-slate-300">
-            ·
-          </span>
-          <span className="font-mono tabular-nums">
-            Ik3(0.4kV){' '}
-            <strong className="text-slate-900">
-              {calc.transformer.ik3SecondaryKa} kA
+              {maxIk3SecondaryKa} kA
             </strong>
           </span>
         </div>
@@ -468,6 +641,10 @@ export default function App() {
           onCreateProject={handleCreateProject}
           onDeleteProject={handleDeleteProject}
           onSelectTarget={handleSelectTarget}
+          onAddSubstation={handleAddSubstation}
+          onDeleteSubstation={handleDeleteSubstation}
+          onAddMsb={handleAddMsb}
+          onDeleteMsb={handleDeleteMsb}
           onAddDb={handleAddDb}
           onAddLoad={handleAddLoad}
           onDuplicateNode={handleDuplicateNode}
@@ -484,6 +661,7 @@ export default function App() {
               calc={calc}
               selection={selection}
               onSelectTarget={handleSelectTarget}
+              onUpdateProject={handleUpdateProject}
             />
           )}
           {activeTab === 'loads' && (
@@ -520,6 +698,7 @@ export default function App() {
             selection={selection}
             onUpdateProject={handleUpdateProject}
             onUpdateNode={handleUpdateNode}
+            onSelectTarget={handleSelectTarget}
             onClose={() => setInspectorOpen(false)}
           />
         )}
@@ -563,13 +742,13 @@ export default function App() {
           svgId="hathecalc-sld-export-svg"
           project={activeProject}
           calc={calc}
-          selection={{ type: 'TRANSFORMER' }}
+          selection={getDefaultSelection(activeProject)}
           onSelectTarget={() => {}}
           printMode
         />
       </div>
 
-      {/* Print-Only Technical Report (fallback for browser print) */}
+      {/* Print-Only Technical Report */}
       <PrintReport project={activeProject} calc={calc} />
 
       {/* Quiet Toast Feedback */}
