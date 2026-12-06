@@ -1,0 +1,315 @@
+export type LoadCategory =
+  | 'MOTOR'
+  | 'LIGHTING'
+  | 'SOCKET'
+  | 'HVAC'
+  | 'FIRE_PUMP'
+  | 'OTHER';
+
+export type PhaseConfig = '3P' | '1P_L1' | '1P_L2' | '1P_L3';
+
+export type ConductorMaterial = 'Cu' | 'Al';
+
+export type InsulationType = 'XLPE' | 'PVC';
+
+export type InstallationMethod = 'A1' | 'B1' | 'B2' | 'C' | 'D' | 'E' | 'F';
+
+export type BreakerType = 'ACB' | 'MCCB' | 'MCB';
+
+export type BreakerCurve = 'B' | 'C' | 'D' | 'TM' | 'ELEC';
+
+export type BreakerBrand =
+  | 'SCHNEIDER'
+  | 'MITSUBISHI'
+  | 'LS'
+  | 'ABB'
+  | 'SIEMENS'
+  | 'CHINT';
+
+export type CheckStatus = 'PASS' | 'WARNING' | 'FAIL';
+
+export interface CableInput {
+  material: ConductorMaterial;
+  insulation: InsulationType;
+  method: InstallationMethod;
+  lengthM: number;
+  ambientTempC: number;
+  groupingCircuits: number;
+  autoSelect: boolean;
+  /** Số sợi cáp / pha cố định khi tự chọn tiết diện (0 hoặc undefined = tự động tối ưu) */
+  preferredRuns?: number;
+  manualSectionMm2: number;
+  manualRuns: number;
+}
+
+export interface BreakerInput {
+  autoSelect: boolean;
+  brand?: BreakerBrand | 'PROJECT_DEFAULT';
+  type: BreakerType;
+  curve: BreakerCurve;
+  manualInA: number;
+  manualIcuKa: number;
+  poles: '3P' | '4P' | '1P' | '2P';
+}
+
+export interface DistributionNode {
+  id: string;
+  code: string;
+  name: string;
+  kind: 'MSB' | 'DB' | 'LOAD';
+  category?: LoadCategory;
+  phase: PhaseConfig;
+  /** Công suất đặt (kW) cho lộ tải */
+  ratedPowerKw: number;
+  /** Hiệu suất động cơ (0.7 - 1.0) */
+  efficiency: number;
+  /** Hệ số sử dụng Ksd (cho tải) hoặc hệ số đồng thời Kdt (cho tủ) */
+  demandFactor: number;
+  /** Hệ số công suất cos phi */
+  cosPhi: number;
+  /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
+  priorityLoad?: boolean;
+  cable: CableInput;
+  breaker: BreakerInput;
+  children: DistributionNode[];
+}
+
+export interface TransformerSpec {
+  kva: number;
+  ukPercent: number;
+  p0Watts: number;
+  pkWatts: number;
+}
+
+export interface TransformerConfig {
+  name: string;
+  type: 'OIL' | 'DRY';
+  kva: number;
+  ukPercent: number;
+  p0Watts: number;
+  pkWatts: number;
+  /** Công suất ngắn mạch lưới trung thế 22kV (MVA) */
+  gridShortCircuitMva: number;
+  /** Đường dây/thanh cái từ MBA tới tủ tổng MSB */
+  feederCable: CableInput;
+  mainBreaker: BreakerInput;
+}
+
+export interface CapacitorConfig {
+  enabled: boolean;
+  targetCosPhi: number;
+  stepSizeKvar: number;
+  detunedReactor: 'NONE' | '7_PERCENT' | '14_PERCENT';
+  manualSteps?: number;
+}
+
+export type GeneratorOperationMode = 'PRIORITY_ONLY' | 'ALL_LOADS';
+
+export type AtsInterlockType = 'ATS_4P' | 'ATS_3P' | 'ACB_INTERLOCK';
+
+export interface GeneratorConfig {
+  enabled: boolean;
+  name: string;
+  /** Số tổ máy phát điện (n >= 2 tự động yêu cầu Tủ hòa đồng bộ) */
+  unitCount: number;
+  /** Công suất định mức mỗi tổ máy phát (kVA) */
+  unitKva: number;
+  /** Hệ số công suất định mức máy phát (mặc định 0.8) */
+  powerFactor: number;
+  /** Điện kháng quá độ dưới ngưỡng X''d (%) để tính ngắn mạch máy phát */
+  xdPrimePercent: number;
+  /** Chế độ cấp tải khi mất điện lưới */
+  operationMode: GeneratorOperationMode;
+  /** Cơ cấu chuyển nguồn tự động ATS */
+  atsInterlockType: AtsInterlockType;
+  /** Mã tủ hòa đồng bộ (khi có >= 2 máy phát) */
+  syncPanelCode: string;
+  /** Chiều dài cáp từ MPĐ / Tủ hòa đến ATS/MSB (m) */
+  cableLengthM: number;
+  /** Tự động chọn công suất máy phát theo phụ tải yêu cầu */
+  autoSelect: boolean;
+}
+
+export interface ProjectSettings {
+  voltageLineV: number; // 400V
+  voltagePhaseV: number; // 230V
+  maxDropPowerPercent: number; // 5%
+  maxDropLightingPercent: number; // 3%
+  standardLabel: string;
+  breakerBrand?: BreakerBrand;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  location: string;
+  clientName?: string;
+  designFirm?: string;
+  logoDataUrl?: string;
+  engineer: string;
+  updatedAt: string;
+  settings: ProjectSettings;
+  transformer: TransformerConfig;
+  capacitor: CapacitorConfig;
+  generator: GeneratorConfig;
+  rootMsb: DistributionNode;
+}
+
+export interface CheckIssue {
+  code: string;
+  severity: CheckStatus;
+  message: string;
+}
+
+export interface CalculatedNodeResult {
+  nodeId: string;
+  code: string;
+  name: string;
+  kind: 'MSB' | 'DB' | 'LOAD';
+  parentId: string | null;
+  level: number;
+  /** Công suất đặt tổng hợp (kW) */
+  installedKw: number;
+  /** Công suất tính toán trước bù (kW, kVAr, kVA) */
+  activePowerKw: number;
+  reactivePowerKvar: number;
+  apparentPowerKva: number;
+  cosPhi: number;
+  /** Dòng điện tính toán Ib (A) */
+  designCurrentA: number;
+  /** Dòng phân bổ trên từng pha L1, L2, L3 (A) */
+  phaseCurrentsA: { L1: number; L2: number; L3: number };
+  /** Thông số cáp đã chọn */
+  selectedSectionMm2: number;
+  selectedRuns: number;
+  cableLabel: string;
+  deratingFactorK: number;
+  baseAmpacityA: number;
+  correctedAmpacityA: number;
+  /** Thông số CB đã chọn */
+  selectedBreakerType: BreakerType;
+  selectedBreakerInA: number;
+  selectedBreakerIcuKa: number;
+  selectedBreakerCurve: BreakerCurve;
+  breakerLabel: string;
+  /** Trở kháng & Ngắn mạch (IEC 60909) */
+  segmentImpedance: { rOhm: number; xOhm: number };
+  totalImpedance: { rOhm: number; xOhm: number; zOhm: number };
+  /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
+  upstreamIk3Ka: number;
+  /** Ngắn mạch 3 pha tại cuối đoạn cáp / thanh cái nút này */
+  ik3MaxKa: number;
+  ipkKa: number;
+  /** Ngắn mạch 1 pha cực tiểu cuối đường dây */
+  ik1MinKa: number;
+  /** Chiều dài tối đa đảm bảo cắt nhanh ngắn mạch (Lmax - chuẩn Ecodial) */
+  maxProtectedLengthM: number;
+  /** Phối hợp chọn lọc với CB cấp trên (Selectivity) */
+  selectivityStatus: 'FULL' | 'PARTIAL' | 'NONE' | 'ROOT';
+  selectivityLabel: string;
+  /** Hãng & Dòng sản phẩm đóng cắt đề xuất */
+  breakerBrand: BreakerBrand;
+  breakerBrandLabel: string;
+  equipmentSeries: string;
+  /** Sụt áp trên đoạn cáp (%) và tích lũy từ MBA (%) */
+  segmentDropPercent: number;
+  cumulativeDropPercent: number;
+  allowedDropPercent: number;
+  /** Tiết diện tối thiểu ổn định nhiệt (mm2) */
+  minThermalSectionMm2: number;
+  /** Trạng thái kiểm tra tổng hợp */
+  status: CheckStatus;
+  issues: CheckIssue[];
+}
+
+export interface TransformerCalculation {
+  ratedCurrentA: number;
+  rTransformerOhm: number;
+  xTransformerOhm: number;
+  zTransformerOhm: number;
+  rGridOhm: number;
+  xGridOhm: number;
+  ik3SecondaryKa: number;
+  ipkSecondaryKa: number;
+  /** Trước bù */
+  loadBeforeKva: number;
+  loadBeforeKw: number;
+  loadBeforeKvar: number;
+  cosPhiBefore: number;
+  loadingPercentBefore: number;
+  /** Sau bù */
+  loadAfterKva: number;
+  loadAfterKw: number;
+  loadAfterKvar: number;
+  cosPhiAfter: number;
+  loadingPercentAfter: number;
+  /** Tổn thất MBA tại tải hiện tại (kW) */
+  totalLossesKw: number;
+  efficiencyPercent: number;
+  /** Cáp/thanh cái tổng từ MBA đến MSB */
+  feederResult: CalculatedNodeResult;
+  status: CheckStatus;
+  issues: CheckIssue[];
+}
+
+export interface CapacitorCalculation {
+  enabled: boolean;
+  requiredKvar: number;
+  stepSizeKvar: number;
+  recommendedSteps: number;
+  installedKvar: number;
+  ratedCurrentA: number;
+  contactorRatingA: number;
+  breakerInA: number;
+  breakerIcuKa: number;
+  cableLabel: string;
+  cosPhiBefore: number;
+  cosPhiAfter: number;
+  evnCompliant: boolean;
+}
+
+export interface GeneratorCalculation {
+  enabled: boolean;
+  unitCount: number;
+  requiresSyncPanel: boolean;
+  syncPanelCode: string;
+  unitKva: number;
+  totalGenKva: number;
+  totalGenKw: number;
+  ratedCurrentPerUnitA: number;
+  totalRatedCurrentA: number;
+  requiredKw: number;
+  requiredKva: number;
+  requiredCosPhi: number;
+  loadingPercent: number;
+  ik3PerUnitKa: number;
+  ik3TotalKa: number;
+  unitBreakerInA: number;
+  unitBreakerIcuKa: number;
+  unitBreakerType: BreakerType;
+  unitBreakerLabel: string;
+  unitBreakerModel: string;
+  unitCableLabel: string;
+  syncBreakerInA: number;
+  syncBreakerLabel: string;
+  syncBreakerModel: string;
+  syncCableLabel: string;
+  atsRatingA: number;
+  atsLabel: string;
+  recommendedUnitKva: number;
+  status: CheckStatus;
+  issues: CheckIssue[];
+}
+
+export interface SystemCalculationResult {
+  transformer: TransformerCalculation;
+  capacitor: CapacitorCalculation;
+  generator: GeneratorCalculation;
+  nodesById: Record<string, CalculatedNodeResult>;
+  orderedNodes: CalculatedNodeResult[];
+  phaseImbalancePercent: number;
+  overallStatus: CheckStatus;
+  totalPassCount: number;
+  totalWarningCount: number;
+  totalFailCount: number;
+}

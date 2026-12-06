@@ -1,0 +1,230 @@
+import { FileSpreadsheet, Search } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Project, SystemCalculationResult } from '../types/electrical';
+import { SelectionTarget } from './DistributionTree';
+import { StatusText } from './StatusText';
+
+interface LoadScheduleTableProps {
+  project: Project;
+  calc: SystemCalculationResult;
+  selection: SelectionTarget;
+  onSelectTarget: (target: SelectionTarget) => void;
+  onOpenExcelImport: () => void;
+}
+
+export function LoadScheduleTable({
+  calc,
+  selection,
+  onSelectTarget,
+  onOpenExcelImport,
+}: LoadScheduleTableProps) {
+  const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'ALL' | 'PANELS' | 'ISSUES'>('ALL');
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return calc.orderedNodes.filter((r) => {
+      if (filterMode === 'PANELS' && r.kind === 'LOAD') return false;
+      if (filterMode === 'ISSUES' && r.status === 'PASS') return false;
+      if (q) {
+        return (
+          r.code.toLowerCase().includes(q) ||
+          r.name.toLowerCase().includes(q) ||
+          r.cableLabel.toLowerCase().includes(q) ||
+          r.equipmentSeries.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [calc.orderedNodes, query, filterMode]);
+
+  return (
+    <div className="h-full flex flex-col bg-white overflow-hidden">
+      {/* Toolbar */}
+      <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+          </h2>
+          <span className="text-xs text-slate-500">
+            {rows.length} mạch / tủ điện
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenExcelImport}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Nhập từ Excel</span>
+          </button>
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm mã lộ, tên tải, cáp..."
+              className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded w-52 focus:outline-none focus:bg-white focus:ring-2 focus:ring-red-600"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setFilterMode('ALL')}
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                filterMode === 'ALL'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Tất cả
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('PANELS')}
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                filterMode === 'PANELS'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Chỉ tủ điện
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('ISSUES')}
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                filterMode === 'ISSUES'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Có cảnh báo ({calc.totalWarningCount + calc.totalFailCount})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Table */}
+      <div className="flex-1 overflow-auto">
+        {rows.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center p-8 text-center">
+            <p className="text-sm font-medium text-slate-700">
+              Không tìm thấy mạch điện phù hợp với bộ lọc
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setFilterMode('ALL');
+              }}
+              className="mt-3 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded"
+            >
+              Xóa bộ lọc
+            </button>
+          </div>
+        ) : (
+          <table className="w-full text-left border-collapse">
+            <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 z-10">
+              <tr className="text-[11px] font-semibold text-slate-600">
+                <th className="py-2.5 px-3 whitespace-nowrap">Mã lộ</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Tên tủ / Phụ tải</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">P đặt (kW)</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">P tt (kW)</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">S tt (kVA)</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">cos φ</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Ib (A)</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Cáp chọn</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Iz (A)</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">CB đề xuất</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Hãng & Model thiết bị</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">ΔU tổng (%)</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs">
+              {rows.map((row) => {
+                const isSelected =
+                  selection.type === 'NODE' && selection.nodeId === row.nodeId;
+                const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+                return (
+                  <tr
+                    key={row.nodeId}
+                    onClick={() => onSelectTarget({ type: 'NODE', nodeId: row.nodeId })}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-red-50/75'
+                        : isPanel
+                          ? 'bg-slate-50/60 hover:bg-slate-100/80 font-medium'
+                          : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-700 whitespace-nowrap">
+                      <span
+                        style={{ paddingLeft: `${row.level * 10}px` }}
+                        className="inline-block"
+                      >
+                        {row.code}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-900 max-w-[230px] truncate">
+                      {row.name}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                      {row.installedKw.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                      {row.activePowerKw.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {row.apparentPowerKva.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                      {row.cosPhi.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-red-700">
+                      {row.designCurrentA.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-800 whitespace-nowrap">
+                      {row.cableLabel}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                      {row.correctedAmpacityA.toFixed(0)}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-800 whitespace-nowrap">
+                      {row.breakerLabel}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                      <span className="font-medium text-slate-900">
+                        {row.breakerBrandLabel}
+                      </span>{' '}
+                      <span className="text-slate-400">·</span>{' '}
+                      <span>{row.equipmentSeries}</span>
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 text-right font-mono tabular-nums font-medium ${
+                        row.cumulativeDropPercent > row.allowedDropPercent
+                          ? 'text-rose-700'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      {row.cumulativeDropPercent.toFixed(2)}%
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <StatusText status={row.status} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}

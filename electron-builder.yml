@@ -1,0 +1,27 @@
+appId: vn.tanphatlong.lowvoltagecal
+productName: LowVoltageCal
+copyright: Copyright © 2026 Công ty Cổ phần Kỹ thuật Tân Phát Long
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+win:
+  icon: electron/icon.png
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+portable:
+  artifactName: LowVoltageCal-Portable-${version}.exe
+nsis:
+  artifactName: LowVoltageCal-Setup-${version}.exe
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LowVoltageCal

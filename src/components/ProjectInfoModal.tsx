@@ -1,0 +1,396 @@
+import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BREAKER_BRAND_LABELS } from '../data/standards';
+import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
+import { BreakerBrand, Project } from '../types/electrical';
+
+interface ProjectInfoModalProps {
+  open: boolean;
+  project: Project;
+  onClose: () => void;
+  onSave: (updated: Partial<Project>) => void;
+}
+
+function formatViDate(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return isoDate;
+}
+
+/** Chuyển ảnh logo tải lên thành PNG data URL gọn nhẹ (max 480x160) để nhúng chuẩn vào Excel & PDF */
+async function normalizeLogoToPng(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không đọc được file ảnh logo.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Định dạng ảnh logo không hợp lệ.'));
+    image.src = dataUrl;
+  });
+
+  const maxW = 480;
+  const maxH = 160;
+  const scale = Math.min(1, maxW / img.width, maxH / img.height);
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL('image/png');
+}
+
+export function ProjectInfoModal({
+  open,
+  project,
+  onClose,
+  onSave,
+}: ProjectInfoModalProps) {
+  const [name, setName] = useState(project.name);
+  const [location, setLocation] = useState(project.location);
+  const [clientName, setClientName] = useState(project.clientName || '');
+  const [designFirm, setDesignFirm] = useState(project.designFirm || '');
+  const [logoDataUrl, setLogoDataUrl] = useState(project.logoDataUrl || '');
+  const [engineer, setEngineer] = useState(project.engineer);
+  const [updatedAt, setUpdatedAt] = useState(project.updatedAt);
+  const [standardLabel, setStandardLabel] = useState(project.settings.standardLabel);
+  const [breakerBrand, setBreakerBrand] = useState<BreakerBrand>(
+    project.settings.breakerBrand || 'SCHNEIDER'
+  );
+  const [maxDropPower, setMaxDropPower] = useState(
+    project.settings.maxDropPowerPercent
+  );
+  const [maxDropLight, setMaxDropLight] = useState(
+    project.settings.maxDropLightingPercent
+  );
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(project.name);
+    setLocation(project.location);
+    setClientName(project.clientName || '');
+    setDesignFirm(project.designFirm || '');
+    setLogoDataUrl(project.logoDataUrl || '');
+    setEngineer(project.engineer);
+    setUpdatedAt(project.updatedAt);
+    setStandardLabel(project.settings.standardLabel);
+    setBreakerBrand(project.settings.breakerBrand || 'SCHNEIDER');
+    setMaxDropPower(project.settings.maxDropPowerPercent);
+    setMaxDropLight(project.settings.maxDropLightingPercent);
+  }, [open, project]);
+
+  if (!open) return null;
+
+  const handleLogoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const pngUrl = await normalizeLogoToPng(file);
+      setLogoDataUrl(pngUrl);
+    } catch {
+      // Ignore invalid image
+    }
+    e.target.value = '';
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave({
+      name: name.trim() || project.name,
+      location: location.trim(),
+      clientName: clientName.trim(),
+      designFirm: designFirm.trim() || DEFAULT_TPL_FIRM_NAME,
+      logoDataUrl,
+      engineer: engineer.trim(),
+      updatedAt: updatedAt || project.updatedAt,
+      settings: {
+        ...project.settings,
+        standardLabel: standardLabel.trim() || project.settings.standardLabel,
+        breakerBrand,
+        maxDropPowerPercent: Math.max(1, Math.min(10, Number(maxDropPower) || 5)),
+        maxDropLightingPercent: Math.max(1, Math.min(10, Number(maxDropLight) || 3)),
+      },
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="no-print fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="project-info-title"
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white border border-slate-200 rounded-lg shadow-xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2
+              id="project-info-title"
+              className="text-base font-bold text-slate-900"
+            >
+              Thông tin dự án & Khung tiêu đề xuất Excel / PDF
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Logo, tên công ty, dự án, kỹ sư thiết kế và ngày xuất sẽ hiển thị ở khung tiêu đề đầu trang Excel và PDF.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto space-y-4 text-xs">
+          {/* Live Header Block Preview matching TPLCONS reference */}
+          <div className="border border-slate-300 rounded overflow-hidden bg-white">
+            <div className="grid grid-cols-12">
+              <div className="col-span-4 border-r border-slate-300 p-3 flex items-center justify-center bg-white min-h-[76px]">
+                {logoDataUrl ? (
+                  <img
+                    src={logoDataUrl}
+                    alt="Logo công ty"
+                    className="max-h-14 max-w-full object-contain"
+                  />
+                ) : (
+                  <span className="text-[11px] text-slate-400 text-center">
+                    Logo công ty
+                  </span>
+                )}
+              </div>
+              <div className="col-span-8 divide-y divide-slate-200">
+                <div className="px-3 py-1.5 font-bold text-sm text-red-600 uppercase truncate">
+                  {designFirm || 'CÔNG TY / ĐƠN VỊ THIẾT KẾ'}
+                </div>
+                <div className="px-3 py-1.5 text-slate-800 truncate">
+                  Dự án: <span className="font-medium">{name || '—'}</span>
+                </div>
+                <div className="px-3 py-1.5 text-slate-600 truncate">
+                  Ngày xuất: {formatViDate(updatedAt)} · Kỹ sư:{' '}
+                  {engineer || 'Chưa nhập'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Logo Upload + Company Name */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Logo công ty (PNG/JPG)
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => logoInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded transition-colors"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{logoDataUrl ? 'Đổi logo' : 'Tải logo lên'}</span>
+                </button>
+                {logoDataUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => setLogoDataUrl('')}
+                    title="Xóa logo"
+                    className="p-2 text-slate-400 hover:text-rose-700 border border-slate-200 rounded"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLogoDataUrl(getDefaultTplLogoDataUrl())}
+                    title="Khôi phục logo Tân Phát Long"
+                    className="p-2 text-slate-500 hover:text-red-700 border border-slate-200 rounded"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  className="hidden"
+                  onChange={handleLogoChange}
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tên công ty / Đơn vị thiết kế (Dòng tiêu đề đỏ)
+              </label>
+              <input
+                type="text"
+                value={designFirm}
+                onChange={(e) => setDesignFirm(e.target.value)}
+                placeholder="Ví dụ: CÔNG TY CỔ PHẦN KỸ THUẬT TÂN PHÁT LONG"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Tên công trình / Dự án
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ví dụ: Nhà máy sản xuất ABC — Trạm 630kVA"
+              className="w-full px-3 py-2 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Kỹ sư thiết kế
+              </label>
+              <input
+                type="text"
+                value={engineer}
+                onChange={(e) => setEngineer(e.target.value)}
+                placeholder="Nhập họ tên kỹ sư thiết kế..."
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Địa điểm xây dựng
+              </label>
+              <input
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="Ví dụ: KCN Vsip, Bình Dương"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Chủ đầu tư / Khách hàng
+              </label>
+              <input
+                type="text"
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                placeholder="Tên chủ đầu tư"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Ngày xuất hồ sơ
+              </label>
+              <input
+                type="date"
+                value={updatedAt}
+                onChange={(e) => setUpdatedAt(e.target.value)}
+                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Hãng CB mặc định
+              </label>
+              <select
+                value={breakerBrand}
+                onChange={(e) => setBreakerBrand(e.target.value as BreakerBrand)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              >
+                {Object.entries(BREAKER_BRAND_LABELS).map(([k, lbl]) => (
+                  <option key={k} value={k}>
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-200">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Sụt áp động lực tối đa (%)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                step={0.5}
+                value={maxDropPower}
+                onChange={(e) => setMaxDropPower(Number(e.target.value))}
+                className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Sụt áp chiếu sáng tối đa (%)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                step={0.5}
+                value={maxDropLight}
+                onChange={(e) => setMaxDropLight(Number(e.target.value))}
+                className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tiêu chuẩn áp dụng
+              </label>
+              <input
+                type="text"
+                value={standardLabel}
+                onChange={(e) => setStandardLabel(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded"
+          >
+            Hủy
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded"
+          >
+            Lưu thông tin dự án
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

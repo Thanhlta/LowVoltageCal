@@ -1,0 +1,717 @@
+import { jsPDF } from 'jspdf';
+import { BREAKER_BRAND_LABELS } from '../data/standards';
+import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
+import { Project, SystemCalculationResult } from '../types/electrical';
+
+const PAGE_W = 2380; // A4 Landscape ~200 DPI
+const PAGE_H = 1680;
+const MARGIN_X = 96;
+const MARGIN_TOP = 88;
+const MARGIN_BOTTOM = 84;
+const CONTENT_W = PAGE_W - MARGIN_X * 2;
+
+const FONT_SANS = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+const FONT_MONO = '"JetBrains Mono", ui-monospace, monospace';
+
+function createPageCanvas(): {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = PAGE_W;
+  canvas.height = PAGE_H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Trình duyệt không hỗ trợ Canvas 2D để tạo PDF.');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+  return { canvas, ctx };
+}
+
+function drawPageFooter(
+  ctx: CanvasRenderingContext2D,
+  project: Project,
+  pageNumber: number,
+  totalPagesPlaceholder?: number
+) {
+  const y = PAGE_H - 42;
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(MARGIN_X, y - 22);
+  ctx.lineTo(PAGE_W - MARGIN_X, y - 22);
+  ctx.stroke();
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = `500 20px ${FONT_SANS}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    `LowVoltageCal · ${project.name} · ${project.settings.standardLabel}`,
+    MARGIN_X,
+    y
+  );
+
+  ctx.textAlign = 'right';
+  ctx.font = `600 20px ${FONT_MONO}`;
+  const pageLabel = totalPagesPlaceholder
+    ? `Trang ${pageNumber} / ${totalPagesPlaceholder}`
+    : `Trang ${pageNumber}`;
+  ctx.fillText(pageLabel, PAGE_W - MARGIN_X, y);
+  ctx.textAlign = 'left';
+}
+
+function drawTruncatedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  align: CanvasTextAlign = 'left'
+) {
+  ctx.textAlign = align;
+  let str = text;
+  if (ctx.measureText(str).width > maxWidth) {
+    while (str.length > 1 && ctx.measureText(`${str}…`).width > maxWidth) {
+      str = str.slice(0, -1);
+    }
+    str = `${str}…`;
+  }
+  ctx.fillText(str, x, y);
+  ctx.textAlign = 'left';
+}
+
+function formatViDate(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return isoDate;
+}
+
+async function loadImageFromDataUrl(
+  dataUrl?: string
+): Promise<HTMLImageElement | null> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Invalid logo'));
+      image.src = dataUrl;
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function drawPageHeaderBanner(
+  ctx: CanvasRenderingContext2D,
+  project: Project
+): Promise<number> {
+  const y = MARGIN_TOP;
+  const boxH = 144;
+  const rowH = 48;
+  const logoBoxW = 540;
+  const rightX = MARGIN_X + logoBoxW;
+  const rightW = CONTENT_W - logoBoxW;
+
+  // Khung bao 2 cột 3 hàng nền trắng
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(MARGIN_X, y, CONTENT_W, boxH);
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(MARGIN_X, y, CONTENT_W, boxH);
+
+  // Vách dọc ngăn ô Logo và 3 dòng thông tin
+  ctx.beginPath();
+  ctx.moveTo(rightX, y);
+  ctx.lineTo(rightX, y + boxH);
+  ctx.stroke();
+
+  // 2 vách ngang bên phải
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(rightX, y + rowH);
+  ctx.lineTo(MARGIN_X + CONTENT_W, y + rowH);
+  ctx.moveTo(rightX, y + rowH * 2);
+  ctx.lineTo(MARGIN_X + CONTENT_W, y + rowH * 2);
+  ctx.stroke();
+
+  // Ô trái: Logo công ty (căn giữa giữ đúng tỷ lệ)
+  const effectiveLogo =
+    project.logoDataUrl !== undefined
+      ? project.logoDataUrl
+      : getDefaultTplLogoDataUrl();
+  const logoImg = await loadImageFromDataUrl(effectiveLogo);
+  if (logoImg) {
+    const padX = 20;
+    const padY = 12;
+    const scale = Math.min(
+      (logoBoxW - padX * 2) / Math.max(1, logoImg.width),
+      (boxH - padY * 2) / Math.max(1, logoImg.height)
+    );
+    const drawW = logoImg.width * scale;
+    const drawH = logoImg.height * scale;
+    const dx = MARGIN_X + (logoBoxW - drawW) / 2;
+    const dy = y + (boxH - drawH) / 2;
+    ctx.drawImage(logoImg, dx, dy, drawW, drawH);
+  } else {
+    ctx.fillStyle = '#B91C1C';
+    ctx.font = `700 26px ${FONT_SANS}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('TPLCONS · LOWVOLTAGECAL', MARGIN_X + logoBoxW / 2, y + boxH / 2 + 2);
+    ctx.fillStyle = '#64748B';
+    ctx.font = `600 15px ${FONT_MONO}`;
+    ctx.fillText('22kV / 0.4kV · IEC 60364', MARGIN_X + logoBoxW / 2, y + boxH / 2 + 28);
+    ctx.textAlign = 'left';
+  }
+
+  // Ô phải dòng 1: Tên công ty in hoa màu đỏ đậm TPL
+  const firmText = (
+    project.designFirm || DEFAULT_TPL_FIRM_NAME
+  ).toUpperCase();
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `700 26px ${FONT_SANS}`;
+  drawTruncatedText(ctx, firmText, rightX + 22, y + 33, rightW - 40);
+
+  // Ô phải dòng 2: Tên dự án (+ Chủ đầu tư nếu có)
+  const projectLine = `Dự án: ${project.name}${
+    project.clientName ? `   ·   Chủ đầu tư: ${project.clientName}` : ''
+  }`;
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `600 21px ${FONT_SANS}`;
+  drawTruncatedText(ctx, projectLine, rightX + 22, y + rowH + 31, rightW - 40);
+
+  // Ô phải dòng 3: Ngày xuất · Kỹ sư thiết kế · Địa điểm · Hãng CB
+  const brandLabel =
+    BREAKER_BRAND_LABELS[project.settings.breakerBrand || 'SCHNEIDER'];
+  const metaLine = `Ngày xuất: ${formatViDate(
+    project.updatedAt
+  )}   ·   Kỹ sư thiết kế: ${project.engineer || 'Chưa cập nhật'}   ·   Địa điểm: ${
+    project.location || 'Chưa cập nhật'
+  }   ·   Hãng CB: ${brandLabel}`;
+  ctx.fillStyle = '#475569';
+  ctx.font = `500 18.5px ${FONT_SANS}`;
+  drawTruncatedText(ctx, metaLine, rightX + 22, y + rowH * 2 + 31, rightW - 40);
+
+  // Dải tiêu đề thuyết minh ngay dưới khung (Đỏ - Xám - Trắng)
+  const subY = y + boxH + 34;
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `700 19px ${FONT_SANS}`;
+  ctx.fillText('THUYẾT MINH TÍNH TOÁN THIẾT KẾ ĐIỆN HẠ THẾ 22kV/0.4kV', MARGIN_X, subY);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#475569';
+  ctx.font = `500 18px ${FONT_MONO}`;
+  ctx.fillText(
+    `3P-4W 400/230V · 50Hz · ${project.settings.standardLabel}`,
+    PAGE_W - MARGIN_X,
+    subY
+  );
+  ctx.textAlign = 'left';
+
+  const ruleY = subY + 14;
+  ctx.strokeStyle = '#B91C1C';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(MARGIN_X, ruleY);
+  ctx.lineTo(PAGE_W - MARGIN_X, ruleY);
+  ctx.stroke();
+
+  return ruleY + 34;
+}
+
+interface TableColumn {
+  label: string;
+  width: number;
+  align?: 'left' | 'right' | 'center';
+  mono?: boolean;
+}
+
+function drawTableHeaderRow(
+  ctx: CanvasRenderingContext2D,
+  columns: TableColumn[],
+  y: number,
+  rowH: number
+): number {
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(MARGIN_X, y, CONTENT_W, rowH);
+
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(MARGIN_X, y, CONTENT_W, rowH);
+
+  let curX = MARGIN_X;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 18px ${FONT_SANS}`;
+
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i];
+    if (i > 0) {
+      ctx.beginPath();
+      ctx.moveTo(curX, y);
+      ctx.lineTo(curX, y + rowH);
+      ctx.stroke();
+    }
+    const pad = 10;
+    const tx =
+      col.align === 'right'
+        ? curX + col.width - pad
+        : col.align === 'center'
+          ? curX + col.width / 2
+          : curX + pad;
+    drawTruncatedText(
+      ctx,
+      col.label,
+      tx,
+      y + rowH * 0.65,
+      col.width - pad * 2,
+      col.align || 'left'
+    );
+    curX += col.width;
+  }
+
+  // Red bottom accent border
+  ctx.strokeStyle = '#DC2626';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(MARGIN_X, y + rowH);
+  ctx.lineTo(MARGIN_X + CONTENT_W, y + rowH);
+  ctx.stroke();
+
+  return y + rowH;
+}
+
+function drawTableDataRow(
+  ctx: CanvasRenderingContext2D,
+  columns: TableColumn[],
+  values: string[],
+  y: number,
+  rowH: number,
+  opts?: { highlightBg?: string; bold?: boolean; statusColor?: string }
+): number {
+  if (opts?.highlightBg) {
+    ctx.fillStyle = opts.highlightBg;
+    ctx.fillRect(MARGIN_X, y, CONTENT_W, rowH);
+  }
+
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(MARGIN_X, y, CONTENT_W, rowH);
+
+  let curX = MARGIN_X;
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i];
+    if (i > 0) {
+      ctx.beginPath();
+      ctx.moveTo(curX, y);
+      ctx.lineTo(curX, y + rowH);
+      ctx.stroke();
+    }
+
+    const isLast = i === columns.length - 1;
+    ctx.fillStyle =
+      isLast && opts?.statusColor ? opts.statusColor : '#0F172A';
+    const weight = opts?.bold || (isLast && opts?.statusColor) ? '700' : '500';
+    ctx.font = `${weight} 17.5px ${col.mono ? FONT_MONO : FONT_SANS}`;
+
+    const pad = 10;
+    const tx =
+      col.align === 'right'
+        ? curX + col.width - pad
+        : col.align === 'center'
+          ? curX + col.width / 2
+          : curX + pad;
+
+    drawTruncatedText(
+      ctx,
+      values[i] ?? '',
+      tx,
+      y + rowH * 0.65,
+      col.width - pad * 2,
+      col.align || 'left'
+    );
+    curX += col.width;
+  }
+
+  return y + rowH;
+}
+
+async function renderSldSvgToImage(
+  svgElement: SVGSVGElement | null
+): Promise<HTMLImageElement | null> {
+  if (!svgElement) return null;
+  const clone = svgElement.cloneNode(true) as SVGSVGElement;
+  const vb = svgElement.getAttribute('viewBox');
+  let w = 1280;
+  let h = 920;
+  if (vb) {
+    const parts = vb.split(/\s+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      w = parts[2];
+      h = parts[3];
+    }
+  }
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.setAttribute('width', String(w));
+  clone.setAttribute('height', String(h));
+  clone.style.backgroundColor = '#FFFFFF';
+
+  const xml = new XMLSerializer().serializeToString(clone);
+  const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(svgBlob);
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = (err) => reject(err);
+      image.src = url;
+    });
+    return img;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Tạo danh sách các trang Canvas A4 Landscape sắc nét (dùng chung cho cả Xem trước & Tải PDF)
+ */
+export async function buildPdfReportPages(
+  project: Project,
+  calc: SystemCalculationResult,
+  sldSvgElement: SVGSVGElement | null
+): Promise<HTMLCanvasElement[]> {
+  if (document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const pages: HTMLCanvasElement[] = [];
+  const tr = calc.transformer;
+  const cap = calc.capacitor;
+  const gen = calc.generator;
+
+  // ================= PAGE 1: MBA, MÁY PHÁT, TỦ BÙ, CÂN BẰNG PHA & MỞ ĐẦU BẢNG TẢI =================
+  let { canvas, ctx } = createPageCanvas();
+  let y = await drawPageHeaderBanner(ctx, project);
+
+  // Mục 1: Nguồn điện (MBA, Máy phát điện, ATS/Tủ hòa & Tủ bù)
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `700 24px ${FONT_SANS}`;
+  ctx.fillText(
+    '1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù',
+    MARGIN_X,
+    y
+  );
+  y += 20;
+
+  const trCols: TableColumn[] = [
+    { label: 'Thiết bị / Hạng mục', width: 470, align: 'left' },
+    { label: 'Công suất', width: 180, align: 'right', mono: true },
+    { label: 'In / Ib (A)', width: 170, align: 'right', mono: true },
+    { label: 'Ptt (kW)', width: 160, align: 'right', mono: true },
+    { label: 'Stt / Thông số', width: 210, align: 'right', mono: true },
+    { label: 'cos φ', width: 260, align: 'center', mono: true },
+    { label: 'Mang tải', width: 160, align: 'right', mono: true },
+    { label: 'Ik3 (kA) / Đánh giá', width: 578, align: 'left', mono: true },
+  ];
+
+  y = drawTableHeaderRow(ctx, trCols, y, 46);
+  y = drawTableDataRow(
+    ctx,
+    trCols,
+    [
+      project.transformer.name,
+      `${project.transformer.kva} kVA`,
+      `${tr.ratedCurrentA} A`,
+      `${tr.loadAfterKw}`,
+      `${tr.loadAfterKva} kVA`,
+      `${tr.cosPhiBefore} → ${tr.cosPhiAfter}`,
+      `${tr.loadingPercentAfter}%`,
+      `Ik3 = ${tr.ik3SecondaryKa} kA · ipk = ${tr.ipkSecondaryKa} kA`,
+    ],
+    y,
+    46,
+    { bold: true }
+  );
+
+  if (cap.enabled) {
+    y = drawTableDataRow(
+      ctx,
+      trCols,
+      [
+        `Tủ bù tự động (${cap.recommendedSteps} × ${cap.stepSizeKvar} kVAr)`,
+        `${cap.installedKvar} kVAr`,
+        `${cap.ratedCurrentA} A`,
+        '—',
+        `MCCB ${cap.breakerInA}A (${cap.breakerIcuKa}kA)`,
+        `${cap.cosPhiBefore} → ${cap.cosPhiAfter}`,
+        '—',
+        cap.evnCompliant ? 'Đạt chuẩn EVN (≥ 0.90)' : 'Chưa đạt (< 0.90)',
+      ],
+      y,
+      46,
+      {
+        highlightBg: '#F8FAFC',
+        statusColor: cap.evnCompliant ? '#15803D' : '#B91C1C',
+      }
+    );
+  }
+
+  if (gen.enabled) {
+    const genStatusColor =
+      gen.status === 'PASS'
+        ? '#15803D'
+        : gen.status === 'WARNING'
+          ? '#B45309'
+          : '#B91C1C';
+    y = drawTableDataRow(
+      ctx,
+      trCols,
+      [
+        `${project.generator.name} (${gen.unitCount}×${gen.unitKva} kVA)`,
+        `${gen.totalGenKva} kVA`,
+        `${gen.totalRatedCurrentA} A`,
+        `${gen.requiredKw}`,
+        `${gen.requiredKva} kVA`,
+        `${gen.requiredCosPhi} (${project.generator.operationMode === 'PRIORITY_ONLY' ? 'Ưu tiên' : 'Toàn tải'})`,
+        `${gen.loadingPercent}%`,
+        `Ik3=${gen.ik3TotalKa}kA · ${gen.unitBreakerLabel} · ${gen.unitCableLabel}`,
+      ],
+      y,
+      46,
+      {
+        bold: true,
+        statusColor: genStatusColor,
+      }
+    );
+
+    y = drawTableDataRow(
+      ctx,
+      trCols,
+      [
+        gen.requiresSyncPanel
+          ? `Tủ hòa đồng bộ ${gen.syncPanelCode} & ${gen.atsLabel}`
+          : `Bộ chuyển nguồn tự động ${gen.atsLabel}`,
+        gen.requiresSyncPanel ? `${gen.totalGenKva} kVA` : `Khung ${gen.atsRatingA}A`,
+        `${gen.atsRatingA} A`,
+        '—',
+        gen.requiresSyncPanel ? gen.syncBreakerLabel : 'Liên động MBA-MPĐ',
+        '—',
+        '—',
+        gen.requiresSyncPanel
+          ? `CB tổng ${gen.syncPanelCode}: ${gen.syncBreakerLabel} · ${gen.syncCableLabel}`
+          : `${gen.atsLabel} (${gen.unitBreakerModel})`,
+      ],
+      y,
+      46,
+      {
+        highlightBg: '#F8FAFC',
+      }
+    );
+  }
+
+  // Mục 2: Tổng trở & Cân bằng pha
+  y += 42;
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `700 24px ${FONT_SANS}`;
+  ctx.fillText('2. Tổng trở nguồn & Cân bằng 3 pha tại thanh cái MSB', MARGIN_X, y);
+  y += 22;
+
+  const msbNode = calc.orderedNodes[0];
+  const l1 = msbNode?.phaseCurrentsA.L1 ?? 0;
+  const l2 = msbNode?.phaseCurrentsA.L2 ?? 0;
+  const l3 = msbNode?.phaseCurrentsA.L3 ?? 0;
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(MARGIN_X, y, CONTENT_W, 86);
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(MARGIN_X, y, CONTENT_W, 86);
+
+  ctx.fillStyle = '#334155';
+  ctx.font = `600 19px ${FONT_MONO}`;
+  ctx.fillText(
+    `Z lưới 22kV: ${(tr.rGridOhm * 1000).toFixed(2)} + j${(tr.xGridOhm * 1000).toFixed(2)} mΩ     |     Z MBA: ${(tr.rTransformerOhm * 1000).toFixed(2)} + j${(tr.xTransformerOhm * 1000).toFixed(2)} mΩ     |     Tổn thất MBA: ${tr.totalLossesKw} kW (η=${tr.efficiencyPercent}%)`,
+    MARGIN_X + 24,
+    y + 34
+  );
+  ctx.fillStyle = calc.phaseImbalancePercent > 15 ? '#B45309' : '#0F172A';
+  ctx.fillText(
+    `Dòng pha MSB:   L1 = ${l1.toFixed(1)} A   ·   L2 = ${l2.toFixed(1)} A   ·   L3 = ${l3.toFixed(1)} A   ·   Độ lệch pha: ${calc.phaseImbalancePercent}%`,
+    MARGIN_X + 24,
+    y + 68
+  );
+
+  y += 120;
+
+  // Mục 3: Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `700 24px ${FONT_SANS}`;
+  ctx.fillText(
+    '3. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch',
+    MARGIN_X,
+    y
+  );
+  y += 20;
+
+  const scheduleCols: TableColumn[] = [
+    { label: 'Mã lộ', width: 120, align: 'left', mono: true },
+    { label: 'Tên tủ / Phụ tải', width: 390, align: 'left' },
+    { label: 'Pđặt (kW)', width: 118, align: 'right', mono: true },
+    { label: 'Ptt (kW)', width: 118, align: 'right', mono: true },
+    { label: 'Ib (A)', width: 112, align: 'right', mono: true },
+    { label: 'Cáp chọn', width: 320, align: 'left', mono: true },
+    { label: 'Iz (A)', width: 100, align: 'right', mono: true },
+    { label: 'CB & Hãng / Model', width: 410, align: 'left' },
+    { label: 'ΔU (%)', width: 110, align: 'right', mono: true },
+    { label: 'Ik3 (kA)', width: 115, align: 'right', mono: true },
+    { label: 'Lmax (m)', width: 115, align: 'right', mono: true },
+    { label: 'Kết quả', width: 160, align: 'center' },
+  ];
+
+  const rowH = 44;
+  y = drawTableHeaderRow(ctx, scheduleCols, y, rowH);
+
+  for (const row of calc.orderedNodes) {
+    if (y + rowH > PAGE_H - MARGIN_BOTTOM) {
+      pages.push(canvas);
+      const next = createPageCanvas();
+      canvas = next.canvas;
+      ctx = next.ctx;
+
+      ctx.fillStyle = '#B91C1C';
+      ctx.font = `700 22px ${FONT_SANS}`;
+      ctx.fillText(
+        '3. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch (tiếp theo)',
+        MARGIN_X,
+        MARGIN_TOP
+      );
+      y = drawTableHeaderRow(ctx, scheduleCols, MARGIN_TOP + 24, rowH);
+    }
+
+    const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+    const statusText =
+      row.status === 'PASS'
+        ? '● Đạt'
+        : row.status === 'WARNING'
+          ? '▲ Cảnh báo'
+          : '✖ Lỗi';
+    const statusColor =
+      row.status === 'PASS'
+        ? '#15803D'
+        : row.status === 'WARNING'
+          ? '#B45309'
+          : '#B91C1C';
+
+    y = drawTableDataRow(
+      ctx,
+      scheduleCols,
+      [
+        row.code,
+        row.name,
+        row.installedKw.toFixed(1),
+        row.activePowerKw.toFixed(1),
+        row.designCurrentA.toFixed(1),
+        row.cableLabel,
+        row.correctedAmpacityA.toFixed(0),
+        `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
+        `${row.cumulativeDropPercent.toFixed(2)}%`,
+        row.ik3MaxKa.toFixed(2),
+        `${row.maxProtectedLengthM}`,
+        statusText,
+      ],
+      y,
+      rowH,
+      {
+        highlightBg: isPanel ? '#F8FAFC' : undefined,
+        bold: isPanel,
+        statusColor,
+      }
+    );
+  }
+
+  pages.push(canvas);
+
+  // ================= LAST PAGE: SƠ ĐỒ ĐƠN TUYẾN (SLD) =================
+  const sldImage = await renderSldSvgToImage(sldSvgElement);
+  if (sldImage) {
+    const sldPage = createPageCanvas();
+    const sCtx = sldPage.ctx;
+
+    sCtx.fillStyle = '#B91C1C';
+    sCtx.font = `700 26px ${FONT_SANS}`;
+    sCtx.fillText(
+      `4. Sơ đồ nguyên lý đơn tuyến 2 nguồn (MBA + Máy phát điện) — ${project.name}`,
+      MARGIN_X,
+      MARGIN_TOP
+    );
+
+    const boxX = MARGIN_X;
+    const boxY = MARGIN_TOP + 28;
+    const boxW = CONTENT_W;
+    const boxH = PAGE_H - MARGIN_BOTTOM - boxY - 20;
+
+    sCtx.strokeStyle = '#CBD5E1';
+    sCtx.lineWidth = 1.5;
+    sCtx.strokeRect(boxX, boxY, boxW, boxH);
+
+    const scale = Math.min(
+      (boxW - 32) / Math.max(1, sldImage.width),
+      (boxH - 32) / Math.max(1, sldImage.height)
+    );
+    const drawW = sldImage.width * scale;
+    const drawH = sldImage.height * scale;
+    const dx = boxX + (boxW - drawW) / 2;
+    const dy = boxY + (boxH - drawH) / 2;
+
+    sCtx.drawImage(sldImage, dx, dy, drawW, drawH);
+    pages.push(sldPage.canvas);
+  }
+
+  // Đánh số trang đồng bộ cho toàn bộ tài liệu
+  const totalPages = pages.length;
+  pages.forEach((pCanvas, idx) => {
+    const pCtx = pCanvas.getContext('2d');
+    if (pCtx) {
+      drawPageFooter(pCtx, project, idx + 1, totalPages);
+    }
+  });
+
+  return pages;
+}
+
+/**
+ * Tạo và tải xuống file PDF (.pdf) chuẩn A4 Landscape
+ */
+export async function exportProjectToPdf(
+  project: Project,
+  calc: SystemCalculationResult,
+  sldSvgElement: SVGSVGElement | null
+): Promise<void> {
+  const pages = await buildPdfReportPages(project, calc, sldSvgElement);
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  pages.forEach((pageCanvas, idx) => {
+    if (idx > 0) {
+      doc.addPage('a4', 'landscape');
+    }
+    const imgData = pageCanvas.toDataURL('image/jpeg', 0.94);
+    doc.addImage(imgData, 'JPEG', 0, 0, 297, 210);
+  });
+
+  const safeName = project.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/^-|-$/g, '');
+  doc.save(`thuyet-minh-ha-the-${safeName || 'du-an'}.pdf`);
+}

@@ -1,0 +1,1452 @@
+import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
+import { DEFAULT_BREAKER, DEFAULT_CABLE } from '../data/presets';
+import { BREAKER_BRAND_LABELS } from '../data/standards';
+import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
+import {
+  ConductorMaterial,
+  DistributionNode,
+  InstallationMethod,
+  InsulationType,
+  LoadCategory,
+  PhaseConfig,
+  Project,
+  SystemCalculationResult,
+} from '../types/electrical';
+
+export interface ExcelColumnSpec {
+  key: string;
+  header: string;
+  required: boolean;
+  example: string;
+  description: string;
+}
+
+export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
+  {
+    key: 'parentCode',
+    header: 'Tủ cấp nguồn',
+    required: false,
+    example: 'MSB-01 hoặc DB-SX',
+    description: 'Mã tủ cha cấp điện (mặc định nối thẳng vào MSB-01)',
+  },
+  {
+    key: 'code',
+    header: 'Mã lộ / Mã tủ',
+    required: true,
+    example: 'DB-SX, F1.1',
+    description: 'Ký hiệu định danh duy nhất trên sơ đồ đơn tuyến',
+  },
+  {
+    key: 'name',
+    header: 'Tên tủ / Phụ tải',
+    required: true,
+    example: 'Máy nén khí trục vít',
+    description: 'Tên thiết bị hoặc tủ phân phối hiển thị trên bảng tính',
+  },
+  {
+    key: 'kind',
+    header: 'Loại',
+    required: false,
+    example: 'DB hoặc LOAD',
+    description: 'DB = Tủ phân phối nhánh; LOAD = Phụ tải (mặc định LOAD)',
+  },
+  {
+    key: 'category',
+    header: 'Nhóm tải',
+    required: false,
+    example: 'MOTOR, HVAC, LIGHTING, SOCKET, FIRE_PUMP',
+    description: 'Động cơ, Điều hòa, Chiếu sáng, Ổ cắm, PCCC, Khác',
+  },
+  {
+    key: 'phase',
+    header: 'Số pha',
+    required: false,
+    example: '3P, 1P_L1, 1P_L2, 1P_L3',
+    description: '3P (400V) hoặc 1P_L1 / 1P_L2 / 1P_L3 (230V)',
+  },
+  {
+    key: 'ratedPowerKw',
+    header: 'P đặt (kW)',
+    required: true,
+    example: '45',
+    description: 'Công suất định mức (kW). Với tủ DB có thể nhập 0',
+  },
+  {
+    key: 'demandFactor',
+    header: 'Hệ số Ksd/Kdt',
+    required: false,
+    example: '0.85',
+    description: 'Ksd (0.1–1.0) cho tải hoặc Kdt (0.3–1.0) cho tủ DB',
+  },
+  {
+    key: 'cosPhi',
+    header: 'cos phi',
+    required: false,
+    example: '0.85',
+    description: 'Hệ số công suất (0.50 – 0.99, mặc định 0.85)',
+  },
+  {
+    key: 'efficiency',
+    header: 'Hiệu suất η',
+    required: false,
+    example: '0.92',
+    description: 'Hiệu suất động cơ (0.60 – 1.00, mặc định 1.0 hoặc 0.92)',
+  },
+  {
+    key: 'material',
+    header: 'Chất liệu cáp',
+    required: false,
+    example: 'Cu hoặc Al',
+    description: 'Cu (Đồng) hoặc Al (Nhôm), mặc định Cu',
+  },
+  {
+    key: 'insulation',
+    header: 'Cách điện',
+    required: false,
+    example: 'XLPE hoặc PVC',
+    description: 'XLPE hoặc PVC, mặc định XLPE',
+  },
+  {
+    key: 'method',
+    header: 'Phương pháp đi dây',
+    required: false,
+    example: 'A1, B1, B2, C, D, E, F',
+    description: 'Chuẩn IEC 60364-5-52 (E = thang cáp, D = chôn ngầm)',
+  },
+  {
+    key: 'lengthM',
+    header: 'Chiều dài L (m)',
+    required: false,
+    example: '35',
+    description: 'Chiều dài tuyến cáp tính sụt áp & ngắn mạch (m)',
+  },
+  {
+    key: 'ambientTempC',
+    header: 'Nhiệt độ (°C)',
+    required: false,
+    example: '35',
+    description: 'Nhiệt độ môi trường tính K1 (mặc định 35°C)',
+  },
+  {
+    key: 'groupingCircuits',
+    header: 'Số mạch chung',
+    required: false,
+    example: '2',
+    description: 'Số mạch cáp đi chung để tính hệ số K2 (1–6)',
+  },
+];
+
+export interface ParsedExcelRow {
+  rowIndex: number;
+  parentCode: string;
+  code: string;
+  name: string;
+  kind: 'DB' | 'LOAD';
+  category: LoadCategory;
+  phase: PhaseConfig;
+  ratedPowerKw: number;
+  demandFactor: number;
+  cosPhi: number;
+  efficiency: number;
+  material: ConductorMaterial;
+  insulation: InsulationType;
+  method: InstallationMethod;
+  lengthM: number;
+  ambientTempC: number;
+  groupingCircuits: number;
+  warning?: string;
+}
+
+export interface ExcelParseResult {
+  rows: ParsedExcelRow[];
+  childrenTree: DistributionNode[];
+  warnings: string[];
+  dbCount: number;
+  loadCount: number;
+  totalInstalledKw: number;
+}
+
+function normalizeStr(input: unknown): string {
+  return String(input ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function parseNumber(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && !Number.isNaN(val)) return val;
+  const cleaned = String(val ?? '')
+    .trim()
+    .replace(',', '.');
+  const num = Number(cleaned);
+  return Number.isFinite(num) && cleaned !== '' ? num : fallback;
+}
+
+function parseCategory(val: unknown): LoadCategory {
+  const s = normalizeStr(val);
+  if (s.includes('motor') || s.includes('dongco') || s.includes('may')) return 'MOTOR';
+  if (s.includes('hvac') || s.includes('dieuhoa') || s.includes('chiller') || s.includes('thonggio'))
+    return 'HVAC';
+  if (s.includes('light') || s.includes('chieusang') || s.includes('den')) return 'LIGHTING';
+  if (s.includes('socket') || s.includes('ocam') || s.includes('vanphong')) return 'SOCKET';
+  if (s.includes('fire') || s.includes('pccc') || s.includes('chuachay')) return 'FIRE_PUMP';
+  return 'OTHER';
+}
+
+function parsePhase(val: unknown): PhaseConfig {
+  const s = normalizeStr(val);
+  if (s.includes('l1') || s === '1pl1' || s === 'phaa' || s === 'a') return '1P_L1';
+  if (s.includes('l2') || s === '1pl2' || s === 'phab' || s === 'b') return '1P_L2';
+  if (s.includes('l3') || s === '1pl3' || s === 'phac' || s === 'c') return '1P_L3';
+  if (s === '1p' || s === '1pha') return '1P_L1';
+  return '3P';
+}
+
+function parseMethod(val: unknown): InstallationMethod {
+  const s = String(val ?? '')
+    .trim()
+    .toUpperCase();
+  if (['A1', 'B1', 'B2', 'C', 'D', 'E', 'F'].includes(s)) {
+    return s as InstallationMethod;
+  }
+  return 'E';
+}
+
+function triggerWorkbookDownload(buffer: ArrayBuffer, filename: string): void {
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+const THIN_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+};
+
+const HEADER_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FF64748B' } },
+  left: { style: 'thin', color: { argb: 'FF64748B' } },
+  bottom: { style: 'medium', color: { argb: 'FFDC2626' } },
+  right: { style: 'thin', color: { argb: 'FF64748B' } },
+};
+
+/**
+ * Tạo và tải file Excel mẫu (.xlsx) được định dạng chuyên nghiệp (banner, màu sắc, viền bảng, dropdown)
+ */
+export async function downloadSampleExcelTemplate(): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'LowVoltageCal';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet('Danh_sach_phu_tai', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+  });
+
+  ws.columns = [
+    { key: 'parentCode', width: 16 },
+    { key: 'code', width: 15 },
+    { key: 'name', width: 38 },
+    { key: 'kind', width: 10 },
+    { key: 'category', width: 14 },
+    { key: 'phase', width: 11 },
+    { key: 'ratedPowerKw', width: 13 },
+    { key: 'demandFactor', width: 15 },
+    { key: 'cosPhi', width: 11 },
+    { key: 'efficiency', width: 13 },
+    { key: 'material', width: 14 },
+    { key: 'insulation', width: 12 },
+    { key: 'method', width: 19 },
+    { key: 'lengthM', width: 15 },
+    { key: 'ambientTempC', width: 14 },
+    { key: 'groupingCircuits', width: 14 },
+  ];
+
+  // Row 1: Title Banner (TPL Red)
+  ws.mergeCells('A1:P1');
+  const titleCell = ws.getCell('A1');
+  titleCell.value = 'BIỂU MẪU NHẬP DANH SÁCH PHỤ TẢI HẠ THẾ 22kV/0.4kV — TPL LOWVOLTAGECAL';
+  titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB91C1C' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(1).height = 30;
+
+  // Row 2: Instructions Banner (Light Slate Gray)
+  ws.mergeCells('A2:P2');
+  const noteCell = ws.getCell('A2');
+  noteCell.value =
+    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown).';
+  noteCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
+  noteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(2).height = 22;
+
+  ws.getRow(3).height = 8;
+
+  // Row 4: Styled Table Headers (Red for required, Dark Gray for optional)
+  const headerRow = ws.getRow(4);
+  headerRow.height = 30;
+  EXCEL_COLUMNS_SPEC.forEach((col, idx) => {
+    const cell = headerRow.getCell(idx + 1);
+    cell.value = col.header;
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: col.required ? 'FFB91C1C' : 'FF334155' },
+    };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = HEADER_BORDER;
+  });
+
+  const sampleRows = [
+    ['MSB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2],
+    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2],
+    ['DB-SX1', 'F1.2', 'Máy nén khí trục vít 55kW', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1],
+    ['MSB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2],
+    ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1],
+    ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2],
+    ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2],
+    ['DB-CS', 'F3.2', 'Ổ cắm máy tính (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3],
+    ['DB-CS', 'F3.3', 'Chiếu sáng hành chính (Pha L2)', 'LOAD', 'LIGHTING', '1P_L2', 4.5, 0.9, 0.95, 1, 'Cu', 'PVC', 'B1', 35, 35, 3],
+    ['MSB-01', 'F4.1', 'Bơm chữa cháy điện (Chạy trực tiếp MSB)', 'LOAD', 'FIRE_PUMP', '3P', 45, 1.0, 0.85, 0.92, 'Cu', 'XLPE', 'D', 48, 30, 1],
+  ];
+
+  sampleRows.forEach((vals, rowIdx) => {
+    const r = ws.getRow(5 + rowIdx);
+    r.height = 22;
+    const isDb = vals[3] === 'DB';
+
+    vals.forEach((val, colIdx) => {
+      const cell = r.getCell(colIdx + 1);
+      cell.value = val;
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: isDb,
+        color: { argb: 'FF0F172A' },
+      };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: isDb ? 'FFF1F5F9' : rowIdx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+      };
+      cell.border = THIN_BORDER;
+
+      if (colIdx >= 6 && colIdx <= 9) {
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        cell.numFmt = colIdx === 6 ? '#,##0.0' : '0.00';
+      } else if (colIdx >= 13) {
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        cell.numFmt = '0';
+      } else if (colIdx === 0 || colIdx === 1 || colIdx === 3 || colIdx === 5 || colIdx >= 10) {
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      } else {
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+      }
+    });
+  });
+
+  // Add Excel dropdown validations for rows 5..100
+  for (let r = 5; r <= 100; r++) {
+    ws.getCell(r, 4).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"DB,LOAD"'],
+    };
+    ws.getCell(r, 5).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"MOTOR,HVAC,LIGHTING,SOCKET,FIRE_PUMP,OTHER"'],
+    };
+    ws.getCell(r, 6).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"3P,1P_L1,1P_L2,1P_L3"'],
+    };
+    ws.getCell(r, 11).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"Cu,Al"'],
+    };
+    ws.getCell(r, 12).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"XLPE,PVC"'],
+    };
+    ws.getCell(r, 13).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"A1,B1,B2,C,D,E,F"'],
+    };
+  }
+
+  // Sheet 2: Guide
+  const wsGuide = wb.addWorksheet('Huong_dan_nhap_lieu');
+  wsGuide.columns = [
+    { width: 8 },
+    { width: 24 },
+    { width: 14 },
+    { width: 34 },
+    { width: 58 },
+  ];
+
+  wsGuide.mergeCells('A1:E1');
+  const gTitle = wsGuide.getCell('A1');
+  gTitle.value = 'HƯỚNG DẪN CẤU TRÚC CỘT DỮ LIỆU NHẬP EXCEL — TPL LOWVOLTAGECAL';
+  gTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  gTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB91C1C' } };
+  gTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  wsGuide.getRow(1).height = 30;
+
+  const gHead = wsGuide.getRow(3);
+  gHead.height = 26;
+  ['STT', 'Tên cột trong Excel', 'Yêu cầu', 'Ví dụ hợp lệ', 'Giải thích kỹ thuật & Mặc định'].forEach(
+    (label, idx) => {
+      const c = gHead.getCell(idx + 1);
+      c.value = label;
+      c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+      c.alignment = { vertical: 'middle', horizontal: idx === 0 ? 'center' : 'left' };
+      c.border = HEADER_BORDER;
+    }
+  );
+
+  EXCEL_COLUMNS_SPEC.forEach((col, i) => {
+    const r = wsGuide.getRow(4 + i);
+    r.height = 22;
+    const rowVals = [
+      i + 1,
+      col.header,
+      col.required ? 'Bắt buộc' : 'Tùy chọn',
+      col.example,
+      col.description,
+    ];
+    rowVals.forEach((v, cIdx) => {
+      const cell = r.getCell(cIdx + 1);
+      cell.value = v;
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: cIdx === 1 || (cIdx === 2 && col.required),
+        color: { argb: cIdx === 2 && col.required ? 'FFB91C1C' : 'FF0F172A' },
+      };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: i % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+      };
+      cell.border = THIN_BORDER;
+      cell.alignment = { vertical: 'middle', horizontal: cIdx === 0 ? 'center' : 'left' };
+    });
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  triggerWorkbookDownload(buffer, 'mau-danh-sach-phu-tai-lowvoltagecal.xlsx');
+}
+
+/**
+ * Đọc file Excel (.xlsx, .xls, .csv) — tự động dò dòng tiêu đề trong 10 dòng đầu tiên
+ */
+export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = wb.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('File Excel không có sheet dữ liệu nào.');
+  }
+  const sheet = wb.Sheets[firstSheetName];
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: '',
+  });
+
+  if (matrix.length === 0) {
+    throw new Error('Sheet đầu tiên không có dữ liệu.');
+  }
+
+  // Tự động tìm dòng tiêu đề (chứa "mã lộ" / "tên tủ" / "p đặt" / "code")
+  let headerRowIdx = 0;
+  for (let i = 0; i < Math.min(10, matrix.length); i++) {
+    const rowStr = (matrix[i] || []).map((cell) => normalizeStr(cell)).join('|');
+    if (
+      rowStr.includes('malo') ||
+      rowStr.includes('matu') ||
+      rowStr.includes('tentu') ||
+      rowStr.includes('tenphutai') ||
+      rowStr.includes('pdat')
+    ) {
+      headerRowIdx = i;
+      break;
+    }
+  }
+
+  const headers = (matrix[headerRowIdx] || []).map((h) => String(h ?? '').trim());
+  const rawObjects: Record<string, unknown>[] = [];
+  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+    const rowArr = matrix[r] || [];
+    const hasContent = rowArr.some((c) => String(c ?? '').trim() !== '');
+    if (!hasContent) continue;
+    const obj: Record<string, unknown> = {};
+    headers.forEach((h, cIdx) => {
+      if (h) obj[h] = rowArr[cIdx] ?? '';
+    });
+    rawObjects.push(obj);
+  }
+
+  if (rawObjects.length === 0) {
+    throw new Error('Không tìm thấy dòng dữ liệu phụ tải nào bên dưới tiêu đề.');
+  }
+
+  const pickField = (
+    obj: Record<string, unknown>,
+    candidates: string[]
+  ): unknown => {
+    const normalizedEntries = Object.entries(obj).map(([k, v]) => ({
+      norm: normalizeStr(k),
+      val: v,
+    }));
+    for (const c of candidates) {
+      const target = normalizeStr(c);
+      const exact = normalizedEntries.find((e) => e.norm === target);
+      if (exact && String(exact.val).trim() !== '') return exact.val;
+    }
+    for (const c of candidates) {
+      const target = normalizeStr(c);
+      const partial = normalizedEntries.find((e) => e.norm.includes(target));
+      if (partial && String(partial.val).trim() !== '') return partial.val;
+    }
+    return '';
+  };
+
+  const parsedRows: ParsedExcelRow[] = [];
+  const warnings: string[] = [];
+
+  rawObjects.forEach((raw, idx) => {
+    const codeRaw = String(
+      pickField(raw, ['Mã lộ / Mã tủ', 'Mã lộ', 'Mã tủ', 'Code', 'Ma lo'])
+    ).trim();
+    const nameRaw = String(
+      pickField(raw, ['Tên tủ / Phụ tải', 'Tên phụ tải', 'Tên thiết bị', 'Name', 'Ten'])
+    ).trim();
+
+    if (!codeRaw && !nameRaw) return;
+
+    const parentCodeRaw = String(
+      pickField(raw, ['Tủ cấp nguồn', 'Tủ cha', 'Parent', 'Tu cap nguon', 'Tu cha'])
+    ).trim();
+
+    const kindStr = normalizeStr(
+      pickField(raw, ['Loại', 'Loại nút', 'Kind', 'Type', 'Loai'])
+    );
+    const ratedPowerKw = Math.max(
+      0,
+      parseNumber(
+        pickField(raw, ['P đặt (kW)', 'Công suất', 'P dat', 'Power', 'kW']),
+        0
+      )
+    );
+
+    let kind: 'DB' | 'LOAD' = 'LOAD';
+    if (
+      kindStr === 'db' ||
+      kindStr.includes('tu') ||
+      kindStr.includes('panel') ||
+      (kindStr === '' && ratedPowerKw === 0)
+    ) {
+      kind = 'DB';
+    }
+
+    const category = parseCategory(
+      pickField(raw, ['Nhóm tải', 'Nhóm', 'Category', 'Nhom tai'])
+    );
+    const phase = parsePhase(pickField(raw, ['Số pha', 'Pha', 'Phase', 'So pha']));
+
+    const demandFactor = Math.min(
+      1,
+      Math.max(
+        0.1,
+        parseNumber(
+          pickField(raw, ['Hệ số Ksd/Kdt', 'Ksd', 'Kdt', 'Hệ số sử dụng', 'Demand']),
+          kind === 'DB' ? 0.85 : 0.8
+        )
+      )
+    );
+
+    const cosPhi = Math.min(
+      0.99,
+      Math.max(
+        0.5,
+        parseNumber(pickField(raw, ['cos phi', 'cosphi', 'PF', 'He so cong suat']), 0.85)
+      )
+    );
+
+    const defaultEff =
+      kind === 'LOAD' && (category === 'MOTOR' || category === 'FIRE_PUMP') ? 0.92 : 1.0;
+    const efficiency = Math.min(
+      1,
+      Math.max(
+        0.6,
+        parseNumber(pickField(raw, ['Hiệu suất η', 'Hiệu suất', 'Efficiency', 'Eta']), defaultEff)
+      )
+    );
+
+    const matStr = normalizeStr(
+      pickField(raw, ['Chất liệu cáp', 'Chất liệu', 'Material', 'Loi dan'])
+    );
+    const material: ConductorMaterial =
+      matStr.includes('al') || matStr.includes('nhom') ? 'Al' : 'Cu';
+
+    const insStr = normalizeStr(
+      pickField(raw, ['Cách điện', 'Insulation', 'Cach dien'])
+    );
+    const insulation: InsulationType = insStr.includes('pvc') ? 'PVC' : 'XLPE';
+
+    const method = parseMethod(
+      pickField(raw, ['Phương pháp đi dây', 'Phương pháp', 'Method', 'Phuong phap'])
+    );
+
+    const lengthM = Math.max(
+      1,
+      parseNumber(pickField(raw, ['Chiều dài L (m)', 'Chiều dài', 'Length', 'Chieu dai']), 30)
+    );
+    const ambientTempC = Math.min(
+      55,
+      Math.max(
+        15,
+        parseNumber(pickField(raw, ['Nhiệt độ (°C)', 'Nhiệt độ', 'Temp']), 35)
+      )
+    );
+    const groupingCircuits = Math.min(
+      6,
+      Math.max(
+        1,
+        Math.round(
+          parseNumber(
+            pickField(raw, ['Số mạch chung', 'Số mạch', 'Grouping']),
+            2
+          )
+        )
+      )
+    );
+
+    let rowWarning: string | undefined;
+    if (kind === 'LOAD' && ratedPowerKw <= 0) {
+      rowWarning = 'Phụ tải có P đặt = 0 kW, tự gán mặc định 5 kW.';
+      warnings.push(`Dòng ${headerRowIdx + idx + 2} (${codeRaw || nameRaw}): ${rowWarning}`);
+    }
+
+    parsedRows.push({
+      rowIndex: headerRowIdx + idx + 2,
+      parentCode: parentCodeRaw || 'MSB-01',
+      code: codeRaw || `L${idx + 1}`,
+      name: nameRaw || `Mạch ${codeRaw || idx + 1}`,
+      kind,
+      category,
+      phase,
+      ratedPowerKw: kind === 'LOAD' && ratedPowerKw <= 0 ? 5 : ratedPowerKw,
+      demandFactor,
+      cosPhi,
+      efficiency,
+      material,
+      insulation,
+      method,
+      lengthM,
+      ambientTempC,
+      groupingCircuits,
+      warning: rowWarning,
+    });
+  });
+
+  if (parsedRows.length === 0) {
+    throw new Error('Không đọc được dòng phụ tải hợp lệ nào từ file.');
+  }
+
+  const uidBase = Date.now().toString(36);
+  const dbNodesByCode = new Map<string, DistributionNode>();
+  const topLevelNodes: DistributionNode[] = [];
+
+  parsedRows.forEach((row, idx) => {
+    if (row.kind === 'DB') {
+      const dbNode: DistributionNode = {
+        id: `excel-db-${uidBase}-${idx}`,
+        code: row.code,
+        name: row.name,
+        kind: 'DB',
+        phase: '3P',
+        ratedPowerKw: 0,
+        efficiency: 1,
+        demandFactor: row.demandFactor,
+        cosPhi: row.cosPhi,
+        cable: {
+          ...DEFAULT_CABLE,
+          material: row.material,
+          insulation: row.insulation,
+          method: row.method,
+          lengthM: row.lengthM,
+          ambientTempC: row.ambientTempC,
+          groupingCircuits: row.groupingCircuits,
+        },
+        breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
+        children: [],
+      };
+      dbNodesByCode.set(normalizeStr(row.code), dbNode);
+      topLevelNodes.push(dbNode);
+    }
+  });
+
+  let loadCount = 0;
+  let totalInstalledKw = 0;
+
+  parsedRows.forEach((row, idx) => {
+    if (row.kind !== 'LOAD') return;
+    loadCount++;
+    totalInstalledKw += row.ratedPowerKw;
+
+    const loadNode: DistributionNode = {
+      id: `excel-load-${uidBase}-${idx}`,
+      code: row.code,
+      name: row.name,
+      kind: 'LOAD',
+      category: row.category,
+      phase: row.phase,
+      ratedPowerKw: row.ratedPowerKw,
+      efficiency: row.efficiency,
+      demandFactor: row.demandFactor,
+      cosPhi: row.cosPhi,
+      cable: {
+        ...DEFAULT_CABLE,
+        material: row.material,
+        insulation: row.insulation,
+        method: row.method,
+        lengthM: row.lengthM,
+        ambientTempC: row.ambientTempC,
+        groupingCircuits: row.groupingCircuits,
+      },
+      breaker: {
+        ...DEFAULT_BREAKER,
+        poles: row.phase === '3P' ? '3P' : '2P',
+      },
+      children: [],
+    };
+
+    const normParent = normalizeStr(row.parentCode);
+    const isDirectMsb =
+      !normParent || normParent === 'msb' || normParent === 'msb01' || normParent === 'msbt1';
+
+    if (isDirectMsb) {
+      topLevelNodes.push(loadNode);
+    } else {
+      let targetDb = dbNodesByCode.get(normParent);
+      if (!targetDb) {
+        targetDb = {
+          id: `excel-autodb-${uidBase}-${idx}`,
+          code: row.parentCode,
+          name: `Tủ phân phối ${row.parentCode}`,
+          kind: 'DB',
+          phase: '3P',
+          ratedPowerKw: 0,
+          efficiency: 1,
+          demandFactor: 0.85,
+          cosPhi: 0.85,
+          cable: { ...DEFAULT_CABLE, lengthM: 35 },
+          breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
+          children: [],
+        };
+        dbNodesByCode.set(normParent, targetDb);
+        topLevelNodes.push(targetDb);
+        warnings.push(
+          `Tự động khởi tạo tủ phân phối "${row.parentCode}" vì chưa có dòng khai báo Loại = DB riêng.`
+        );
+      }
+      targetDb.children.push(loadNode);
+    }
+  });
+
+  return {
+    rows: parsedRows,
+    childrenTree: topLevelNodes,
+    warnings,
+    dbCount: dbNodesByCode.size,
+    loadCount,
+    totalInstalledKw: Number(totalInstalledKw.toFixed(2)),
+  };
+}
+
+function formatViDate(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return isoDate;
+}
+
+async function getPngDimensions(
+  dataUrl: string
+): Promise<{ base64: string; width: number; height: number } | null> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Invalid logo image'));
+      image.src = dataUrl;
+    });
+    const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+    return {
+      base64,
+      width: Math.max(1, img.naturalWidth || img.width),
+      height: Math.max(1, img.naturalHeight || img.height),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function applyBoxBorder(
+  ws: ExcelJS.Worksheet,
+  r1: number,
+  c1: number,
+  r2: number,
+  c2: number,
+  border: Partial<ExcelJS.Borders>
+) {
+  for (let r = r1; r <= r2; r++) {
+    for (let c = c1; c <= c2; c++) {
+      ws.getCell(r, c).border = border;
+    }
+  }
+}
+
+async function addHeaderBannerBlock(
+  wb: ExcelJS.Workbook,
+  ws: ExcelJS.Worksheet,
+  project: Project,
+  logoEndCol: number,
+  lastCol: number,
+  logoBoxPixelWidth: number
+): Promise<void> {
+  const brandLabel =
+    BREAKER_BRAND_LABELS[project.settings.breakerBrand || 'SCHNEIDER'];
+  const firmText = (
+    project.designFirm || DEFAULT_TPL_FIRM_NAME
+  ).toUpperCase();
+  const projectLine = `Dự án: ${project.name}${
+    project.clientName ? `   —   Chủ đầu tư: ${project.clientName}` : ''
+  }`;
+  const metaLine = `Ngày xuất: ${formatViDate(
+    project.updatedAt
+  )}   |   Kỹ sư thiết kế: ${project.engineer || 'Chưa cập nhật'}   |   Địa điểm: ${
+    project.location || 'Chưa cập nhật'
+  }   |   Hãng CB: ${brandLabel}`;
+
+  ws.getRow(1).height = 26;
+  ws.getRow(2).height = 22;
+  ws.getRow(3).height = 22;
+
+  // Left box: Logo
+  ws.mergeCells(1, 1, 3, logoEndCol);
+  applyBoxBorder(ws, 1, 1, 3, logoEndCol, THIN_BORDER);
+  const logoCell = ws.getCell(1, 1);
+  logoCell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFFFFFFF' },
+  };
+  logoCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+  const effectiveLogo =
+    project.logoDataUrl !== undefined
+      ? project.logoDataUrl
+      : getDefaultTplLogoDataUrl();
+  const logoInfo = effectiveLogo
+    ? await getPngDimensions(effectiveLogo)
+    : null;
+  if (logoInfo) {
+    const imgId = wb.addImage({
+      base64: logoInfo.base64,
+      extension: 'png',
+    });
+    const maxW = Math.max(120, logoBoxPixelWidth - 24);
+    const maxH = 76;
+    const scale = Math.min(maxW / logoInfo.width, maxH / logoInfo.height);
+    const drawW = Math.round(logoInfo.width * scale);
+    const drawH = Math.round(logoInfo.height * scale);
+    ws.addImage(imgId, {
+      tl: { col: 0.12, row: 0.15 },
+      ext: { width: drawW, height: drawH },
+    });
+  } else {
+    logoCell.value = 'TPLCONS · LOWVOLTAGECAL';
+    logoCell.font = {
+      name: 'Calibri',
+      size: 13,
+      bold: true,
+      color: { argb: 'FFB91C1C' },
+    };
+  }
+
+  // Right 3 rows
+  const rightStart = logoEndCol + 1;
+  ws.mergeCells(1, rightStart, 1, lastCol);
+  ws.mergeCells(2, rightStart, 2, lastCol);
+  ws.mergeCells(3, rightStart, 3, lastCol);
+
+  applyBoxBorder(ws, 1, rightStart, 1, lastCol, THIN_BORDER);
+  applyBoxBorder(ws, 2, rightStart, 2, lastCol, THIN_BORDER);
+  applyBoxBorder(ws, 3, rightStart, 3, lastCol, THIN_BORDER);
+
+  const r1Cell = ws.getCell(1, rightStart);
+  r1Cell.value = firmText;
+  r1Cell.font = {
+    name: 'Calibri',
+    size: 13,
+    bold: true,
+    color: { argb: 'FFDC2626' },
+  };
+  r1Cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  r1Cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  const r2Cell = ws.getCell(2, rightStart);
+  r2Cell.value = projectLine;
+  r2Cell.font = {
+    name: 'Calibri',
+    size: 11,
+    bold: true,
+    color: { argb: 'FF0F172A' },
+  };
+  r2Cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  r2Cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  const r3Cell = ws.getCell(3, rightStart);
+  r3Cell.value = metaLine;
+  r3Cell.font = {
+    name: 'Calibri',
+    size: 10,
+    color: { argb: 'FF475569' },
+  };
+  r3Cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  r3Cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+}
+
+/**
+ * Xuất kết quả tính toán ra file Excel (.xlsx) được định dạng hoàn chỉnh (khung tiêu đề logo công ty, thông tin dự án, viền bảng, màu trạng thái)
+ */
+export async function exportProjectToXlsx(
+  project: Project,
+  calc: SystemCalculationResult
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = project.engineer || 'LowVoltageCal';
+  wb.created = new Date();
+
+  const brandLabel =
+    BREAKER_BRAND_LABELS[project.settings.breakerBrand || 'SCHNEIDER'];
+
+  // ==================== SHEET 1: THÔNG TIN DỰ ÁN, MBA & TỦ BÙ ====================
+  const ws1 = wb.addWorksheet('Thong_tin_MBA_va_Tu_bu');
+  ws1.columns = [
+    { width: 34 },
+    { width: 16 },
+    { width: 15 },
+    { width: 13 },
+    { width: 14 },
+    { width: 15 },
+    { width: 16 },
+    { width: 18 },
+    { width: 16 },
+    { width: 22 },
+  ];
+
+  // Rows 1-3: TPLCONS-style Logo + Red Company Name Header Block (A1:B3 logo = 50 chars ~ 360px)
+  await addHeaderBannerBlock(wb, ws1, project, 2, 10, 350);
+
+  ws1.getRow(4).height = 8;
+
+  ws1.mergeCells('A5:J5');
+  const s1Title = ws1.getCell('A5');
+  s1Title.value = 'HỒ SƠ TÍNH TOÁN PHẦN ĐIỆN HẠ THẾ 22kV/0.4kV';
+  s1Title.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  s1Title.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB91C1C' } };
+  s1Title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws1.getRow(5).height = 26;
+
+  const infoPairs: [string, string, string, string][] = [
+    ['Tên công trình:', project.name, 'Địa điểm:', project.location || 'Chưa cập nhật'],
+    [
+      'Chủ đầu tư:',
+      project.clientName || 'Chưa cập nhật',
+      'Kỹ sư thiết kế:',
+      project.engineer || 'Chưa cập nhật',
+    ],
+    [
+      'Đơn vị thiết kế:',
+      project.designFirm || DEFAULT_TPL_FIRM_NAME,
+      'Ngày xuất hồ sơ:',
+      formatViDate(project.updatedAt),
+    ],
+    [
+      'Tiêu chuẩn áp dụng:',
+      project.settings.standardLabel,
+      'Hãng CB mặc định:',
+      brandLabel,
+    ],
+  ];
+
+  infoPairs.forEach((pair, idx) => {
+    const rowNum = 6 + idx;
+    const r = ws1.getRow(rowNum);
+    r.height = 22;
+    ws1.mergeCells(rowNum, 2, rowNum, 5);
+    ws1.mergeCells(rowNum, 7, rowNum, 10);
+
+    const lbl1 = r.getCell(1);
+    const val1 = r.getCell(2);
+    const lbl2 = r.getCell(6);
+    const val2 = r.getCell(7);
+
+    lbl1.value = pair[0];
+    val1.value = pair[1];
+    lbl2.value = pair[2];
+    val2.value = pair[3];
+
+    [lbl1, lbl2].forEach((c) => {
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF334155' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+      c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      c.border = THIN_BORDER;
+    });
+    for (let col = 2; col <= 5; col++) {
+      const c = r.getCell(col);
+      c.font = { name: 'Calibri', size: 10.5, bold: idx === 0, color: { argb: 'FF0F172A' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+      c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      c.border = THIN_BORDER;
+    }
+    for (let col = 7; col <= 10; col++) {
+      const c = r.getCell(col);
+      c.font = { name: 'Calibri', size: 10.5, bold: idx === 1, color: { argb: 'FF0F172A' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+      c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      c.border = THIN_BORDER;
+    }
+  });
+
+  ws1.getRow(10).height = 8;
+
+  // Section 1 Title
+  ws1.mergeCells('A11:J11');
+  const sec1 = ws1.getCell('A11');
+  sec1.value = '1. KẾT QUẢ TÍNH CHỌN MÁY BIẾN ÁP 22/0.4kV & TỦ BÙ CÔNG SUẤT PHẢN KHÁNG';
+  sec1.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFB91C1C' } };
+  ws1.getRow(11).height = 24;
+
+  const s1Headers = [
+    'Thiết bị / Hạng mục',
+    'Loại',
+    'Công suất',
+    'uk (%)',
+    'In / Ib (A)',
+    'P tt (kW)',
+    'S trước bù (kVA)',
+    'S sau bù (kVA)',
+    'cos φ (trước → sau)',
+    'Mang tải / Đánh giá',
+  ];
+  const s1HeadRow = ws1.getRow(12);
+  s1HeadRow.height = 28;
+  s1Headers.forEach((h, i) => {
+    const c = s1HeadRow.getCell(i + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    c.border = HEADER_BORDER;
+  });
+
+  const trRowVals = [
+    project.transformer.name,
+    project.transformer.type === 'OIL' ? 'MBA Dầu' : 'MBA Khô',
+    `${project.transformer.kva} kVA`,
+    project.transformer.ukPercent,
+    calc.transformer.ratedCurrentA,
+    calc.transformer.loadAfterKw,
+    calc.transformer.loadBeforeKva,
+    calc.transformer.loadAfterKva,
+    `${calc.transformer.cosPhiBefore} → ${calc.transformer.cosPhiAfter}`,
+    `${calc.transformer.loadingPercentAfter}% (Ik3=${calc.transformer.ik3SecondaryKa}kA)`,
+  ];
+  const trDataRow = ws1.getRow(13);
+  trDataRow.height = 24;
+  trRowVals.forEach((v, i) => {
+    const c = trDataRow.getCell(i + 1);
+    c.value = v;
+    c.font = { name: 'Calibri', size: 10.5, bold: i === 0 || i === 9, color: { argb: 'FF0F172A' } };
+    c.border = THIN_BORDER;
+    c.alignment = {
+      vertical: 'middle',
+      horizontal: i >= 3 && i <= 7 ? 'right' : i === 0 ? 'left' : 'center',
+    };
+  });
+
+  let nextRow = 14;
+  if (calc.capacitor.enabled) {
+    const capRowVals = [
+      `Tủ bù tự động (${calc.capacitor.recommendedSteps} × ${calc.capacitor.stepSizeKvar} kVAr)`,
+      'Tủ bù PFC',
+      `${calc.capacitor.installedKvar} kVAr`,
+      '—',
+      calc.capacitor.ratedCurrentA,
+      '—',
+      '—',
+      `MCCB ${calc.capacitor.breakerInA}A`,
+      `${calc.capacitor.cosPhiBefore} → ${calc.capacitor.cosPhiAfter}`,
+      calc.capacitor.evnCompliant ? 'Đạt chuẩn EVN (≥0.90)' : 'Chưa đạt (<0.90)',
+    ];
+    const capDataRow = ws1.getRow(nextRow);
+    capDataRow.height = 24;
+    capRowVals.forEach((v, i) => {
+      const c = capDataRow.getCell(i + 1);
+      c.value = v;
+      c.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: i === 9,
+        color: {
+          argb:
+            i === 9
+              ? calc.capacitor.evnCompliant
+                ? 'FF15803D'
+                : 'FFB91C1C'
+              : 'FF0F172A',
+        },
+      };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      c.border = THIN_BORDER;
+      c.alignment = {
+        vertical: 'middle',
+        horizontal: i === 4 ? 'right' : i === 0 ? 'left' : 'center',
+      };
+    });
+    nextRow++;
+  }
+
+  // Section 2 on Sheet 1: Backup Generator, Sync Panel & ATS
+  if (calc.generator.enabled) {
+    const g = calc.generator;
+    ws1.getRow(nextRow).height = 10;
+    nextRow++;
+
+    ws1.mergeCells(nextRow, 1, nextRow, 10);
+    const sec2 = ws1.getCell(nextRow, 1);
+    sec2.value = '2. KẾT QUẢ TÍNH CHỌN MÁY PHÁT ĐIỆN DỰ PHÒNG, TỦ HÒA ĐỒNG BỘ & ATS';
+    sec2.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFB91C1C' } };
+    ws1.getRow(nextRow).height = 24;
+    nextRow++;
+
+    const genHeaders = [
+      'Thiết bị / Hạng mục',
+      'Cấu hình / Chế độ',
+      'Công suất',
+      'In / Ib (A)',
+      'P yêu cầu (kW)',
+      'S yêu cầu (kVA)',
+      'Mang tải / Đề xuất',
+      'Ngắn mạch Ik3',
+      'CB & Cáp đề xuất',
+      'Đánh giá',
+    ];
+    const genHeadRow = ws1.getRow(nextRow);
+    genHeadRow.height = 28;
+    genHeaders.forEach((h, i) => {
+      const c = genHeadRow.getCell(i + 1);
+      c.value = h;
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+      c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      c.border = HEADER_BORDER;
+    });
+    nextRow++;
+
+    const genRows: Array<{ vals: (string | number)[]; status?: string }> = [
+      {
+        vals: [
+          project.generator.name,
+          `${g.unitCount} × ${g.unitKva} kVA (${
+            project.generator.operationMode === 'PRIORITY_ONLY'
+              ? 'Tải ưu tiên'
+              : 'Toàn bộ tải'
+          })`,
+          `${g.totalGenKva} kVA`,
+          g.totalRatedCurrentA,
+          g.requiredKw,
+          g.requiredKva,
+          `${g.loadingPercent}% (≥${g.recommendedUnitKva}kVA/tổ)`,
+          `${g.ik3TotalKa} kA`,
+          `${g.unitBreakerLabel} · ${g.unitCableLabel}`,
+          g.status === 'PASS' ? 'Đạt' : g.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt',
+        ],
+        status: g.status,
+      },
+    ];
+
+    if (g.requiresSyncPanel) {
+      genRows.push({
+        vals: [
+          `Tủ hòa đồng bộ (${g.syncPanelCode})`,
+          `Hòa song song ${g.unitCount} tổ MPĐ`,
+          `${g.totalGenKva} kVA`,
+          g.totalRatedCurrentA,
+          g.requiredKw,
+          g.requiredKva,
+          'Thanh cái tổng tủ hòa',
+          `${g.ik3TotalKa} kA`,
+          `${g.syncBreakerLabel} · ${g.syncCableLabel}`,
+          'Đồng bộ đa máy',
+        ],
+      });
+    }
+
+    genRows.push({
+      vals: [
+        `Tủ chuyển nguồn tự động (${g.atsLabel})`,
+        `Chuyển nguồn MBA ↔ ${g.requiresSyncPanel ? g.syncPanelCode : 'MPĐ'}`,
+        `Khung ${g.atsRatingA} A`,
+        g.atsRatingA,
+        '—',
+        '—',
+        'Liên động cơ & điện',
+        '—',
+        `${g.atsLabel} (${g.unitBreakerModel})`,
+        'Đạt',
+      ],
+      status: 'PASS',
+    });
+
+    genRows.forEach((item, idx) => {
+      const r = ws1.getRow(nextRow++);
+      r.height = 24;
+      item.vals.forEach((v, i) => {
+        const c = r.getCell(i + 1);
+        c.value = v;
+        const isStatus = i === 9 && item.status;
+        c.font = {
+          name: 'Calibri',
+          size: 10.5,
+          bold: i === 0 || i === 9,
+          color: {
+            argb: isStatus
+              ? item.status === 'PASS'
+                ? 'FF15803D'
+                : item.status === 'WARNING'
+                  ? 'FFB45309'
+                  : 'FFB91C1C'
+              : 'FF0F172A',
+          },
+        };
+        c.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+        };
+        c.border = THIN_BORDER;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal:
+            i === 3 || i === 4 || i === 5
+              ? 'right'
+              : i === 0 || i === 8
+                ? 'left'
+                : 'center',
+        };
+      });
+    });
+  }
+
+  // ==================== SHEET 2: BẢNG PHỤ TẢI, CÁP, CB, SỤT ÁP & NGẮN MẠCH ====================
+  const ws2 = wb.addWorksheet('Bang_phu_tai_Cap_CB', {
+    views: [{ state: 'frozen', ySplit: 6 }],
+  });
+
+  ws2.columns = [
+    { width: 12 }, // Mã lộ
+    { width: 34 }, // Tên
+    { width: 12 }, // Cấp
+    { width: 12 }, // P đặt
+    { width: 12 }, // P tt
+    { width: 12 }, // Q tt
+    { width: 12 }, // S tt
+    { width: 10 }, // cos phi
+    { width: 11 }, // Ib
+    { width: 28 }, // Cáp chọn
+    { width: 11 }, // Iz
+    { width: 24 }, // CB chọn
+    { width: 15 }, // Hãng CB
+    { width: 24 }, // Model
+    { width: 24 }, // Chọn lọc
+    { width: 12 }, // dU đoạn
+    { width: 12 }, // dU tổng
+    { width: 12 }, // Ik3
+    { width: 12 }, // Ik1 min
+    { width: 11 }, // Lmax
+    { width: 12 }, // Smin
+    { width: 14 }, // Trạng thái
+  ];
+
+  // Rows 1-3: TPLCONS-style Logo + Red Company Name Header Block (A1:C3 logo = 58 chars ~ 410px)
+  await addHeaderBannerBlock(wb, ws2, project, 3, 22, 400);
+
+  ws2.getRow(4).height = 8;
+
+  ws2.mergeCells('A5:V5');
+  const s2Title = ws2.getCell('A5');
+  s2Title.value = `BẢNG TỔNG HỢP PHỤ TẢI, CHỌN CÁP, THIẾT BỊ ĐÓNG CẮT, SỤT ÁP & NGẮN MẠCH — MBA ${project.transformer.kva} kVA (Mang tải ${calc.transformer.loadingPercentAfter}%)${
+    calc.generator.enabled
+      ? ` · MPĐ ${calc.generator.unitCount}×${calc.generator.unitKva} kVA${
+          calc.generator.requiresSyncPanel ? ` · Tủ hòa ${calc.generator.syncPanelCode}` : ''
+        }`
+      : ''
+  }`;
+  s2Title.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FFFFFFFF' } };
+  s2Title.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB91C1C' } };
+  s2Title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws2.getRow(5).height = 24;
+
+  const s2Headers = [
+    'Mã lộ',
+    'Tên tủ / Phụ tải',
+    'Cấp',
+    'P đặt (kW)',
+    'P tt (kW)',
+    'Q tt (kVAr)',
+    'S tt (kVA)',
+    'cos φ',
+    'Ib (A)',
+    'Cáp chọn',
+    'Iz (A)',
+    'CB đề xuất',
+    'Hãng CB',
+    'Model tham chiếu',
+    'Chọn lọc CB',
+    'ΔU đoạn (%)',
+    'ΔU tổng (%)',
+    'Ik3 (kA)',
+    'Ik1 min (kA)',
+    'Lmax (m)',
+    'Smin (mm²)',
+    'Trạng thái',
+  ];
+
+  const s2HeadRow = ws2.getRow(6);
+  s2HeadRow.height = 32;
+  s2Headers.forEach((h, i) => {
+    const c = s2HeadRow.getCell(i + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    c.border = HEADER_BORDER;
+  });
+
+  calc.orderedNodes.forEach((row, idx) => {
+    const r = ws2.getRow(7 + idx);
+    r.height = 22;
+    const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+    const kindLabel =
+      row.kind === 'MSB' ? 'Tủ tổng' : row.kind === 'DB' ? 'Tủ nhánh' : 'Phụ tải';
+    const statusLabel =
+      row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
+
+    const vals = [
+      row.code,
+      row.name,
+      kindLabel,
+      row.installedKw,
+      row.activePowerKw,
+      row.reactivePowerKvar,
+      row.apparentPowerKva,
+      row.cosPhi,
+      row.designCurrentA,
+      row.cableLabel,
+      row.correctedAmpacityA,
+      row.breakerLabel,
+      row.breakerBrandLabel,
+      row.equipmentSeries,
+      row.selectivityLabel,
+      row.segmentDropPercent,
+      row.cumulativeDropPercent,
+      row.ik3MaxKa,
+      row.ik1MinKa,
+      row.maxProtectedLengthM,
+      row.minThermalSectionMm2,
+      statusLabel,
+    ];
+
+    vals.forEach((v, cIdx) => {
+      const cell = r.getCell(cIdx + 1);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+
+      const isStatusCol = cIdx === 21;
+      let fillArgb = isPanel ? 'FFF1F5F9' : idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
+      let textArgb = 'FF0F172A';
+
+      if (isStatusCol) {
+        if (row.status === 'PASS') {
+          fillArgb = 'FFDCFCE7';
+          textArgb = 'FF15803D';
+        } else if (row.status === 'WARNING') {
+          fillArgb = 'FFFEF3C7';
+          textArgb = 'FFB45309';
+        } else {
+          fillArgb = 'FFFEE2E2';
+          textArgb = 'FFB91C1C';
+        }
+      }
+
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: isPanel || isStatusCol || cIdx === 0 || cIdx === 8,
+        color: { argb: textArgb },
+      };
+
+      const numericCols = [3, 4, 5, 6, 7, 8, 10, 15, 16, 17, 18, 19, 20];
+      if (numericCols.includes(cIdx)) {
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        if (cIdx === 7 || cIdx === 15 || cIdx === 16 || cIdx === 17 || cIdx === 18) {
+          cell.numFmt = '0.00';
+        } else if (cIdx === 19 || cIdx === 10) {
+          cell.numFmt = '0';
+        } else {
+          cell.numFmt = '#,##0.0';
+        }
+      } else if (cIdx === 0 || cIdx === 2 || cIdx === 12 || isStatusCol) {
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      } else {
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+      }
+    });
+  });
+
+  const safeName = project.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/^-|-$/g, '');
+  const buffer = await wb.xlsx.writeBuffer();
+  triggerWorkbookDownload(buffer, `tinh-toan-ha-the-${safeName || 'du-an'}.xlsx`);
+}

@@ -1,0 +1,6 @@
+{
+  "name": "HaTheCalc",
+  "description": "Phần mềm tính toán thiết kế phần điện hạ thế từ máy biến áp 22kV/0.4kV theo tiêu chuẩn IEC 60364, IEC 60909 và TCVN 9206/9207.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
