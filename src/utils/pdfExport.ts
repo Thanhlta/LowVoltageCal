@@ -464,8 +464,37 @@ export async function buildPdfReportPages(
 
     for (const msbCalc of subCalc.msbs) {
       const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);
+      const busbar = msbCalc.busbar;
       const cap = msbCalc.capacitor;
       const gen = msbCalc.generator;
+
+      ensureSection1Space(44);
+      const busStatusColor =
+        busbar.status === 'PASS'
+          ? '#15803D'
+          : busbar.status === 'WARNING'
+            ? '#B45309'
+            : '#B91C1C';
+      y = drawTableDataRow(
+        ctx,
+        trCols,
+        [
+          `[${subCalc.substationCode} · ${msbCalc.msbCode}] Thanh cái tổng Busbar (${busbar.material} ${busbar.barSizeMm})`,
+          `In=${busbar.ratedCurrentA} A`,
+          `Ib=${busbar.loadCurrentA} A`,
+          `${msbCalc.feederResult.activePowerKw}`,
+          `${msbCalc.feederResult.apparentPowerKva} kVA`,
+          `${busbar.poles}`,
+          `${busbar.loadingPercent}%`,
+          `Icw=${busbar.icwKa}kA · Ik3=${msbCalc.feederResult.ik3MaxKa}kA`,
+        ],
+        y,
+        44,
+        {
+          highlightBg: '#F8FAFC',
+          statusColor: busStatusColor,
+        }
+      );
 
       if (cap.enabled) {
         ensureSection1Space(44);

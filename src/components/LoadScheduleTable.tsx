@@ -220,8 +220,17 @@ export function LoadScheduleTable({
                         {row.code}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-900 max-w-[230px] truncate">
-                      {row.name}
+                    <td className="py-2.5 px-3 text-slate-900 max-w-[260px]">
+                      <div className="truncate">{row.name}</div>
+                      {row.kind === 'MSB' && calc.msbsById[row.msbId] && (
+                        <div className="text-[10.5px] font-mono text-red-700 truncate">
+                          Busbar {calc.msbsById[row.msbId].busbar.material}{' '}
+                          {calc.msbsById[row.msbId].busbar.ratedCurrentA}A (
+                          {calc.msbsById[row.msbId].busbar.barSizeMm}) · Tải Ib=
+                          {calc.msbsById[row.msbId].busbar.loadCurrentA}A (
+                          {calc.msbsById[row.msbId].busbar.loadingPercent}%)
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {row.installedKw.toFixed(1)}

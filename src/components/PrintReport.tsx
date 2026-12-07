@@ -125,10 +125,37 @@ export function PrintReport({ project, calc }: PrintReportProps) {
 
                   {subCalc.msbs.map((msbCalc) => {
                     const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);
+                    const busbar = msbCalc.busbar;
                     const cap = msbCalc.capacitor;
                     const gen = msbCalc.generator;
                     return (
                       <Fragment key={msbCalc.msbId}>
+                        <tr className="bg-slate-50/70">
+                          <td className="border border-slate-300 p-1.5 font-medium">
+                            [{subCalc.substationCode} · {msbCalc.msbCode}] Thanh cái tổng Busbar ({busbar.material} {busbar.barSizeMm})
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
+                            In={busbar.ratedCurrentA} A
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold text-red-700">
+                            Ib={busbar.loadCurrentA} A
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono">
+                            {msbCalc.feederResult.activePowerKw}
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono">
+                            {msbCalc.feederResult.apparentPowerKva} kVA
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono">
+                            {busbar.poles}
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
+                            {busbar.loadingPercent}%
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-mono">
+                            Icw={busbar.icwKa} kA
+                          </td>
+                        </tr>
                         {cap.enabled && (
                           <tr className="bg-slate-50">
                             <td className="border border-slate-300 p-1.5 font-medium">

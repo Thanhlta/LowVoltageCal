@@ -234,6 +234,32 @@ export const ATS_RATINGS_A = [
   100, 160, 250, 400, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000,
 ];
 
+export interface BusbarSpec {
+  ratedA: number;
+  cuBarMm: string;
+  alBarMm: string;
+  icwKa: number;
+}
+
+/**
+ * Bảng tra thanh cái đồng/nhôm chuẩn tủ điện tổng MSB (IEC 61439-1 / TCVN 7994)
+ */
+export const BUSBAR_CATALOG: BusbarSpec[] = [
+  { ratedA: 160, cuBarMm: '20×5mm', alBarMm: '25×5mm', icwKa: 15 },
+  { ratedA: 250, cuBarMm: '25×5mm', alBarMm: '30×5mm', icwKa: 25 },
+  { ratedA: 400, cuBarMm: '30×5mm', alBarMm: '40×5mm', icwKa: 25 },
+  { ratedA: 630, cuBarMm: '40×6mm', alBarMm: '50×8mm', icwKa: 36 },
+  { ratedA: 800, cuBarMm: '50×8mm', alBarMm: '60×10mm', icwKa: 50 },
+  { ratedA: 1000, cuBarMm: '60×10mm', alBarMm: '80×10mm', icwKa: 50 },
+  { ratedA: 1250, cuBarMm: '80×10mm', alBarMm: '100×10mm', icwKa: 50 },
+  { ratedA: 1600, cuBarMm: '100×10mm', alBarMm: '2×(60×10mm)', icwKa: 65 },
+  { ratedA: 2000, cuBarMm: '2×(80×10mm)', alBarMm: '2×(100×10mm)', icwKa: 65 },
+  { ratedA: 2500, cuBarMm: '2×(100×10mm)', alBarMm: '3×(80×10mm)', icwKa: 85 },
+  { ratedA: 3200, cuBarMm: '3×(100×10mm)', alBarMm: '4×(100×10mm)', icwKa: 85 },
+  { ratedA: 4000, cuBarMm: '4×(100×10mm)', alBarMm: '4×(120×10mm)', icwKa: 100 },
+  { ratedA: 5000, cuBarMm: '4×(120×10mm)', alBarMm: '5×(120×10mm)', icwKa: 100 },
+];
+
 export const ATS_INTERLOCK_LABELS = {
   ATS_4P: 'ATS 4P (Chuyển nguồn tự động 4 cực)',
   ATS_3P: 'ATS 3P (Chuyển nguồn tự động 3 cực)',

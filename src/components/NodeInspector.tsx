@@ -4,6 +4,7 @@ import {
   BREAKER_BRAND_LABELS,
   BREAKER_ICU_KA,
   BREAKER_RATINGS_A,
+  BUSBAR_CATALOG,
   CABLE_TABLE,
   CAPACITOR_STEP_SIZES,
   GENERATOR_RATINGS_KVA,
@@ -18,6 +19,7 @@ import {
   BreakerCurve,
   BreakerType,
   CableInput,
+  ConductorMaterial,
   DistributionNode,
   GeneratorOperationMode,
   InstallationMethod,
@@ -1133,6 +1135,13 @@ export function NodeInspector({
   }
 
   const { node, substation, msb } = ctx;
+  const msbCalc = node.kind === 'MSB' ? calc.msbsById[msb.id] : undefined;
+  const busbarCfg = node.busbar || {
+    autoSelect: true,
+    manualRatedA: msbCalc?.busbar.ratedCurrentA || 1600,
+    material: 'Cu' as ConductorMaterial,
+    poles: '3P+N+PE' as const,
+  };
   const isLoad = node.kind === 'LOAD';
   const effectiveCable =
     node.kind === 'MSB' && substation.msbs.length === 1
@@ -1183,9 +1192,9 @@ export function NodeInspector({
           <StatusText status={res.status} />
         </div>
 
-        {res.issues.length > 0 && (
+        {(res.issues.length > 0 || (msbCalc && msbCalc.busbar.issues.length > 0)) && (
           <div className="space-y-1.5">
-            {res.issues.map((issue, idx) => (
+            {[...res.issues, ...(msbCalc ? msbCalc.busbar.issues : [])].map((issue, idx) => (
               <div
                 key={idx}
                 className={`px-3 py-2 text-xs rounded border ${
@@ -1555,11 +1564,130 @@ export function NodeInspector({
           )}
         </div>
 
+        {/* Busbar Section for MSB */}
+        {node.kind === 'MSB' && msbCalc && (
+          <div className="space-y-3 pt-3 border-t border-slate-200">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold text-slate-800">
+                Thanh cái tổng MSB (Busbar — IEC 61439-1)
+              </h4>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={busbarCfg.autoSelect}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      busbar: { ...busbarCfg, autoSelect: e.target.checked },
+                    }))
+                  }
+                  className="rounded border-slate-300 text-red-700"
+                />
+                <span>Tự chọn Busbar</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Vật liệu thanh cái
+                </label>
+                <select
+                  value={busbarCfg.material}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      busbar: {
+                        ...busbarCfg,
+                        material: e.target.value as ConductorMaterial,
+                      },
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                >
+                  <option value="Cu">Đồng (Cu)</option>
+                  <option value="Al">Nhôm (Al)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Cấu hình cực
+                </label>
+                <select
+                  value={busbarCfg.poles || '3P+N+PE'}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      busbar: {
+                        ...busbarCfg,
+                        poles: e.target.value as '3P+N+PE' | '3P+PE',
+                      },
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                >
+                  <option value="3P+N+PE">3P+N+PE</option>
+                  <option value="3P+PE">3P+PE</option>
+                </select>
+              </div>
+            </div>
+
+            {!busbarCfg.autoSelect && (
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Dòng định mức Busbar (A)
+                </label>
+                <select
+                  value={busbarCfg.manualRatedA}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      busbar: {
+                        ...busbarCfg,
+                        manualRatedA: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                >
+                  {BUSBAR_CATALOG.map((b) => (
+                    <option key={b.ratedA} value={b.ratedA}>
+                      {b.ratedA} A — {busbarCfg.material === 'Cu' ? b.cuBarMm : b.alBarMm} (Icw {b.icwKa}kA)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Calculation Readout */}
         <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs">
           <h4 className="font-semibold text-slate-800 mb-2">
             Thông số tính toán (Ecodial & IEC)
           </h4>
+          {node.kind === 'MSB' && msbCalc && (
+            <>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Dòng tải thanh cái MSB (Ib)</span>
+                <span className="font-mono tabular-nums font-semibold text-red-700">
+                  {msbCalc.busbar.loadCurrentA} A ({msbCalc.busbar.loadingPercent}%)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Thanh cái Busbar đề xuất</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-900">
+                  {msbCalc.busbar.material} {msbCalc.busbar.ratedCurrentA}A ({msbCalc.busbar.barSizeMm})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Chịu ngắn mạch Busbar (Icw)</span>
+                <span className="font-mono tabular-nums font-medium">
+                  {msbCalc.busbar.icwKa} kA / 1s ({msbCalc.busbar.poles})
+                </span>
+              </div>
+            </>
+          )}
           <div className="flex justify-between">
             <span className="text-slate-500">Công suất tính toán (Ptt / Stt)</span>
             <span className="font-mono tabular-nums font-medium">

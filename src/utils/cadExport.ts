@@ -986,13 +986,17 @@ export function buildSldDxfString(
 
     // 2.3 Thanh cái phân phối 0.4kV đầu cực MBA (nếu trạm có >= 2 MSB)
     if (!isSingleMsbSub) {
+      const secBusLoadA = (
+        (subCalc.transformer.loadAfterKva * 1000) /
+        (Math.sqrt(3) * project.settings.voltageLineV)
+      ).toFixed(0);
       addLine(transformerX, 202, transformerX, layout.secBusY, LAYER_BUSBAR, 3.0);
       addLine(secBusLeft, layout.secBusY, secBusRight, layout.secBusY, LAYER_BUSBAR, 4.5);
       addLabel(
         transformerX + 10,
         layout.secBusY - 12,
         8.2,
-        `BUS 0.4kV (${sub.code})`,
+        `BUS 0.4kV (${sub.code}) | I_tải=${secBusLoadA}A / In=${subCalc.transformer.ratedCurrentA}A`,
         LAYER_BUSBAR,
         MTextAttachmentPoint.MiddleLeft
       );
@@ -1003,28 +1007,40 @@ export function buildSldDxfString(
       const { msbUnit, msbCalc, msbBusLeft, msbBusRight, capacitorX, topBranches } = mLayout;
       const msbNode = msbUnit.rootMsb;
       const msbRes = msbCalc.feederResult;
+      const busbar = msbCalc.busbar;
       const capCalc = msbCalc.capacitor;
 
       drawMsbGeneratorAndAts(subLayout, mLayout, isSingleMsbSub);
 
-      // Thanh cái tổng MSB + Nhãn tủ MSB
+      // Thanh cái tổng MSB + Nhãn tủ MSB & Dòng tải Busbar
       addLine(msbBusLeft, layout.msbBusY, msbBusRight, layout.msbBusY, LAYER_BUSBAR, 5.2);
-      const labelBoxRight = Math.min(msbBusRight, msbBusLeft + 340);
+      const labelBoxRight = msbBusLeft + Math.max(320, Math.min(410, msbBusRight - msbBusLeft));
       addRect(
         msbBusLeft,
-        layout.msbBusY - 38,
+        layout.msbBusY - 52,
         labelBoxRight,
         layout.msbBusY - 8,
         LAYER_EQUIPMENT,
-        4
+        4,
+        busbar.status !== 'PASS' ? statusColor(busbar.status) : undefined
       );
       addLabel(
         msbBusLeft + 10,
-        layout.msbBusY - 23,
+        layout.msbBusY - 35,
         8.8,
-        `${msbNode.code}: ${msbNode.name.slice(0, 18)} | ${msbRes.activePowerKw}kW / ${msbRes.designCurrentA}A | Ik3=${msbRes.ik3MaxKa}kA`,
+        `${msbNode.code}: ${msbNode.name.slice(0, 16)} | P=${msbRes.activePowerKw}kW | Ik3=${msbRes.ik3MaxKa}kA`,
         LAYER_TEXT_POWER,
         MTextAttachmentPoint.MiddleLeft
+      );
+      addLabel(
+        msbBusLeft + 10,
+        layout.msbBusY - 18,
+        8.2,
+        `BUSBAR ${busbar.material} ${busbar.ratedCurrentA}A (${busbar.barSizeMm}) | Tải Ib=${busbar.loadCurrentA}A (${busbar.loadingPercent}%)`,
+        LAYER_BUSBAR,
+        MTextAttachmentPoint.MiddleLeft,
+        0,
+        busbar.status === 'FAIL' ? Colors.Red : Colors.Yellow
       );
 
       // Tủ bù cos phi của MSB

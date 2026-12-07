@@ -3,6 +3,7 @@ import {
   BREAKER_BRAND_SHORT,
   BREAKER_ICU_KA,
   BREAKER_RATINGS_A,
+  BUSBAR_CATALOG,
   CABLE_TABLE,
   GENERATOR_RATINGS_KVA,
   getCableRowElectrical,
@@ -17,6 +18,7 @@ import {
   BreakerCurve,
   BreakerInput,
   BreakerType,
+  BusbarCalculation,
   CableInput,
   CalculatedNodeResult,
   CapacitorCalculation,
@@ -1100,8 +1102,82 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         });
       }
 
+      // Tính chọn & kiểm tra Thanh cái tổng MSB (Busbar — IEC 61439-1)
+      const busbarCfg = rootMsb.busbar || {
+        autoSelect: true,
+        manualRatedA: 1600,
+        material: 'Cu' as const,
+        poles: '3P+N+PE' as const,
+      };
+      const busbarLoadA = Number(feederResult.designCurrentA.toFixed(1));
+      const requiredBusbarTargetA = Math.max(
+        feederResult.selectedBreakerInA,
+        busbarLoadA,
+        genCalc.enabled ? genCalc.atsRatingA : 0
+      );
+      const chosenBusSpec = busbarCfg.autoSelect
+        ? BUSBAR_CATALOG.find(
+            (b) => b.ratedA >= requiredBusbarTargetA && b.icwKa >= feederResult.ik3MaxKa
+          ) ||
+          BUSBAR_CATALOG.find((b) => b.ratedA >= requiredBusbarTargetA) ||
+          BUSBAR_CATALOG[BUSBAR_CATALOG.length - 1]
+        : BUSBAR_CATALOG.find((b) => b.ratedA === busbarCfg.manualRatedA) ||
+          BUSBAR_CATALOG.find((b) => b.ratedA >= busbarCfg.manualRatedA) ||
+          BUSBAR_CATALOG[BUSBAR_CATALOG.length - 1];
+
+      const busbarMaterial = busbarCfg.material || 'Cu';
+      const busbarPoles = busbarCfg.poles || '3P+N+PE';
+      const busbarBarSizeMm =
+        busbarMaterial === 'Cu' ? chosenBusSpec.cuBarMm : chosenBusSpec.alBarMm;
+      const busbarLoadingPercent =
+        chosenBusSpec.ratedA > 0
+          ? Number(((busbarLoadA / chosenBusSpec.ratedA) * 100).toFixed(1))
+          : 0;
+      const busbarIssues: CheckIssue[] = [];
+
+      if (busbarLoadA > chosenBusSpec.ratedA) {
+        busbarIssues.push({
+          code: 'BUSBAR_OVERLOAD',
+          severity: 'FAIL',
+          message: `Dòng tải thanh cái ${rootMsb.code} (${busbarLoadA}A) vượt quá dòng định mức Busbar (${chosenBusSpec.ratedA}A).`,
+        });
+      } else if (chosenBusSpec.ratedA < feederResult.selectedBreakerInA) {
+        busbarIssues.push({
+          code: 'BUSBAR_UNDER_CB',
+          severity: 'WARNING',
+          message: `Dòng định mức Busbar (${chosenBusSpec.ratedA}A) nhỏ hơn In CB tổng (${feederResult.selectedBreakerInA}A).`,
+        });
+      }
+      if (feederResult.ik3MaxKa > chosenBusSpec.icwKa) {
+        busbarIssues.push({
+          code: 'BUSBAR_ICW',
+          severity: 'FAIL',
+          message: `Khả năng chịu ngắn mạch thanh cái Icw (${chosenBusSpec.icwKa}kA) nhỏ hơn Ik3 tại ${rootMsb.code} (${feederResult.ik3MaxKa.toFixed(2)}kA).`,
+        });
+      } else if (busbarLoadingPercent > 90) {
+        busbarIssues.push({
+          code: 'BUSBAR_HIGH_LOAD',
+          severity: 'WARNING',
+          message: `Thanh cái ${rootMsb.code} mang tải cao (${busbarLoadingPercent}%), nên chọn cấp Busbar lớn hơn để dự phòng.`,
+        });
+      }
+
+      const busbarCalc: BusbarCalculation = {
+        material: busbarMaterial,
+        poles: busbarPoles,
+        loadCurrentA: busbarLoadA,
+        ratedCurrentA: chosenBusSpec.ratedA,
+        loadingPercent: busbarLoadingPercent,
+        barSizeMm: busbarBarSizeMm,
+        icwKa: chosenBusSpec.icwKa,
+        label: `Busbar ${busbarMaterial} ${chosenBusSpec.ratedA}A (${busbarBarSizeMm} · ${busbarPoles})`,
+        status: worstStatus(busbarIssues.map((i) => i.severity)),
+        issues: busbarIssues,
+      };
+
       const msbStatus = worstStatus([
         ...msbOrderedNodes.map((n) => n.status),
+        busbarCalc.status,
         ...(genCalc.enabled ? [genCalc.status] : []),
       ]);
 
@@ -1112,6 +1188,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         substationId: sub.id,
         substationCode: sub.code,
         feederResult,
+        busbar: busbarCalc,
         capacitor: capCalc,
         generator: genCalc,
         nodesById: msbNodesById,

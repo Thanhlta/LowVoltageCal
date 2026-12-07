@@ -1110,6 +1110,49 @@ export async function exportProjectToXlsx(
     });
 
     for (const msbCalc of subCalc.msbs) {
+      const busbar = msbCalc.busbar;
+      const busRowVals = [
+        `[${subCalc.substationCode} · ${msbCalc.msbCode}] Thanh cái tổng Busbar (${busbar.material} ${busbar.barSizeMm})`,
+        `Busbar ${busbar.poles}`,
+        `In=${busbar.ratedCurrentA} A`,
+        `Icw=${busbar.icwKa}kA`,
+        `Ib=${busbar.loadCurrentA} A`,
+        msbCalc.feederResult.activePowerKw,
+        '—',
+        msbCalc.feederResult.apparentPowerKva,
+        `Mang tải ${busbar.loadingPercent}%`,
+        busbar.status === 'PASS' ? 'Đạt (IEC 61439)' : busbar.status === 'WARNING' ? 'Mang tải cao' : 'Không đạt',
+      ];
+      const busDataRow = ws1.getRow(nextRow++);
+      busDataRow.height = 24;
+      busRowVals.forEach((v, i) => {
+        const c = busDataRow.getCell(i + 1);
+        c.value = v;
+        c.font = {
+          name: 'Calibri',
+          size: 10.5,
+          bold: i === 4 || i === 9,
+          color: {
+            argb:
+              i === 4
+                ? 'FFB91C1C'
+                : i === 9
+                  ? busbar.status === 'PASS'
+                    ? 'FF15803D'
+                    : busbar.status === 'WARNING'
+                      ? 'FFB45309'
+                      : 'FFB91C1C'
+                  : 'FF0F172A',
+          },
+        };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+        c.border = THIN_BORDER;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal: i === 5 || i === 7 ? 'right' : i === 0 ? 'left' : 'center',
+        };
+      });
+
       const cap = msbCalc.capacitor;
       if (!cap.enabled) continue;
       const capRowVals = [

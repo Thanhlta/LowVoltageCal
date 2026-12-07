@@ -69,9 +69,18 @@ export interface DistributionNode {
   cosPhi: number;
   /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
   priorityLoad?: boolean;
+  /** Cấu hình thanh cái tổng (dành cho tủ MSB) */
+  busbar?: BusbarInput;
   cable: CableInput;
   breaker: BreakerInput;
   children: DistributionNode[];
+}
+
+export interface BusbarInput {
+  autoSelect: boolean;
+  manualRatedA: number;
+  material: ConductorMaterial;
+  poles?: '3P+N+PE' | '3P+PE';
 }
 
 export interface TransformerSpec {
@@ -327,6 +336,25 @@ export interface GeneratorCalculation {
   issues: CheckIssue[];
 }
 
+export interface BusbarCalculation {
+  material: ConductorMaterial;
+  poles: string;
+  /** Dòng tải tính toán trên thanh cái MSB Ib (A) */
+  loadCurrentA: number;
+  /** Dòng định mức thanh cái Busbar In (A) */
+  ratedCurrentA: number;
+  /** Tỉ lệ mang tải thanh cái (%) */
+  loadingPercent: number;
+  /** Quy cách thanh cái (vd: 100×10mm) */
+  barSizeMm: string;
+  /** Khả năng chịu ngắn mạch thanh cái Icw (kA / 1s) */
+  icwKa: number;
+  /** Nhãn tổng hợp Busbar */
+  label: string;
+  status: CheckStatus;
+  issues: CheckIssue[];
+}
+
 export interface MsbCalculationResult {
   msbId: string;
   msbCode: string;
@@ -334,6 +362,7 @@ export interface MsbCalculationResult {
   substationId: string;
   substationCode: string;
   feederResult: CalculatedNodeResult;
+  busbar: BusbarCalculation;
   capacitor: CapacitorCalculation;
   generator: GeneratorCalculation;
   nodesById: Record<string, CalculatedNodeResult>;

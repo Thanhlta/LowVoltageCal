@@ -1302,7 +1302,11 @@ export function SldCanvas({
                         fill="#475569"
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        BUS 0.4kV ({sub.code})
+                        BUS 0.4kV ({sub.code}) · I_tải=
+                        {((subCalc.transformer.loadAfterKva * 1000) /
+                          (Math.sqrt(3) * project.settings.voltageLineV)
+                        ).toFixed(0)}
+                        A / In={subCalc.transformer.ratedCurrentA}A
                       </text>
                     </g>
                   )}
@@ -1313,6 +1317,7 @@ export function SldCanvas({
                       mLayout;
                     const msbNode = msbUnit.rootMsb;
                     const msbRes = msbCalc.feederResult;
+                    const busbar = msbCalc.busbar;
                     const capCalc = msbCalc.capacitor;
                     const msbSelected =
                       selection.type === 'NODE' && selection.nodeId === msbNode.id;
@@ -1320,6 +1325,7 @@ export function SldCanvas({
                       selection.type === 'CAPACITOR' &&
                       selection.substationId === sub.id &&
                       selection.msbId === msbUnit.id;
+                    const msbCardW = Math.max(320, Math.min(410, msbBusRight - msbBusLeft));
 
                     return (
                       <g key={msbUnit.id}>
@@ -1338,33 +1344,61 @@ export function SldCanvas({
                             y1={layout.msbBusY}
                             x2={msbBusRight}
                             y2={layout.msbBusY}
-                            stroke={msbSelected ? '#B91C1C' : '#0F172A'}
+                            stroke={
+                              msbSelected || busbar.status === 'FAIL'
+                                ? '#B91C1C'
+                                : busbar.status === 'WARNING'
+                                  ? '#D97706'
+                                  : '#0F172A'
+                            }
                             strokeWidth={6}
                             strokeLinecap="round"
                           />
                           <rect
                             x={msbBusLeft}
-                            y={layout.msbBusY - 38}
-                            width={Math.min(340, msbBusRight - msbBusLeft)}
-                            height={30}
+                            y={layout.msbBusY - 52}
+                            width={msbCardW}
+                            height={44}
                             rx={4}
                             fill={msbSelected ? '#FEF2F2' : '#FFFFFF'}
-                            stroke={msbSelected ? '#B91C1C' : '#CBD5E1'}
-                            strokeWidth={1}
+                            stroke={
+                              msbSelected
+                                ? '#B91C1C'
+                                : busbar.status === 'FAIL'
+                                  ? '#DC2626'
+                                  : '#CBD5E1'
+                            }
+                            strokeWidth={msbSelected ? 1.5 : 1}
                           />
                           <text
                             x={msbBusLeft + 10}
-                            y={layout.msbBusY - 19}
-                            fontSize={10.5}
+                            y={layout.msbBusY - 35}
+                            fontSize={10.2}
                             fontWeight={700}
                             fill="#0F172A"
                             fontFamily="Plus Jakarta Sans, sans-serif"
                           >
-                            {msbNode.code}: {msbNode.name.slice(0, 18)} ·{' '}
+                            {msbNode.code}: {msbNode.name.slice(0, 16)} ·{' '}
                             <tspan fontFamily="JetBrains Mono, monospace" fontWeight={600}>
-                              {msbRes.activePowerKw}kW / {msbRes.designCurrentA}A · Ik3=
-                              {msbRes.ik3MaxKa}kA
+                              P={msbRes.activePowerKw}kW · Ik3={msbRes.ik3MaxKa}kA
                             </tspan>
+                          </text>
+                          <text
+                            x={msbBusLeft + 10}
+                            y={layout.msbBusY - 18}
+                            fontSize={9.3}
+                            fontWeight={600}
+                            fill={
+                              busbar.status === 'FAIL'
+                                ? '#DC2626'
+                                : busbar.status === 'WARNING'
+                                  ? '#B45309'
+                                  : '#B91C1C'
+                            }
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            BUSBAR {busbar.material} {busbar.ratedCurrentA}A ({busbar.barSizeMm}) · Tải Ib=
+                            {busbar.loadCurrentA}A ({busbar.loadingPercent}%)
                           </text>
                         </g>
 
