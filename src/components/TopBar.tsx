@@ -1,4 +1,4 @@
-import { ChevronDown, Download, Eye, FileSpreadsheet, FileText, FileUp } from 'lucide-react';
+import { ChevronDown, Download, Eye, FileCode2, FileSpreadsheet, FileText, FileUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 export type WorkspaceTab = 'sld' | 'loads' | 'shortcircuit' | 'transformer';
@@ -8,6 +8,7 @@ interface TopBarProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   onExportXlsx: () => void;
   onExportCsv: () => void;
+  onExportCad: () => void;
   onOpenExcelImport: () => void;
   onDownloadExcelTemplate: () => void;
   onExportPdf: () => void;
@@ -28,6 +29,7 @@ export function TopBar({
   onSelectTab,
   onExportXlsx,
   onExportCsv,
+  onExportCad,
   onOpenExcelImport,
   onDownloadExcelTemplate,
   onExportPdf,
@@ -138,6 +140,17 @@ export function TopBar({
             >
               <FileText className="w-4 h-4 text-blue-700 shrink-0" />
               <span>Xuất thuyết minh PDF (.pdf)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onExportCad();
+              }}
+              className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5"
+            >
+              <FileCode2 className="w-4 h-4 text-red-700 shrink-0" />
+              <span>Xuất sơ đồ AutoCAD (.dxf → .dwg)</span>
             </button>
             <button
               type="button"

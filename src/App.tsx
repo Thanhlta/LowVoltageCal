@@ -33,6 +33,7 @@ import {
   Project,
   SubstationUnit,
 } from './types/electrical';
+import { exportSldToDxf } from './utils/cadExport';
 import {
   downloadSampleExcelTemplate,
   ExcelParseResult,
@@ -471,6 +472,10 @@ export default function App() {
           exportProjectToCsv(activeProject, calc);
           showToast('Đã xuất bảng tính CSV UTF-8.');
         }}
+        onExportCad={() => {
+          exportSldToDxf(activeProject, calc, 'ALL');
+          showToast('Đã xuất file AutoCAD (.dxf) — mở bằng AutoCAD để chỉnh sửa hoặc lưu .dwg.');
+        }}
         onOpenExcelImport={() => setExcelModalOpen(true)}
         onDownloadExcelTemplate={async () => {
           await downloadSampleExcelTemplate();
@@ -662,6 +667,10 @@ export default function App() {
               selection={selection}
               onSelectTarget={handleSelectTarget}
               onUpdateProject={handleUpdateProject}
+              onExportCad={(filterSubId) => {
+                exportSldToDxf(activeProject, calc, filterSubId);
+                showToast('Đã xuất file AutoCAD (.dxf) — mở bằng AutoCAD để chỉnh sửa hoặc lưu .dwg.');
+              }}
             />
           )}
           {activeTab === 'loads' && (
