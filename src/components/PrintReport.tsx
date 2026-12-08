@@ -353,7 +353,11 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                   {row.designCurrentA.toFixed(1)}
                 </td>
                 <td className="border border-slate-300 p-1 font-mono">
-                  {row.cableLabel}
+                  <div>{row.cableLabel}</div>
+                  <div className="text-[9.5px] text-slate-600">
+                    {row.raceway.sizeLabel}
+                    {row.raceway.kind !== 'NONE' ? ` (${row.raceway.fillPercent}%)` : ''}
+                  </div>
                 </td>
                 <td className="border border-slate-300 p-1 text-right font-mono">
                   {row.correctedAmpacityA.toFixed(0)}

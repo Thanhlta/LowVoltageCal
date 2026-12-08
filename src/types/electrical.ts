@@ -28,6 +28,25 @@ export type BreakerBrand =
 
 export type CheckStatus = 'PASS' | 'WARNING' | 'FAIL';
 
+export type RacewayType = 'AUTO' | 'HDPE' | 'CABLE_TRAY' | 'UPVC_CONDUIT' | 'NONE';
+
+export type ResolvedRacewayKind = 'HDPE' | 'CABLE_TRAY' | 'UPVC_CONDUIT' | 'NONE';
+
+export interface RacewayInput {
+  type: RacewayType;
+  autoSelect: boolean;
+  /** Kích thước chọn thủ công: Đường kính ngoài DN HDPE/uPVC (mm) hoặc Chiều rộng thang cáp (mm) */
+  manualSizeMm?: number;
+  /** Chiều cao thành thang cáp (50 / 75 / 100 mm) */
+  trayHeightMm?: 50 | 75 | 100;
+  /** Số sợi cáp luồn chung 1 ống HDPE/uPVC (mặc định 1 sợi/ống) */
+  cablesPerConduit?: number;
+  /** Tỷ lệ dự phòng không gian trên thang cáp (%) — mặc định 25% */
+  sparePercent?: number;
+  /** Rải 1 lớp tản nhiệt trên thang cáp */
+  singleLayerOnTray?: boolean;
+}
+
 export interface CableInput {
   material: ConductorMaterial;
   insulation: InsulationType;
@@ -40,6 +59,8 @@ export interface CableInput {
   preferredRuns?: number;
   manualSectionMm2: number;
   manualRuns: number;
+  /** Phương án ống HDPE ngầm / thang cáp / ống luồn cho lộ cáp này */
+  raceway?: RacewayInput;
 }
 
 export interface BreakerInput {
@@ -283,9 +304,27 @@ export interface CalculatedNodeResult {
   allowedDropPercent: number;
   /** Tiết diện tối thiểu ổn định nhiệt (mm2) */
   minThermalSectionMm2: number;
+  /** Kết quả tính chọn ống HDPE ngầm / thang cáp / ống luồn */
+  raceway: RacewayCalculationResult;
   /** Thông số UPS dự phòng gắn tại tủ (nếu có) */
   ups?: UpsCalculationResult;
   /** Trạng thái kiểm tra tổng hợp */
+  status: CheckStatus;
+  issues: CheckIssue[];
+}
+
+export interface RacewayCalculationResult {
+  kind: ResolvedRacewayKind;
+  cableOdMm: number;
+  parallelRuns: number;
+  conduitCount: number;
+  cablesPerConduit: number;
+  nominalSizeMm: number;
+  innerOrHeightMm: number;
+  minRequiredMm: number;
+  fillPercent: number;
+  sizeLabel: string;
+  shortLabel: string;
   status: CheckStatus;
   issues: CheckIssue[];
 }

@@ -7,11 +7,16 @@ import {
   BREAKER_RATINGS_A,
   BUSBAR_CATALOG,
   CABLE_TABLE,
+  CABLE_TRAY_HEIGHTS_MM,
+  CABLE_TRAY_WIDTHS_MM,
   CAPACITOR_STEP_SIZES,
   GENERATOR_RATINGS_KVA,
+  HDPE_CONDUIT_CATALOG,
   INSTALLATION_METHOD_LABELS,
   LOAD_CATEGORY_LABELS,
+  RACEWAY_TYPE_LABELS,
   TRANSFORMER_CATALOG,
+  UPVC_CONDUIT_CATALOG,
   UPS_AUTONOMY_OPTIONS,
   UPS_PHASE_MODE_LABELS,
   UPS_RATINGS_KVA,
@@ -31,6 +36,10 @@ import {
   LoadCategory,
   PhaseConfig,
   Project,
+  RacewayCalculationResult,
+  RacewayInput,
+  RacewayType,
+  ResolvedRacewayKind,
   SystemCalculationResult,
   UpsConfig,
   UpsPhaseMode,
@@ -72,8 +81,35 @@ export function NodeInspector({
   const renderCableFields = (
     cable: CableInput,
     onChange: (next: CableInput) => void,
-    title = 'Tuyến cáp & Lắp đặt (IEC 60364-5-52)'
-  ) => (
+    title = 'Tuyến cáp & Lắp đặt (IEC 60364-5-52)',
+    racewayCalc?: RacewayCalculationResult
+  ) => {
+    const rw: RacewayInput = cable.raceway || {
+      type: 'AUTO',
+      autoSelect: true,
+      cablesPerConduit: 1,
+      sparePercent: 25,
+      singleLayerOnTray: true,
+    };
+    const resolvedKind: ResolvedRacewayKind =
+      rw.type !== 'AUTO'
+        ? rw.type
+        : cable.method === 'D'
+          ? 'HDPE'
+          : cable.method === 'E' || cable.method === 'F'
+            ? 'CABLE_TRAY'
+            : cable.method === 'C'
+              ? 'NONE'
+              : 'UPVC_CONDUIT';
+    const conduitCatalog =
+      resolvedKind === 'HDPE' ? HDPE_CONDUIT_CATALOG : UPVC_CONDUIT_CATALOG;
+    const updateRw = (patch: Partial<RacewayInput>) =>
+      onChange({
+        ...cable,
+        raceway: { ...rw, ...patch },
+      });
+
+    return (
     <div className="space-y-3 pt-3 border-t border-slate-200">
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-slate-800">{title}</h4>
@@ -275,8 +311,184 @@ export function NodeInspector({
           </div>
         </div>
       )}
+
+      {/* Raceway Sizing Block: HDPE Underground Conduit / Cable Tray */}
+      <div className="p-2.5 bg-slate-50/80 border border-slate-200 rounded space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-800">
+            Ống HDPE ngầm / Thang cáp (TCVN 9207)
+          </span>
+          {resolvedKind !== 'NONE' && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={rw.autoSelect !== false}
+                onChange={(e) => updateRw({ autoSelect: e.target.checked })}
+                className="rounded border-slate-300 text-red-700 focus:ring-red-600"
+              />
+              <span>Tự chọn cỡ</span>
+            </label>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+            Loại ống bảo vệ / giá đỡ
+          </label>
+          <select
+            value={rw.type}
+            onChange={(e) => {
+              const nextType = e.target.value as RacewayType;
+              updateRw({ type: nextType, manualSizeMm: undefined });
+            }}
+            className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+          >
+            {Object.entries(RACEWAY_TYPE_LABELS).map(([k, lbl]) => (
+              <option key={k} value={k}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {(resolvedKind === 'HDPE' || resolvedKind === 'UPVC_CONDUIT') && (
+          <div className={`grid ${rw.autoSelect !== false ? 'grid-cols-1' : 'grid-cols-2'} gap-2`}>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                Số sợi cáp / 1 ống
+              </label>
+              <select
+                value={rw.cablesPerConduit || 1}
+                onChange={(e) =>
+                  updateRw({ cablesPerConduit: Math.max(1, Number(e.target.value) || 1) })
+                }
+                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+              >
+                <option value={1}>1 sợi / ống (khuyến nghị)</option>
+                <option value={2}>2 sợi / ống (đầy ≤31%)</option>
+                <option value={3}>3 sợi / ống (đầy ≤40%)</option>
+                <option value={4}>4 sợi / ống (đầy ≤40%)</option>
+              </select>
+            </div>
+            {rw.autoSelect === false && (
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Cỡ ống {resolvedKind === 'HDPE' ? 'HDPE' : 'uPVC'}
+                </label>
+                <select
+                  value={rw.manualSizeMm ?? racewayCalc?.nominalSizeMm ?? conduitCatalog[2].dnMm}
+                  onChange={(e) => updateRw({ manualSizeMm: Number(e.target.value) })}
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                >
+                  {conduitCatalog.map((c) => (
+                    <option key={c.dnMm} value={c.dnMm}>
+                      {resolvedKind === 'HDPE'
+                        ? `HDPE Ø${c.dnMm}/${c.idMm}mm`
+                        : `uPVC Ø${c.dnMm} (ID ${c.idMm}mm)`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+
+        {resolvedKind === 'CABLE_TRAY' && (
+          <>
+            <div className="grid grid-cols-2 gap-2 items-end">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Dự phòng thang cáp (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  step={5}
+                  value={rw.sparePercent ?? 25}
+                  onChange={(e) =>
+                    updateRw({
+                      sparePercent: Math.max(0, Math.min(60, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded"
+                />
+              </div>
+              <label className="flex items-center gap-1.5 pb-1.5 text-[11px] text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rw.singleLayerOnTray !== false}
+                  onChange={(e) => updateRw({ singleLayerOnTray: e.target.checked })}
+                  className="rounded border-slate-300 text-red-700"
+                />
+                <span>Rải 1 lớp tản nhiệt</span>
+              </label>
+            </div>
+            {rw.autoSelect === false && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Rộng thang (mm)
+                  </label>
+                  <select
+                    value={rw.manualSizeMm ?? racewayCalc?.nominalSizeMm ?? 200}
+                    onChange={(e) => updateRw({ manualSizeMm: Number(e.target.value) })}
+                    className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                  >
+                    {CABLE_TRAY_WIDTHS_MM.map((w) => (
+                      <option key={w} value={w}>
+                        W = {w} mm
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Cao thành (mm)
+                  </label>
+                  <select
+                    value={rw.trayHeightMm ?? racewayCalc?.innerOrHeightMm ?? 50}
+                    onChange={(e) =>
+                      updateRw({ trayHeightMm: Number(e.target.value) as 50 | 75 | 100 })
+                    }
+                    className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                  >
+                    {CABLE_TRAY_HEIGHTS_MM.map((h) => (
+                      <option key={h} value={h}>
+                        H = {h} mm
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {racewayCalc && (
+          <div className="flex items-center justify-between pt-1.5 border-t border-slate-200/80 text-[11px]">
+            <span className="text-slate-500">
+              {racewayCalc.kind === 'NONE'
+                ? `OD cáp ${racewayCalc.cableOdMm}mm`
+                : `OD=${racewayCalc.cableOdMm}mm · Đầy ${racewayCalc.fillPercent}%`}
+            </span>
+            <span
+              className={`font-mono font-semibold ${
+                racewayCalc.status === 'FAIL'
+                  ? 'text-rose-700'
+                  : racewayCalc.status === 'WARNING'
+                    ? 'text-amber-700'
+                    : 'text-slate-900'
+              }`}
+            >
+              {racewayCalc.sizeLabel}
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
+  };
 
   // 1. TRANSFORMER INSPECTOR
   if (selection.type === 'TRANSFORMER') {
@@ -339,9 +551,13 @@ export function NodeInspector({
             <StatusText status={trCalc.status} />
           </div>
 
-          {trCalc.issues.length > 0 && (
+          {(trCalc.issues.length > 0 ||
+            (sub.msbs.length === 1 && trCalc.feederResult.raceway.issues.length > 0)) && (
             <div className="space-y-1.5">
-              {trCalc.issues.map((issue, i) => (
+              {[
+                ...trCalc.issues,
+                ...(sub.msbs.length === 1 ? trCalc.feederResult.raceway.issues : []),
+              ].map((issue, i) => (
                 <div
                   key={i}
                   className={`px-3 py-2 text-xs rounded border ${
@@ -514,7 +730,8 @@ export function NodeInspector({
                     },
                   ],
                 })),
-              `Cáp tổng ${sub.code} → ${sub.msbs[0].rootMsb.code}`
+              `Cáp tổng ${sub.code} → ${sub.msbs[0].rootMsb.code}`,
+              trCalc.feederResult.raceway
             )
           ) : (
             <div className="pt-3 border-t border-slate-200 space-y-2">
@@ -577,6 +794,15 @@ export function NodeInspector({
                   <span className="text-slate-500">Cáp tổng MBA → MSB</span>
                   <span className="font-mono tabular-nums font-medium">
                     {trCalc.feederResult.cableLabel}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Ống / Thang cáp tổng</span>
+                  <span className="font-mono tabular-nums font-medium">
+                    {trCalc.feederResult.raceway.sizeLabel}
+                    {trCalc.feederResult.raceway.kind !== 'NONE'
+                      ? ` (${trCalc.feederResult.raceway.fillPercent}%)`
+                      : ''}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1204,11 +1430,13 @@ export function NodeInspector({
         </div>
 
         {(res.issues.length > 0 ||
+          res.raceway.issues.length > 0 ||
           (msbCalc && msbCalc.busbar.issues.length > 0) ||
           (res.ups?.enabled && res.ups.issues.length > 0)) && (
           <div className="space-y-1.5">
             {[
               ...res.issues,
+              ...res.raceway.issues,
               ...(msbCalc ? msbCalc.busbar.issues : []),
               ...(res.ups?.enabled ? res.ups.issues : []),
             ].map((issue, idx) => (
@@ -1440,7 +1668,8 @@ export function NodeInspector({
             onUpdateNode(node.id, (n) => ({ ...n, cable: nextCable })),
           node.kind === 'MSB'
             ? `Cáp đầu nguồn ${substation.code} → ${node.code}`
-            : 'Tuyến cáp & Lắp đặt (IEC 60364-5-52)'
+            : 'Tuyến cáp & Lắp đặt (IEC 60364-5-52)',
+          res.raceway
         )}
 
         {/* Breaker Section */}
@@ -1987,6 +2216,13 @@ export function NodeInspector({
             <span className="text-slate-500">Cáp chọn (K={res.deratingFactorK})</span>
             <span className="font-mono tabular-nums font-medium">
               {res.cableLabel}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Ống / Thang cáp (OD={res.raceway.cableOdMm}mm)</span>
+            <span className="font-mono tabular-nums font-medium">
+              {res.raceway.sizeLabel}
+              {res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}
             </span>
           </div>
           <div className="flex justify-between">

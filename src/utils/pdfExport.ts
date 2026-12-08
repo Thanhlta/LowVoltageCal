@@ -736,13 +736,13 @@ export async function buildPdfReportPages(
     ? [
         { label: 'Trạm / MSB', width: 155, align: 'left', mono: true },
         { label: 'Mã lộ', width: 115, align: 'left', mono: true },
-        { label: 'Tên tủ / Phụ tải', width: 345, align: 'left' },
+        { label: 'Tên tủ / Phụ tải', width: 330, align: 'left' },
         { label: 'Pđặt (kW)', width: 112, align: 'right', mono: true },
         { label: 'Ptt (kW)', width: 112, align: 'right', mono: true },
         { label: 'Ib (A)', width: 105, align: 'right', mono: true },
-        { label: 'Cáp chọn', width: 300, align: 'left', mono: true },
+        { label: 'Cáp & Ống/Thang cáp', width: 335, align: 'left', mono: true },
         { label: 'Iz (A)', width: 95, align: 'right', mono: true },
-        { label: 'CB & Hãng / Model', width: 374, align: 'left' },
+        { label: 'CB & Hãng / Model', width: 354, align: 'left' },
         { label: 'ΔU (%)', width: 105, align: 'right', mono: true },
         { label: 'Ik3 (kA)', width: 110, align: 'right', mono: true },
         { label: 'Lmax (m)', width: 110, align: 'right', mono: true },
@@ -750,13 +750,13 @@ export async function buildPdfReportPages(
       ]
     : [
         { label: 'Mã lộ', width: 120, align: 'left', mono: true },
-        { label: 'Tên tủ / Phụ tải', width: 390, align: 'left' },
+        { label: 'Tên tủ / Phụ tải', width: 375, align: 'left' },
         { label: 'Pđặt (kW)', width: 118, align: 'right', mono: true },
         { label: 'Ptt (kW)', width: 118, align: 'right', mono: true },
         { label: 'Ib (A)', width: 112, align: 'right', mono: true },
-        { label: 'Cáp chọn', width: 320, align: 'left', mono: true },
+        { label: 'Cáp & Ống/Thang cáp', width: 355, align: 'left', mono: true },
         { label: 'Iz (A)', width: 100, align: 'right', mono: true },
-        { label: 'CB & Hãng / Model', width: 410, align: 'left' },
+        { label: 'CB & Hãng / Model', width: 390, align: 'left' },
         { label: 'ΔU (%)', width: 110, align: 'right', mono: true },
         { label: 'Ik3 (kA)', width: 115, align: 'right', mono: true },
         { label: 'Lmax (m)', width: 115, align: 'right', mono: true },
@@ -796,6 +796,7 @@ export async function buildPdfReportPages(
           ? '#B45309'
           : '#B91C1C';
 
+    const cableWithRaceway = `${row.cableLabel} · ${row.raceway.shortLabel}`;
     const rowValues = isMultiScope
       ? [
           `${row.substationCode}·${row.msbCode}`,
@@ -804,7 +805,7 @@ export async function buildPdfReportPages(
           row.installedKw.toFixed(1),
           row.activePowerKw.toFixed(1),
           row.designCurrentA.toFixed(1),
-          row.cableLabel,
+          cableWithRaceway,
           row.correctedAmpacityA.toFixed(0),
           `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
           `${row.cumulativeDropPercent.toFixed(2)}%`,
@@ -818,7 +819,7 @@ export async function buildPdfReportPages(
           row.installedKw.toFixed(1),
           row.activePowerKw.toFixed(1),
           row.designCurrentA.toFixed(1),
-          row.cableLabel,
+          cableWithRaceway,
           row.correctedAmpacityA.toFixed(0),
           `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
           `${row.cumulativeDropPercent.toFixed(2)}%`,

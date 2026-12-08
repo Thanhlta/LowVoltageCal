@@ -1478,24 +1478,25 @@ export async function exportProjectToXlsx(
     { width: 11 }, // 9: Ib
     { width: 28 }, // 10: Cáp chọn
     { width: 11 }, // 11: Iz
-    { width: 24 }, // 12: CB chọn
-    { width: 15 }, // 13: Hãng CB
-    { width: 24 }, // 14: Model
-    { width: 24 }, // 15: Chọn lọc
-    { width: 12 }, // 16: dU đoạn
-    { width: 12 }, // 17: dU tổng
-    { width: 12 }, // 18: Ik3
-    { width: 12 }, // 19: Ik1 min
-    { width: 11 }, // 20: Lmax
-    { width: 12 }, // 21: Smin
-    { width: 14 }, // 22: Trạng thái
+    { width: 26 }, // 12: Ống HDPE / Thang cáp
+    { width: 24 }, // 13: CB chọn
+    { width: 15 }, // 14: Hãng CB
+    { width: 24 }, // 15: Model
+    { width: 24 }, // 16: Chọn lọc
+    { width: 12 }, // 17: dU đoạn
+    { width: 12 }, // 18: dU tổng
+    { width: 12 }, // 19: Ik3
+    { width: 12 }, // 20: Ik1 min
+    { width: 11 }, // 21: Lmax
+    { width: 12 }, // 22: Smin
+    { width: 14 }, // 23: Trạng thái
   ];
 
-  await addHeaderBannerBlock(wb, ws2, project, 3, 23, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 24, 400);
 
   ws2.getRow(4).height = 8;
 
-  ws2.mergeCells('A5:W5');
+  ws2.mergeCells('A5:X5');
   const s2Title = ws2.getCell('A5');
   s2Title.value =
     calc.totals.substationCount > 1 || calc.totals.msbCount > 1
@@ -1525,6 +1526,7 @@ export async function exportProjectToXlsx(
     'Ib (A)',
     'Cáp chọn',
     'Iz (A)',
+    'Ống HDPE / Thang cáp',
     'CB đề xuất',
     'Hãng CB',
     'Model tham chiếu',
@@ -1557,6 +1559,10 @@ export async function exportProjectToXlsx(
       row.kind === 'MSB' ? 'Tủ tổng' : row.kind === 'DB' ? 'Tủ nhánh' : 'Phụ tải';
     const statusLabel =
       row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
+    const racewayText =
+      row.raceway.kind !== 'NONE'
+        ? `${row.raceway.sizeLabel} (${row.raceway.fillPercent}%)`
+        : row.raceway.sizeLabel;
 
     const vals = [
       `${row.substationCode} · ${row.msbCode}`,
@@ -1571,6 +1577,7 @@ export async function exportProjectToXlsx(
       row.designCurrentA,
       row.cableLabel,
       row.correctedAmpacityA,
+      racewayText,
       row.breakerLabel,
       row.breakerBrandLabel,
       row.equipmentSeries,
@@ -1589,7 +1596,7 @@ export async function exportProjectToXlsx(
       cell.value = v;
       cell.border = THIN_BORDER;
 
-      const isStatusCol = cIdx === 22;
+      const isStatusCol = cIdx === 23;
       let fillArgb = isPanel ? 'FFF1F5F9' : idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
       let textArgb = 'FF0F172A';
 
@@ -1614,17 +1621,17 @@ export async function exportProjectToXlsx(
         color: { argb: textArgb },
       };
 
-      const numericCols = [4, 5, 6, 7, 8, 9, 11, 16, 17, 18, 19, 20, 21];
+      const numericCols = [4, 5, 6, 7, 8, 9, 11, 17, 18, 19, 20, 21, 22];
       if (numericCols.includes(cIdx)) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (cIdx === 8 || cIdx === 16 || cIdx === 17 || cIdx === 18 || cIdx === 19) {
+        if (cIdx === 8 || cIdx === 17 || cIdx === 18 || cIdx === 19 || cIdx === 20) {
           cell.numFmt = '0.00';
-        } else if (cIdx === 20 || cIdx === 11) {
+        } else if (cIdx === 21 || cIdx === 11) {
           cell.numFmt = '0';
         } else {
           cell.numFmt = '#,##0.0';
         }
-      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 13 || isStatusCol) {
+      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 14 || isStatusCol) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
       } else {
         cell.alignment = { vertical: 'middle', horizontal: 'left' };

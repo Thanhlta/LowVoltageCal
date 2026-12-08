@@ -276,11 +276,11 @@ export function buildSldDxfString(
       node.kind === 'DB' ? 2.2 : 1.5
     );
 
-    // Nhãn cáp & Iz
-    const cableLabelShift = res.ups?.enabled ? -8 : 0;
+    // Nhãn cáp, Iz & Ống/Thang cáp
+    const cableLabelShift = res.ups?.enabled ? -10 : 0;
     addLabel(
       x + 8,
-      cableTopY + 23 + cableLabelShift,
+      cableTopY + 21 + cableLabelShift,
       8.0,
       res.cableLabel,
       LAYER_CABLE,
@@ -288,9 +288,19 @@ export function buildSldDxfString(
     );
     addLabel(
       x + 8,
-      cableTopY + 35 + cableLabelShift,
+      cableTopY + 33 + cableLabelShift,
       8.0,
       `L=${node.cable.lengthM}m | Iz=${res.correctedAmpacityA}A`,
+      LAYER_CABLE,
+      MTextAttachmentPoint.MiddleLeft
+    );
+    addLabel(
+      x + 8,
+      cableTopY + 45 + cableLabelShift,
+      7.4,
+      res.raceway.kind !== 'NONE'
+        ? `${res.raceway.sizeLabel} (${res.raceway.fillPercent}%)`
+        : res.raceway.sizeLabel,
       LAYER_CABLE,
       MTextAttachmentPoint.MiddleLeft
     );
@@ -516,9 +526,19 @@ export function buildSldDxfString(
       addLine(normalInX, startY, normalInX, feederCbY - 18, LAYER_CABLE, 2.5);
       addLabel(
         normalInX + 12,
-        startY + 24,
+        startY + 20,
         8.2,
         `${feeder.cableLabel} (L=${feederLen}m)`,
+        LAYER_CABLE,
+        MTextAttachmentPoint.MiddleLeft
+      );
+      addLabel(
+        normalInX + 12,
+        startY + 33,
+        7.6,
+        feeder.raceway.kind !== 'NONE'
+          ? `${feeder.raceway.sizeLabel} (${feeder.raceway.fillPercent}%)`
+          : feeder.raceway.sizeLabel,
         LAYER_CABLE,
         MTextAttachmentPoint.MiddleLeft
       );
@@ -539,9 +559,17 @@ export function buildSldDxfString(
     addLine(normalInX, startY, normalInX, feederCbY - 18, LAYER_CABLE, 2.2);
     addLabel(
       normalInX - 10,
-      startY + 22,
+      startY + 18,
       8.0,
       feeder.cableLabel,
+      LAYER_CABLE,
+      MTextAttachmentPoint.MiddleRight
+    );
+    addLabel(
+      normalInX - 10,
+      startY + 30,
+      7.4,
+      feeder.raceway.shortLabel,
       LAYER_CABLE,
       MTextAttachmentPoint.MiddleRight
     );

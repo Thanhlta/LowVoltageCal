@@ -184,6 +184,7 @@ export function LoadScheduleTable({
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Ib (A)</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Cáp chọn</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Iz (A)</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Ống HDPE / Thang cáp</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">CB đề xuất</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Hãng &amp; Model thiết bị</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">ΔU tổng (%)</th>
@@ -259,6 +260,24 @@ export function LoadScheduleTable({
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {row.correctedAmpacityA.toFixed(0)}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div
+                        className={`font-mono font-medium ${
+                          row.raceway.status === 'FAIL'
+                            ? 'text-rose-700'
+                            : row.raceway.status === 'WARNING'
+                              ? 'text-amber-700'
+                              : 'text-slate-800'
+                        }`}
+                      >
+                        {row.raceway.sizeLabel}
+                      </div>
+                      <div className="text-[10.5px] font-mono text-slate-500">
+                        {row.raceway.kind !== 'NONE'
+                          ? `OD=${row.raceway.cableOdMm}mm · Đầy ${row.raceway.fillPercent}%`
+                          : `OD=${row.raceway.cableOdMm}mm`}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-800 whitespace-nowrap">
                       {row.breakerLabel}

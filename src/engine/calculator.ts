@@ -4,14 +4,18 @@ import {
   BREAKER_ICU_KA,
   BREAKER_RATINGS_A,
   BUSBAR_CATALOG,
+  CABLE_OD_CATALOG,
   CABLE_TABLE,
+  CABLE_TRAY_WIDTHS_MM,
   GENERATOR_RATINGS_KVA,
   getCableRowElectrical,
   getGroupingFactorK2,
   getTempFactorK1,
   getThermalConstantK,
+  HDPE_CONDUIT_CATALOG,
   resolveEquipmentModel,
   TRANSFORMER_CATALOG,
+  UPVC_CONDUIT_CATALOG,
   UPS_RATINGS_KVA,
 } from '../data/standards';
 import {
@@ -32,6 +36,8 @@ import {
   MsbCalculationResult,
   MsbUnit,
   Project,
+  RacewayCalculationResult,
+  ResolvedRacewayKind,
   SubstationCalculationResult,
   SubstationUnit,
   SystemCalculationResult,
@@ -546,9 +552,18 @@ function evaluateSegment(params: {
     selectedBreakerIcuKa
   );
 
+  const raceway = computeRacewayForCable({
+    cable,
+    sectionMm2: chosen.sectionMm2,
+    runs: chosen.runs,
+    isSinglePhase,
+    nodeCode: code,
+  });
+
   const status = worstStatus([
     ...issues.map((i) => i.severity),
     ...(upsCalc && upsCalc.enabled ? [upsCalc.status] : []),
+    raceway.status,
   ]);
   const polesLabel = isSinglePhase ? '2P' : '3P';
 
@@ -608,8 +623,207 @@ function evaluateSegment(params: {
     cumulativeDropPercent: Number(cumulativeDropPercent.toFixed(2)),
     allowedDropPercent,
     minThermalSectionMm2: Number(minThermalSectionMm2.toFixed(1)),
+    raceway,
     ups: upsCalc,
     status,
+    issues,
+  };
+}
+
+function resolveRacewayKind(cable: CableInput): ResolvedRacewayKind {
+  const req = cable.raceway?.type || 'AUTO';
+  if (req !== 'AUTO') return req;
+  if (cable.method === 'D') return 'HDPE';
+  if (cable.method === 'E' || cable.method === 'F') return 'CABLE_TRAY';
+  if (cable.method === 'A1' || cable.method === 'B1' || cable.method === 'B2') {
+    return 'UPVC_CONDUIT';
+  }
+  return 'NONE';
+}
+
+function computeRacewayForCable(params: {
+  cable: CableInput;
+  sectionMm2: number;
+  runs: number;
+  isSinglePhase: boolean;
+  nodeCode: string;
+}): RacewayCalculationResult {
+  const { cable, sectionMm2, runs, isSinglePhase, nodeCode } = params;
+  const kind = resolveRacewayKind(cable);
+  const odSpec = CABLE_OD_CATALOG[sectionMm2] || CABLE_OD_CATALOG[400];
+  const cableOdMm = isSinglePhase
+    ? odSpec.od2C
+    : cable.method === 'F'
+      ? Number((odSpec.od1C * 2.15).toFixed(1))
+      : odSpec.od4C;
+
+  if (kind === 'NONE') {
+    return {
+      kind: 'NONE',
+      cableOdMm,
+      parallelRuns: runs,
+      conduitCount: 0,
+      cablesPerConduit: 0,
+      nominalSizeMm: 0,
+      innerOrHeightMm: 0,
+      minRequiredMm: 0,
+      fillPercent: 0,
+      sizeLabel: 'Đi nổi trực tiếp (kẹp)',
+      shortLabel: 'Đi nổi',
+      status: 'PASS',
+      issues: [],
+    };
+  }
+
+  const autoSelect = cable.raceway?.autoSelect !== false;
+
+  if (kind === 'HDPE' || kind === 'UPVC_CONDUIT') {
+    const catalog = kind === 'HDPE' ? HDPE_CONDUIT_CATALOG : UPVC_CONDUIT_CATALOG;
+    const cablesPerConduit = Math.max(
+      1,
+      Math.min(runs, Math.round(cable.raceway?.cablesPerConduit || 1))
+    );
+    const conduitCount = Math.ceil(runs / cablesPerConduit);
+    const maxFill = cablesPerConduit === 1 ? 0.45 : cablesPerConduit === 2 ? 0.31 : 0.4;
+
+    const cableAreaInPipe = cablesPerConduit * Math.PI * (cableOdMm / 2) ** 2;
+    const minIdByFill = 2 * Math.sqrt(cableAreaInPipe / (Math.PI * maxFill));
+    const minIdByClearance =
+      cablesPerConduit === 1
+        ? cableOdMm * 1.48
+        : cableOdMm * (cablesPerConduit === 2 ? 2.2 : 2.6);
+    const minRequiredMm = Number(Math.max(minIdByFill, minIdByClearance).toFixed(1));
+
+    const recommended =
+      catalog.find((c) => c.idMm >= minRequiredMm) || catalog[catalog.length - 1];
+    const spec = autoSelect
+      ? recommended
+      : catalog.find((c) => c.dnMm === cable.raceway?.manualSizeMm) || recommended;
+
+    const pipeArea = Math.PI * (spec.idMm / 2) ** 2;
+    const fillPercent = Number(((cableAreaInPipe / pipeArea) * 100).toFixed(1));
+    const issues: CheckIssue[] = [];
+    const pipeName = kind === 'HDPE' ? 'HDPE' : 'uPVC';
+
+    if (spec.idMm < cableOdMm * 1.15) {
+      issues.push({
+        code: 'RACEWAY_JAM',
+        severity: 'FAIL',
+        message: `${nodeCode}: Đường kính trong ống ${pipeName} (${spec.idMm}mm) quá nhỏ so với cáp OD=${cableOdMm}mm, không thể kéo luồn.`,
+      });
+    } else if (fillPercent > (cablesPerConduit === 1 ? 53 : 45)) {
+      issues.push({
+        code: 'RACEWAY_FILL_OVER',
+        severity: 'FAIL',
+        message: `${nodeCode}: Hệ số lấp đầy ống ${pipeName} đạt ${fillPercent}% vượt giới hạn tối đa theo TCVN 9207.`,
+      });
+    } else if (spec.idMm < minRequiredMm) {
+      issues.push({
+        code: 'RACEWAY_TIGHT',
+        severity: 'WARNING',
+        message: `${nodeCode}: Đường kính trong ống ${pipeName} (${spec.idMm}mm) nhỏ hơn mức khuyến nghị kéo cáp (${minRequiredMm}mm, đầy ${fillPercent}%).`,
+      });
+    }
+
+    const prefix = conduitCount > 1 ? `${conduitCount}× ` : '';
+    const shortPrefix = conduitCount > 1 ? `${conduitCount}×` : '';
+    const sizeLabel =
+      kind === 'HDPE'
+        ? `${prefix}HDPE Ø${spec.dnMm}/${spec.idMm}mm`
+        : `${prefix}uPVC Ø${spec.dnMm}mm`;
+    const shortLabel =
+      kind === 'HDPE'
+        ? `${shortPrefix}HDPE D${spec.dnMm}/${spec.idMm}`
+        : `${shortPrefix}uPVC D${spec.dnMm}`;
+
+    return {
+      kind,
+      cableOdMm,
+      parallelRuns: runs,
+      conduitCount,
+      cablesPerConduit,
+      nominalSizeMm: spec.dnMm,
+      innerOrHeightMm: spec.idMm,
+      minRequiredMm,
+      fillPercent,
+      sizeLabel,
+      shortLabel,
+      status: worstStatus(issues.map((i) => i.severity)),
+      issues,
+    };
+  }
+
+  // CABLE_TRAY
+  const sparePercent = Math.max(0, Math.min(60, cable.raceway?.sparePercent ?? 25));
+  const singleLayer = cable.raceway?.singleLayerOnTray !== false;
+  const runWidthMm = !isSinglePhase && cable.method === 'F' ? odSpec.od1C * 3.1 : cableOdMm;
+  const gapMm = singleLayer ? Math.min(20, Math.round(cableOdMm * 0.25)) : 0;
+  const cablesWidthMm = runs * runWidthMm + Math.max(0, runs - 1) * gapMm;
+  const totalAreaMm2 = runs * Math.PI * (cableOdMm / 2) ** 2;
+
+  const minRequiredMm = Number(
+    (singleLayer
+      ? cablesWidthMm * (1 + sparePercent / 100)
+      : Math.max(runWidthMm * 1.25, (totalAreaMm2 * (1 + sparePercent / 100)) / (50 * 0.4))
+    ).toFixed(1)
+  );
+
+  const recommendedWidth =
+    CABLE_TRAY_WIDTHS_MM.find((w) => w >= minRequiredMm) ||
+    CABLE_TRAY_WIDTHS_MM[CABLE_TRAY_WIDTHS_MM.length - 1];
+
+  const widthMm = autoSelect
+    ? recommendedWidth
+    : CABLE_TRAY_WIDTHS_MM.includes(cable.raceway?.manualSizeMm || 0)
+      ? (cable.raceway!.manualSizeMm as number)
+      : recommendedWidth;
+
+  const autoHeight: 50 | 75 | 100 = widthMm >= 500 ? 100 : widthMm >= 300 ? 75 : 50;
+  const heightMm: 50 | 75 | 100 = autoSelect
+    ? autoHeight
+    : cable.raceway?.trayHeightMm || autoHeight;
+
+  const fillPercent = Number(
+    (singleLayer
+      ? (cablesWidthMm / widthMm) * 100
+      : (totalAreaMm2 / (widthMm * heightMm)) * 100
+    ).toFixed(1)
+  );
+
+  const issues: CheckIssue[] = [];
+  if (singleLayer && cablesWidthMm > widthMm) {
+    issues.push({
+      code: 'TRAY_OVERWIDTH',
+      severity: 'FAIL',
+      message: `${nodeCode}: Bề rộng cáp rải 1 lớp (${Math.round(cablesWidthMm)}mm) vượt bề rộng thang cáp ${widthMm}mm.`,
+    });
+  } else if (!singleLayer && fillPercent > 50) {
+    issues.push({
+      code: 'TRAY_FILL_OVER',
+      severity: 'FAIL',
+      message: `${nodeCode}: Tiết diện lấp đầy thang cáp ${widthMm}×${heightMm}mm đạt ${fillPercent}% vượt giới hạn 50%.`,
+    });
+  } else if ((singleLayer && fillPercent > 85) || (!singleLayer && fillPercent > 40)) {
+    issues.push({
+      code: 'TRAY_HIGH_FILL',
+      severity: 'WARNING',
+      message: `${nodeCode}: Thang cáp ${widthMm}×${heightMm}mm mang tải ${fillPercent}%, ít dự phòng mở rộng.`,
+    });
+  }
+
+  return {
+    kind: 'CABLE_TRAY',
+    cableOdMm,
+    parallelRuns: runs,
+    conduitCount: 1,
+    cablesPerConduit: runs,
+    nominalSizeMm: widthMm,
+    innerOrHeightMm: heightMm,
+    minRequiredMm,
+    fillPercent,
+    sizeLabel: `Thang cáp ${widthMm}×${heightMm}mm`,
+    shortLabel: `Tray ${widthMm}×${heightMm}`,
+    status: worstStatus(issues.map((i) => i.severity)),
     issues,
   };
 }

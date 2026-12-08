@@ -231,12 +231,12 @@ export function SldCanvas({
           />
 
           {layers.cable && (
-            <g transform={`translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 18 : 28)})`}>
+            <g transform={`translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 14 : 24)})`}>
               <rect
                 x={-3}
                 y={-10}
-                width={126}
-                height={26}
+                width={142}
+                height={37}
                 rx={2}
                 fill="#FFFFFF"
                 fillOpacity={0.92}
@@ -258,6 +258,22 @@ export function SldCanvas({
                 fontFamily="JetBrains Mono, monospace"
               >
                 L={node.cable.lengthM}m · Iz={res.correctedAmpacityA}A
+              </text>
+              <text
+                x={0}
+                y={23}
+                fontSize={9}
+                fill={
+                  res.raceway.status === 'FAIL'
+                    ? '#DC2626'
+                    : res.raceway.status === 'WARNING'
+                      ? '#B45309'
+                      : '#0F766E'
+                }
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {res.raceway.shortLabel}
+                {res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}
               </text>
             </g>
           )}
@@ -609,19 +625,31 @@ export function SldCanvas({
             strokeWidth={3}
           />
           {layers.cable && (
-            <text
-              x={normalInX + 12}
-              y={startY + 26}
-              fontSize={9.5}
-              fill="#334155"
-              fontFamily="JetBrains Mono, monospace"
-            >
-              {feeder.cableLabel} (L=
-              {isSingleMsbSub
-                ? subLayout.sub.transformer.feederCable.lengthM
-                : msbUnit.rootMsb.cable.lengthM}
-              m)
-            </text>
+            <g>
+              <text
+                x={normalInX + 12}
+                y={startY + 22}
+                fontSize={9.5}
+                fill="#334155"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {feeder.cableLabel} (L=
+                {isSingleMsbSub
+                  ? subLayout.sub.transformer.feederCable.lengthM
+                  : msbUnit.rootMsb.cable.lengthM}
+                m)
+              </text>
+              <text
+                x={normalInX + 12}
+                y={startY + 34}
+                fontSize={9}
+                fill="#0F766E"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {feeder.raceway.shortLabel}
+                {feeder.raceway.kind !== 'NONE' ? ` (${feeder.raceway.fillPercent}%)` : ''}
+              </text>
+            </g>
           )}
           <g
             data-sld-node="true"

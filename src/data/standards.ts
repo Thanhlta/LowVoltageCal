@@ -284,6 +284,83 @@ export const UPS_PHASE_MODE_LABELS = {
   '1P_1P': '1 Pha vào / 1 Pha ra (230V → 230V)',
 } as const;
 
+export interface CableOdSpec {
+  od2C: number;
+  od4C: number;
+  od1C: number;
+}
+
+/**
+ * Đường kính ngoài danh định cáp hạ thế 0.6/1kV Cu/XLPE/PVC (mm) theo TCVN 5935-1 / Cadivi
+ */
+export const CABLE_OD_CATALOG: Record<number, CableOdSpec> = {
+  1.5: { od2C: 9.5, od4C: 11.0, od1C: 6.2 },
+  2.5: { od2C: 10.5, od4C: 12.5, od1C: 6.8 },
+  4: { od2C: 12.0, od4C: 14.0, od1C: 7.5 },
+  6: { od2C: 13.5, od4C: 15.5, od1C: 8.2 },
+  10: { od2C: 15.5, od4C: 18.0, od1C: 9.4 },
+  16: { od2C: 17.5, od4C: 20.5, od1C: 10.8 },
+  25: { od2C: 20.5, od4C: 24.5, od1C: 12.8 },
+  35: { od2C: 22.5, od4C: 27.0, od1C: 14.2 },
+  50: { od2C: 25.5, od4C: 31.0, od1C: 16.2 },
+  70: { od2C: 29.0, od4C: 35.5, od1C: 18.5 },
+  95: { od2C: 33.0, od4C: 40.5, od1C: 21.0 },
+  120: { od2C: 36.0, od4C: 44.5, od1C: 23.2 },
+  150: { od2C: 39.5, od4C: 49.0, od1C: 25.5 },
+  185: { od2C: 43.5, od4C: 54.0, od1C: 28.0 },
+  240: { od2C: 48.5, od4C: 60.5, od1C: 31.5 },
+  300: { od2C: 53.5, od4C: 66.5, od1C: 35.0 },
+  400: { od2C: 60.0, od4C: 75.0, od1C: 39.5 },
+};
+
+export interface ConduitSpec {
+  dnMm: number;
+  idMm: number;
+}
+
+/**
+ * Ống nhựa xoắn HDPE chôn ngầm tiêu chuẩn Việt Nam (D_ngoài / D_trong mm)
+ */
+export const HDPE_CONDUIT_CATALOG: ConduitSpec[] = [
+  { dnMm: 32, idMm: 25 },
+  { dnMm: 40, idMm: 30 },
+  { dnMm: 50, idMm: 40 },
+  { dnMm: 65, idMm: 50 },
+  { dnMm: 85, idMm: 65 },
+  { dnMm: 105, idMm: 80 },
+  { dnMm: 130, idMm: 100 },
+  { dnMm: 160, idMm: 125 },
+  { dnMm: 195, idMm: 150 },
+  { dnMm: 230, idMm: 175 },
+  { dnMm: 260, idMm: 200 },
+];
+
+/**
+ * Ống luồn dây điện uPVC / EMT tiêu chuẩn (mm)
+ */
+export const UPVC_CONDUIT_CATALOG: ConduitSpec[] = [
+  { dnMm: 20, idMm: 16.4 },
+  { dnMm: 25, idMm: 21.0 },
+  { dnMm: 32, idMm: 27.0 },
+  { dnMm: 40, idMm: 34.4 },
+  { dnMm: 50, idMm: 43.6 },
+  { dnMm: 63, idMm: 55.4 },
+  { dnMm: 75, idMm: 66.2 },
+  { dnMm: 90, idMm: 79.8 },
+  { dnMm: 110, idMm: 98.0 },
+];
+
+export const CABLE_TRAY_WIDTHS_MM = [100, 150, 200, 300, 400, 500, 600, 800, 1000];
+export const CABLE_TRAY_HEIGHTS_MM = [50, 75, 100] as const;
+
+export const RACEWAY_TYPE_LABELS = {
+  AUTO: 'Tự động theo PP lắp đặt (D→HDPE · E/F→Thang cáp · A1/B→uPVC)',
+  HDPE: 'Ống xoắn HDPE chôn ngầm',
+  CABLE_TRAY: 'Thang cáp / Khay cáp (Cable Tray)',
+  UPVC_CONDUIT: 'Ống luồn uPVC / Thép nổi-âm',
+  NONE: 'Đi nổi trực tiếp (kẹp giữ cáp)',
+} as const;
+
 export const INSTALLATION_METHOD_LABELS: Record<InstallationMethod, string> = {
   A1: 'A1 — Luồn ống trong tường cách nhiệt',
   B1: 'B1 — Cáp 1 lõi trong ống nổi',
