@@ -362,7 +362,7 @@ export function buildOverviewSldSvg(
       } else {
         chunks.push(`
           <line x1="${normalInX}" y1="${startY}" x2="${normalInX}" y2="${feederCbY - 18}" stroke="#0F172A" stroke-width="2.5" />
-          <text x="${normalInX - 115}" y="${startY + 22}" font-size="9" fill="#475569" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)}</text>
+          <text x="${normalInX - 10}" y="${startY + 22}" text-anchor="end" font-size="9" fill="#475569" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)}</text>
           ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, msbRes.selectedBreakerType, msbRes.status)}
           <polyline points="${normalInX},${feederCbY + 18} ${normalInX},${elbowY} ${atsX - 65},${elbowY} ${atsX - 65},${atsTopY}" fill="none" stroke="#0F172A" stroke-width="2.5" />
         `);
@@ -705,7 +705,7 @@ export function buildDetailSldSvg(
     const span = totalLeaves * leafUnitWidth;
     const busLeft = 56;
     const busRight = busLeft + span;
-    const canvasWidth = Math.max(1060, busRight + 80);
+    const canvasWidth = Math.max(1060, busRight + 115);
     const canvasHeight = msbBusY + 360;
 
     const branches: PositionedDetailBranch[] = [];
@@ -853,7 +853,7 @@ export function buildDetailSldSvg(
     cursorX += blockSpan + (bIdx < blocks.length - 1 ? blockGap : 0);
   }
 
-  const canvasWidth = Math.max(1080, cursorX + 55);
+  const canvasWidth = Math.max(1080, cursorX + 95);
 
   const svgXml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvasWidth} ${canvasHeight}" width="${canvasWidth}" height="${canvasHeight}" style="background:#FFFFFF">${parts.join('')}</svg>`;
   return { svgXml, width: canvasWidth, height: canvasHeight };
