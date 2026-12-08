@@ -10,7 +10,7 @@ import { ProjectInfoModal } from './components/ProjectInfoModal';
 import { ShortCircuitTable } from './components/ShortCircuitTable';
 import { SldCanvas } from './components/SldCanvas';
 import { StatusText } from './components/StatusText';
-import { TopBar, WorkspaceTab } from './components/TopBar';
+import { ThemeMode, TopBar, WorkspaceTab } from './components/TopBar';
 import { TransformerCapacitorView } from './components/TransformerCapacitorView';
 import {
   createBlankProject,
@@ -58,6 +58,7 @@ import {
 const STORAGE_PROJECTS_KEY = 'hathecalc_projects_v1';
 const STORAGE_ACTIVE_KEY = 'hathecalc_active_project_v1';
 const STORAGE_LOGO_MIGRATED_KEY = 'tpl_official_logo_v2';
+const STORAGE_THEME_KEY = 'hathecalc_theme_v1';
 
 function normalizeProject(p: Project, upgradeDefaultLogo = false): Project {
   const firm = p.designFirm || DEFAULT_TPL_FIRM_NAME;
@@ -138,6 +139,24 @@ export default function App() {
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [projectInfoOpen, setProjectInfoOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_THEME_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // Ignore
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
 
   const getExportSldSvg = useCallback((): SVGSVGElement | null => {
     const el = document.getElementById('hathecalc-sld-export-svg');
@@ -499,6 +518,10 @@ export default function App() {
       {/* Top Bar (3-zone contract) */}
       <TopBar
         activeTab={activeTab}
+        theme={theme}
+        onToggleTheme={() =>
+          setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
+        }
         onSelectTab={setActiveTab}
         onExportXlsx={async () => {
           await exportProjectToXlsx(activeProject, calc);

@@ -1,10 +1,23 @@
-import { ChevronDown, Download, Eye, FileCode2, FileSpreadsheet, FileText, FileUp } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  Eye,
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
+  FileUp,
+  Moon,
+  Sun,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 export type WorkspaceTab = 'sld' | 'loads' | 'shortcircuit' | 'transformer';
+export type ThemeMode = 'light' | 'dark';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   onSelectTab: (tab: WorkspaceTab) => void;
   onExportXlsx: () => void;
   onExportCsv: () => void;
@@ -26,6 +39,8 @@ const NAV_TABS: { id: WorkspaceTab; label: string }[] = [
 
 export function TopBar({
   activeTab,
+  theme,
+  onToggleTheme,
   onSelectTab,
   onExportXlsx,
   onExportCsv,
@@ -59,12 +74,14 @@ export function TopBar({
         onClick={() => onSelectTab('sld')}
         className="whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600 rounded flex items-center gap-3 py-1"
       >
-        <img
-          src="/assets/tpl-logo.png"
-          alt="Logo Công ty Cổ phần Kỹ thuật Tân Phát Long"
-          className="h-7 w-auto object-contain shrink-0"
-        />
-        <span aria-hidden="true" className="h-5 w-px bg-slate-300 shrink-0" />
+        <span className="inline-flex items-center dark:bg-white/95 dark:px-1.5 dark:py-0.5 dark:rounded">
+          <img
+            src="/assets/tpl-logo.png"
+            alt="Logo Công ty Cổ phần Kỹ thuật Tân Phát Long"
+            className="h-7 w-auto object-contain shrink-0"
+          />
+        </span>
+        <span aria-hidden="true" className="h-5 w-px bg-slate-300 dark:bg-slate-700 shrink-0" />
         <span className="text-base font-bold tracking-tight text-slate-900">
           LowVoltage<span className="text-red-700">Cal</span>
         </span>
@@ -94,17 +111,38 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Zone 3: 1 primary CTA */}
-      <div className="relative shrink-0" ref={menuRef}>
+      {/* Zone 3: Theme Toggle + 1 primary CTA */}
+      <div className="flex items-center gap-2.5 shrink-0">
         <button
           type="button"
-          onClick={() => setMenuOpen((prev) => !prev)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Chuyển sang giao diện nền sáng' : 'Chuyển sang giao diện nền tối'}
+          aria-label={theme === 'dark' ? 'Chuyển sang giao diện nền sáng' : 'Chuyển sang giao diện nền tối'}
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
         >
-          <Download className="w-3.5 h-3.5" />
-          <span>Xuất hồ sơ</span>
-          <ChevronDown className="w-3.5 h-3.5" />
+          {theme === 'dark' ? (
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Nền sáng</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-3.5 h-3.5 text-slate-600" />
+              <span className="hidden sm:inline">Nền tối</span>
+            </>
+          )}
         </button>
+
+        <div className="relative shrink-0" ref={menuRef}>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Xuất hồ sơ</span>
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
 
         {menuOpen && (
           <div className="absolute right-0 mt-2 w-64 bg-white border border-slate-200 rounded-md shadow-lg py-1.5 z-50">
@@ -225,6 +263,7 @@ export function TopBar({
             }
           }}
         />
+        </div>
       </div>
     </header>
   );

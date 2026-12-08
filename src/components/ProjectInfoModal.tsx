@@ -161,7 +161,7 @@ export function ProjectInfoModal({
 
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
           {/* Live Header Block Preview matching TPLCONS reference */}
-          <div className="border border-slate-300 rounded overflow-hidden bg-white">
+          <div className="paper-preview border border-slate-300 rounded overflow-hidden bg-white">
             <div className="grid grid-cols-12">
               <div className="col-span-4 border-r border-slate-300 p-3 flex items-center justify-center bg-white min-h-[76px]">
                 {logoDataUrl ? (

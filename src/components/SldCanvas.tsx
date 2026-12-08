@@ -1258,7 +1258,9 @@ export function SldCanvas({
       {/* Interactive SVG Viewport */}
       <div
         className={`flex-1 overflow-hidden relative ${
-          printMode ? 'bg-white' : dragging ? 'cursor-grabbing' : 'cursor-grab'
+          printMode
+            ? 'bg-white'
+            : `sld-interactive-viewport ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`
         }`}
         style={
           printMode
@@ -1283,7 +1285,7 @@ export function SldCanvas({
               ? `0 0 ${layout.canvasWidth} ${layout.canvasHeight}`
               : undefined
           }
-          className="select-none"
+          className={`select-none ${printMode ? '' : 'sld-interactive-svg'}`}
         >
           <g
             transform={
