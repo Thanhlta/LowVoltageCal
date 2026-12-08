@@ -29,6 +29,7 @@ import {
   CapacitorCalculation,
   CapacitorConfig,
   CheckIssue,
+  CheckIssueAction,
   CheckStatus,
   DistributionNode,
   GeneratorCalculation,
@@ -53,8 +54,25 @@ interface AggregatedLoad {
   reactiveKvar: number;
   apparentKva: number;
   cosPhi: number;
+  safetyFactor: number;
   designCurrentA: number;
   phaseCurrentsA: { L1: number; L2: number; L3: number };
+}
+
+export function getNodeSafetyFactor(node: DistributionNode): number {
+  if (typeof node.safetyFactor === 'number' && !Number.isNaN(node.safetyFactor)) {
+    return Math.max(1.0, Math.min(2.5, node.safetyFactor));
+  }
+  if (
+    node.kind === 'LOAD' &&
+    (node.phase !== '3P' ||
+      node.category === 'MOTOR' ||
+      node.category === 'HVAC' ||
+      node.category === 'FIRE_PUMP')
+  ) {
+    return 1.25;
+  }
+  return 1.2;
 }
 
 function worstStatus(statuses: CheckStatus[]): CheckStatus {
@@ -63,8 +81,8 @@ function worstStatus(statuses: CheckStatus[]): CheckStatus {
   return 'PASS';
 }
 
-function pickStandardBreakerIn(designCurrentA: number): number {
-  const target = Math.max(6, designCurrentA);
+function pickStandardBreakerIn(designCurrentA: number, headroomFactor = 1.0): number {
+  const target = Math.max(6, designCurrentA * headroomFactor);
   for (const rating of BREAKER_RATINGS_A) {
     if (rating >= target) return rating;
   }
@@ -87,8 +105,23 @@ function pickDefaultBreakerType(inA: number, kind: 'MSB' | 'DB' | 'LOAD'): Break
   return 'MCB';
 }
 
+/**
+ * Chọn tiết diện dây tiếp địa (PE / E) theo IEC 60364-5-54 Bảng 54.2:
+ * - S <= 16mm²: S_PE = S
+ * - 16 < S <= 35mm²: S_PE = 16mm²
+ * - S > 35mm²: S_PE >= S/2 (làm tròn theo cấp cáp chuẩn)
+ */
 function pickStandardPeSection(phaseSectionMm2: number): number {
-  const target = Math.max(16, phaseSectionMm2 / 2);
+  if (phaseSectionMm2 <= 16) return phaseSectionMm2;
+  if (phaseSectionMm2 <= 35) return 16;
+  const target = phaseSectionMm2 / 2;
+  const found = CABLE_TABLE.find((r) => r.sectionMm2 >= target);
+  return found ? found.sectionMm2 : 240;
+}
+
+function pickStandardNeutralSection(phaseSectionMm2: number): number {
+  if (phaseSectionMm2 < 50) return phaseSectionMm2;
+  const target = phaseSectionMm2 / 2;
   const found = CABLE_TABLE.find((r) => r.sectionMm2 >= target);
   return found ? found.sectionMm2 : 240;
 }
@@ -99,16 +132,16 @@ function formatCableLabel(
   runs: number,
   isSinglePhase: boolean
 ): string {
+  const pe = pickStandardPeSection(sectionMm2);
   const cores = isSinglePhase ? '2x' : sectionMm2 >= 50 ? '3x' : '4x';
-  const pePart =
+  const neutralPart =
     !isSinglePhase && sectionMm2 >= 50
-      ? `+1x${pickStandardPeSection(sectionMm2)}`
-      : !isSinglePhase
-        ? ''
-        : '+1E';
+      ? `+1x${pickStandardNeutralSection(sectionMm2)}`
+      : '';
+  const pePart = `+1E${pe}`;
   const prefix = runs > 1 ? `${runs}×(` : '';
   const suffix = runs > 1 ? ')' : '';
-  return `${prefix}${cable.material}/${cable.insulation} ${cores}${sectionMm2}${pePart}mm²${suffix}`;
+  return `${prefix}${cable.material}/${cable.insulation} ${cores}${sectionMm2}${neutralPart}${pePart}mm²${suffix}`;
 }
 
 /**
@@ -154,10 +187,12 @@ function aggregateLoads(
     const reactiveKvar = activeKw * tanPhi;
     const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
 
+    const sf = getNodeSafetyFactor(node);
     const is1P = node.phase !== '3P';
-    const designCurrentA = is1P
+    const baseCurrentA = is1P
       ? (apparentKva * 1000) / settings.voltagePhaseV
       : (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
+    const designCurrentA = baseCurrentA * sf;
 
     const phaseCurrentsA = { L1: 0, L2: 0, L3: 0 };
     if (node.phase === '3P') {
@@ -178,6 +213,7 @@ function aggregateLoads(
       reactiveKvar,
       apparentKva,
       cosPhi,
+      safetyFactor: sf,
       designCurrentA,
       phaseCurrentsA,
     };
@@ -204,12 +240,15 @@ function aggregateLoads(
   }
 
   const kdt = Math.max(0.2, Math.min(1.0, node.demandFactor || 1));
+  const sf = getNodeSafetyFactor(node);
   const activeKw = sumP * kdt;
   const reactiveKvar = sumQ * kdt;
   const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
   const cosPhi = apparentKva > 0.001 ? Math.min(0.999, activeKw / apparentKva) : 0.9;
   const designCurrentA =
-    apparentKva > 0 ? (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV) : 0;
+    apparentKva > 0
+      ? ((apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV)) * sf
+      : 0;
 
   const res: AggregatedLoad = {
     installedKw: sumInstalled,
@@ -217,6 +256,7 @@ function aggregateLoads(
     reactiveKvar,
     apparentKva,
     cosPhi,
+    safetyFactor: sf,
     designCurrentA,
     phaseCurrentsA: {
       L1: sumL1 * kdt,
@@ -298,7 +338,7 @@ function evaluateSegment(params: {
   const feederDesignCurrentA =
     upsCalc && upsCalc.enabled ? Math.max(ib, upsCalc.inputCurrentWithChargeA) : ib;
   const selectedBreakerInA = breaker.autoSelect
-    ? pickStandardBreakerIn(feederDesignCurrentA)
+    ? pickStandardBreakerIn(feederDesignCurrentA, 1.12)
     : breaker.manualInA;
   const selectedBreakerType = breaker.autoSelect
     ? pickDefaultBreakerType(selectedBreakerInA, kind)
@@ -320,10 +360,36 @@ function evaluateSegment(params: {
   const kTotal = Number((k1 * k2).toFixed(3));
   const thermalK = getThermalConstantK(cable.material, cable.insulation);
 
-  // Thời gian cắt ngắn mạch giả định để tính ổn định nhiệt (s)
-  const tripTimeS = selectedBreakerType === 'MCB' ? 0.02 : selectedBreakerType === 'MCCB' ? 0.05 : 0.1;
-  const minThermalSectionMm2 =
-    (upstreamIk3Ka * 1000 * Math.sqrt(tripTimeS)) / thermalK;
+  // Kiểm tra ổn định nhiệt ngắn mạch S_min (IEC 60364-4-43 / IEC 60898-1 / IEC 60947-2)
+  // Lộ 1 pha dùng dòng sự cố pha-trung tính (~0.85 × Ik3), lộ 3 pha dùng Ik3 đầu nguồn
+  const thermalFaultKa = isSinglePhase ? upstreamIk3Ka * 0.85 : upstreamIk3Ka;
+  const thermalFaultA = thermalFaultKa * 1000;
+  let minThermalSectionMm2 = 0;
+  if (selectedBreakerType === 'MCB') {
+    // MCB Class 3 hạn dòng cắt, giới hạn năng lượng xuyên qua I²t
+    const baseI2tAt10kA =
+      selectedBreakerInA <= 16
+        ? 35000
+        : selectedBreakerInA <= 32
+          ? 65000
+          : selectedBreakerInA <= 63
+            ? 115000
+            : 180000;
+    const limitedI2t =
+      baseI2tAt10kA * Math.pow(Math.max(1, thermalFaultKa) / 10, 1.15);
+    const unLimitedI2t = thermalFaultA * thermalFaultA * 0.015;
+    minThermalSectionMm2 = Math.sqrt(Math.min(unLimitedI2t, limitedI2t)) / thermalK;
+  } else {
+    const tripTimeS =
+      selectedBreakerType === 'MCCB'
+        ? selectedBreakerInA <= 100
+          ? 0.015
+          : selectedBreakerInA <= 250
+            ? 0.025
+            : 0.045
+        : 0.1;
+    minThermalSectionMm2 = (thermalFaultA * Math.sqrt(tripTimeS)) / thermalK;
+  }
 
   const cosPhi = agg.cosPhi;
   const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
@@ -430,60 +496,227 @@ function evaluateSegment(params: {
 
   const cumulativeDropPercent = upstreamDropPercent + chosen.segmentDropPercent;
 
+  // Helper tìm phương án cáp thay thế đạt chuẩn cho khuyến nghị điều chỉnh
+  const findRecommendedCableText = (
+    minIzTarget: number,
+    maxSegDropPct: number,
+    minSecTotal: number
+  ): { text: string; iz: number; sectionMm2: number; runs: number } | null => {
+    for (let runs = chosen.runs; runs <= 8; runs++) {
+      for (const row of CABLE_TABLE) {
+        if (runs > 1 && row.sectionMm2 < 150) continue;
+        const m = computeCableMetrics(row.sectionMm2, runs);
+        if (
+          m.correctedAmpacityA >= minIzTarget &&
+          m.segmentDropPercent <= maxSegDropPct &&
+          m.sectionMm2 * runs >= minSecTotal
+        ) {
+          return {
+            text: formatCableLabel(cable, m.sectionMm2, m.runs, isSinglePhase),
+            iz: m.correctedAmpacityA,
+            sectionMm2: m.sectionMm2,
+            runs: m.runs,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
   // Kiểm tra các điều kiện kỹ thuật
   const issues: CheckIssue[] = [];
 
   if (ib > selectedBreakerInA) {
+    const recIn = pickStandardBreakerIn(ib, 1.12);
     issues.push({
       code: 'CB_OVERLOAD',
       severity: 'FAIL',
       message: `Dòng tải Ib (${ib.toFixed(1)}A) vượt quá In CB (${selectedBreakerInA}A).`,
+      recommendation: `Nâng dòng định mức CB lên tối thiểu ${recIn}A (tải ${((ib / recIn) * 100).toFixed(1)}% ≤ 89%) hoặc bật "Tự chọn CB"; đồng thời đảm bảo cáp có Iz ≥ ${recIn}A.`,
+      action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
+      secondaryAction: !breaker.autoSelect
+        ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
+        : undefined,
     });
   } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > selectedBreakerInA) {
+    const recIn = pickStandardBreakerIn(upsCalc.inputCurrentWithChargeA, 1.12);
     issues.push({
       code: 'UPS_FEEDER_CB',
       severity: 'FAIL',
       message: `Dòng đầu vào UPS gồm nạp ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A) vượt quá In CB cấp nguồn (${selectedBreakerInA}A).`,
+      recommendation: `Nâng CB đầu vào tủ UPS lên tối thiểu ${recIn}A để đủ cấp cả dòng tải và dòng sạc ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A).`,
+      action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
     });
+  } else if (ib > selectedBreakerInA * 0.9) {
+    const recIn = pickStandardBreakerIn(ib, 1.12);
+    if (recIn > selectedBreakerInA) {
+      issues.push({
+        code: 'CB_HIGH_LOAD',
+        severity: 'WARNING',
+        message: `CB đang mang tải sát định mức (${((ib / selectedBreakerInA) * 100).toFixed(1)}%: Ib=${ib.toFixed(1)}A vs In=${selectedBreakerInA}A), dễ nhảy nhiệt nhầm.`,
+        recommendation: `Nên nâng CB lên cấp ${recIn}A (tải ${((ib / recIn) * 100).toFixed(1)}% ≤ 89%) để đảm bảo dự phòng nhiệt và tuổi thọ tiếp điểm; kiểm tra cáp đạt Iz ≥ ${recIn}A.`,
+        action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
+        secondaryAction: !breaker.autoSelect
+          ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
+          : undefined,
+      });
+    }
   }
+
   if (chosen.correctedAmpacityA < selectedBreakerInA) {
+    const recCable = findRecommendedCableText(
+      selectedBreakerInA,
+      Math.max(0.5, allowedDropPercent - upstreamDropPercent),
+      minThermalSectionMm2
+    );
     issues.push({
       code: 'CABLE_AMPACITY',
       severity: 'FAIL',
       message: `Dòng cho phép cáp Iz (${chosen.correctedAmpacityA}A) nhỏ hơn In CB (${selectedBreakerInA}A).`,
+      recommendation: recCable
+        ? `Tăng tiết diện cáp lên ${recCable.text} (Iz=${recCable.iz}A ≥ In=${selectedBreakerInA}A), hoặc giảm số mạch đi chung (K2) / đặt cáp trên thang cáp thoáng (PP E).`
+        : `Tăng số sợi cáp chạy song song trên mỗi pha (2–4 sợi) hoặc chuyển phương pháp lắp đặt sang thang cáp (PP E/F) để tăng dòng cho phép Iz ≥ ${selectedBreakerInA}A.`,
+      action: recCable
+        ? {
+            label: `Đặt cáp ${recCable.runs > 1 ? `${recCable.runs}×` : ''}${recCable.sectionMm2}mm²`,
+            kind: 'SET_CABLE_SECTION',
+            valueNum: recCable.sectionMm2,
+            valueNum2: recCable.runs,
+          }
+        : !cable.autoSelect
+          ? { label: 'Tự chọn lại cáp', kind: 'SET_CABLE_AUTO' }
+          : undefined,
+      secondaryAction: !cable.autoSelect
+        ? { label: 'Tự chọn lại cáp', kind: 'SET_CABLE_AUTO' }
+        : undefined,
     });
   } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > chosen.correctedAmpacityA) {
+    const recCable = findRecommendedCableText(
+      upsCalc.inputCurrentWithChargeA,
+      Math.max(0.5, allowedDropPercent - upstreamDropPercent),
+      minThermalSectionMm2
+    );
     issues.push({
       code: 'UPS_FEEDER_CABLE',
       severity: 'FAIL',
       message: `Dòng đầu vào UPS gồm nạp ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A) vượt quá Iz cáp (${chosen.correctedAmpacityA}A).`,
+      recommendation: recCable
+        ? `Tăng tiết diện cáp cấp cho tủ UPS lên ${recCable.text} (Iz=${recCable.iz}A ≥ ${upsCalc.inputCurrentWithChargeA.toFixed(1)}A).`
+        : `Tăng tiết diện hoặc số sợi cáp nguồn vào tủ UPS sao cho Iz ≥ ${upsCalc.inputCurrentWithChargeA.toFixed(1)}A.`,
+      action: recCable
+        ? {
+            label: `Đặt cáp ${recCable.runs > 1 ? `${recCable.runs}×` : ''}${recCable.sectionMm2}mm²`,
+            kind: 'SET_CABLE_SECTION',
+            valueNum: recCable.sectionMm2,
+            valueNum2: recCable.runs,
+          }
+        : !cable.autoSelect
+          ? { label: 'Tự chọn lại cáp', kind: 'SET_CABLE_AUTO' }
+          : undefined,
     });
   }
+
   if (selectedBreakerIcuKa < upstreamIk3Ka) {
+    const recIcu = pickStandardIcu(upstreamIk3Ka, selectedBreakerType);
     issues.push({
       code: 'CB_ICU',
       severity: 'FAIL',
       message: `Khả năng cắt Icu (${selectedBreakerIcuKa}kA) nhỏ hơn Ik3 đầu nguồn (${upstreamIk3Ka.toFixed(2)}kA).`,
+      recommendation: `Nâng khả năng cắt ngắn mạch của CB lên Icu ≥ ${recIcu}kA (> Ik3=${upstreamIk3Ka.toFixed(2)}kA) hoặc đổi sang dòng MCCB/ACB có cấp cắt cao hơn.`,
+      action: { label: `Đặt Icu = ${recIcu}kA`, kind: 'SET_BREAKER_ICU', valueNum: recIcu },
+      secondaryAction: !breaker.autoSelect
+        ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
+        : undefined,
     });
   }
+
   if (chosen.sectionMm2 * chosen.runs < minThermalSectionMm2) {
+    const recThermal = findRecommendedCableText(
+      selectedBreakerInA,
+      Math.max(0.5, allowedDropPercent - upstreamDropPercent),
+      minThermalSectionMm2
+    );
     issues.push({
       code: 'THERMAL_SC',
       severity: 'FAIL',
       message: `Tiết diện cáp (${chosen.sectionMm2 * chosen.runs}mm²) nhỏ hơn S_min ổn định nhiệt (${minThermalSectionMm2.toFixed(1)}mm²).`,
+      recommendation: recThermal
+        ? `Tăng tổng tiết diện cáp lên ≥ ${Math.ceil(minThermalSectionMm2)}mm² (đề xuất ${recThermal.text}) để chịu xung nhiệt ngắn mạch I²t khi CB cắt.`
+        : `Tăng tổng tiết diện cáp ≥ ${Math.ceil(minThermalSectionMm2)}mm² hoặc chọn CB có thời gian cắt ngắn mạch nhanh hơn.`,
+      action: recThermal
+        ? {
+            label: `Đặt cáp ${recThermal.runs > 1 ? `${recThermal.runs}×` : ''}${recThermal.sectionMm2}mm²`,
+            kind: 'SET_CABLE_SECTION',
+            valueNum: recThermal.sectionMm2,
+            valueNum2: recThermal.runs,
+          }
+        : !cable.autoSelect
+          ? { label: 'Tự chọn lại cáp', kind: 'SET_CABLE_AUTO' }
+          : undefined,
     });
   }
+
   if (cumulativeDropPercent > allowedDropPercent) {
+    const maxSegDrop = Math.max(0.2, allowedDropPercent - upstreamDropPercent);
+    const recDrop = findRecommendedCableText(
+      selectedBreakerInA,
+      maxSegDrop,
+      minThermalSectionMm2
+    );
+    const maxLenApprox =
+      chosen.segmentDropPercent > 0
+        ? Math.max(1, Math.floor(cable.lengthM * (maxSegDrop / chosen.segmentDropPercent)))
+        : cable.lengthM;
     issues.push({
       code: 'VOLTAGE_DROP',
       severity: 'FAIL',
       message: `Sụt áp tích lũy ${cumulativeDropPercent.toFixed(2)}% vượt ngưỡng cho phép ${allowedDropPercent}%.`,
+      recommendation: recDrop
+        ? `Tăng tiết diện cáp lên ${recDrop.text}, hoặc rút ngắn chiều dài tuyến xuống ≤ ${maxLenApprox}m / giảm sụt áp nhánh cấp trên.`
+        : `Tăng số sợi cáp song song hoặc chuyển lộ tải gần tủ điện hơn (chiều dài khuyến nghị ≤ ${maxLenApprox}m) để ΔU tích lũy ≤ ${allowedDropPercent}%.`,
+      action: recDrop
+        ? {
+            label: `Đặt cáp ${recDrop.runs > 1 ? `${recDrop.runs}×` : ''}${recDrop.sectionMm2}mm²`,
+            kind: 'SET_CABLE_SECTION',
+            valueNum: recDrop.sectionMm2,
+            valueNum2: recDrop.runs,
+          }
+        : chosen.runs < 8
+          ? {
+              label: `Tăng lên ${chosen.runs + 1} sợi/pha`,
+              kind: 'SET_CABLE_SECTION',
+              valueNum: chosen.sectionMm2,
+              valueNum2: chosen.runs + 1,
+            }
+          : undefined,
+      secondaryAction: !cable.autoSelect
+        ? { label: 'Tự chọn lại cáp', kind: 'SET_CABLE_AUTO' }
+        : undefined,
     });
   } else if (cumulativeDropPercent > allowedDropPercent * 0.85) {
+    const nextRow = CABLE_TABLE.find((r) => r.sectionMm2 > chosen.sectionMm2);
     issues.push({
       code: 'VOLTAGE_DROP_NEAR',
       severity: 'WARNING',
       message: `Sụt áp tích lũy ${cumulativeDropPercent.toFixed(2)}% tiệm cận giới hạn ${allowedDropPercent}%.`,
+      recommendation: nextRow
+        ? `Nếu tuyến thực tế dài hơn hoặc dự kiến tăng tải, nên tăng 1 cấp tiết diện lên ${formatCableLabel(cable, nextRow.sectionMm2, chosen.runs, isSinglePhase)} để dư biên độ sụt áp.`
+        : `Kiểm tra lại chiều dài thực tế tuyến cáp hoặc tăng số sợi song song để giữ biên độ sụt áp an toàn.`,
+      action: nextRow
+        ? {
+            label: `Tăng cáp → ${chosen.runs > 1 ? `${chosen.runs}×` : ''}${nextRow.sectionMm2}mm²`,
+            kind: 'SET_CABLE_SECTION',
+            valueNum: nextRow.sectionMm2,
+            valueNum2: chosen.runs,
+          }
+        : chosen.runs < 8
+          ? {
+              label: `Tăng lên ${chosen.runs + 1} sợi/pha`,
+              kind: 'SET_CABLE_SECTION',
+              valueNum: chosen.sectionMm2,
+              valueNum2: chosen.runs + 1,
+            }
+          : undefined,
     });
   }
 
@@ -500,20 +733,44 @@ function evaluateSegment(params: {
             : 10;
   const magThresholdA = selectedBreakerInA * magMultiplier;
   const magThresholdKa = magThresholdA / 1000;
-  if (ik1MinKa < magThresholdKa && kind === 'LOAD') {
-    issues.push({
-      code: 'MAG_TRIP',
-      severity: 'WARNING',
-      message: `Ik1 min (${ik1MinKa.toFixed(2)}kA) < ngưỡng cắt tức thời (${magThresholdKa.toFixed(2)}kA). Cần dùng RCD hoặc tăng tiết diện.`,
-    });
-  }
-
   const rho20 = cable.material === 'Cu' ? 0.0225 : 0.036;
   const effectiveSection = chosen.sectionMm2 * chosen.runs;
   const maxProtectedLengthM =
     magThresholdA > 0
       ? Math.round((0.8 * voltagePhaseV * effectiveSection) / (2 * rho20 * magThresholdA))
       : 999;
+
+  if (ik1MinKa < magThresholdKa && kind === 'LOAD') {
+    const canFixWithCurveB =
+      selectedBreakerType === 'MCB' &&
+      selectedBreakerCurve !== 'B' &&
+      ik1MinKa >= (selectedBreakerInA * 5) / 1000;
+    const minSecForLen = Math.ceil(
+      (2 * rho20 * magThresholdA * cable.lengthM) / (0.8 * voltagePhaseV)
+    );
+    const nextSecRow = CABLE_TABLE.find((r) => r.sectionMm2 * chosen.runs >= minSecForLen);
+    const cableAction: CheckIssueAction | undefined =
+      nextSecRow && nextSecRow.sectionMm2 > chosen.sectionMm2
+        ? {
+            label: `Tăng cáp → ${nextSecRow.sectionMm2}mm²`,
+            kind: 'SET_CABLE_SECTION',
+            valueNum: nextSecRow.sectionMm2,
+            valueNum2: chosen.runs,
+          }
+        : undefined;
+    issues.push({
+      code: 'MAG_TRIP',
+      severity: 'WARNING',
+      message: `Ik1 min (${ik1MinKa.toFixed(2)}kA) < ngưỡng cắt tức thời (${magThresholdKa.toFixed(2)}kA).`,
+      recommendation: canFixWithCurveB
+        ? `Đổi MCB sang đường cong B (ngưỡng ${(selectedBreakerInA * 5 / 1000).toFixed(2)}kA) nếu không phải động cơ; hoặc lắp thêm RCD/RCBO chống rò đất; hoặc tăng tiết diện lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax ≥ ${cable.lengthM}m.`
+        : `Lắp thêm thiết bị bảo vệ rò đất RCD/RCBO (30–300mA) hoặc tăng tiết diện cáp lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax (${maxProtectedLengthM}m) ≥ L tuyến (${cable.lengthM}m).`,
+      action: canFixWithCurveB
+        ? { label: 'Đổi CB đường cong B', kind: 'SET_BREAKER_CURVE_B' }
+        : cableAction,
+      secondaryAction: canFixWithCurveB ? cableAction : undefined,
+    });
+  }
 
   // Phối hợp chọn lọc (Selectivity)
   let selectivityStatus: 'FULL' | 'PARTIAL' | 'NONE' | 'ROOT' = 'ROOT';
@@ -532,10 +789,43 @@ function evaluateSegment(params: {
     } else {
       selectivityStatus = 'NONE';
       selectivityLabel = `Không chọn lọc (${upstreamBreakerInA}A / ${selectedBreakerInA}A)`;
+      const minCbForLoad = pickStandardBreakerIn(ib, 1.12);
+      const canLowerBranch =
+        minCbForLoad < selectedBreakerInA && upstreamBreakerInA / minCbForLoad >= 1.6;
+      const minUpPartial = pickStandardBreakerIn(selectedBreakerInA * 1.6);
+      const minUpFull = pickStandardBreakerIn(selectedBreakerInA * 2.5);
+      const ratioPartial = (minUpPartial / Math.max(1, selectedBreakerInA)).toFixed(1);
+
+      const recText = canLowerBranch
+        ? `Hạ CB nhánh xuống ${minCbForLoad}A (phù hợp với Ib=${ib.toFixed(1)}A, tỷ số ${(upstreamBreakerInA / minCbForLoad).toFixed(1)}×); hoặc nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (${ratioPartial}×) / ≥ ${minUpFull}A để đạt chọn lọc.`
+        : `Nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (đạt chọn lọc một phần ${ratioPartial}×) hoặc ≥ ${minUpFull}A / dùng MCCB điện tử (LSI) – ACB để chọn lọc toàn phần; lưu ý kiểm tra Iz cáp cấp trên ≥ In mới.`;
+
       issues.push({
         code: 'SELECTIVITY',
         severity: 'WARNING',
         message: `Chưa đạt chọn lọc bảo vệ với CB cấp trên (${upstreamBreakerInA}A vs ${selectedBreakerInA}A).`,
+        recommendation: recText,
+        action: parentId
+          ? {
+              label: `Nâng CB cấp trên → ${minUpPartial}A`,
+              kind: 'SET_BREAKER_IN',
+              valueNum: minUpPartial,
+              targetNodeId: parentId,
+            }
+          : undefined,
+        secondaryAction: canLowerBranch
+          ? {
+              label: `Hạ CB nhánh → ${minCbForLoad}A`,
+              kind: 'SET_BREAKER_IN',
+              valueNum: minCbForLoad,
+            }
+          : parentId
+            ? {
+                label: 'Mở tủ cấp trên',
+                kind: 'SELECT_NODE',
+                targetNodeId: parentId,
+              }
+            : undefined,
       });
     }
   }
@@ -583,6 +873,7 @@ function evaluateSegment(params: {
     reactivePowerKvar: Number(agg.reactiveKvar.toFixed(2)),
     apparentPowerKva: Number(agg.apparentKva.toFixed(2)),
     cosPhi: Number(agg.cosPhi.toFixed(3)),
+    safetyFactor: Number(agg.safetyFactor.toFixed(2)),
     designCurrentA: Number(ib.toFixed(1)),
     phaseCurrentsA: {
       L1: Number(agg.phaseCurrentsA.L1.toFixed(1)),
@@ -591,6 +882,8 @@ function evaluateSegment(params: {
     },
     selectedSectionMm2: chosen.sectionMm2,
     selectedRuns: chosen.runs,
+    neutralSectionMm2: pickStandardNeutralSection(chosen.sectionMm2),
+    peSectionMm2: pickStandardPeSection(chosen.sectionMm2),
     cableLabel: formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase),
     deratingFactorK: kTotal,
     baseAmpacityA: chosen.baseAmpacityA,
@@ -657,6 +950,9 @@ function computeRacewayForCable(params: {
       ? Number((odSpec.od1C * 2.15).toFixed(1))
       : odSpec.od4C;
 
+  const peSectionMm2 = pickStandardPeSection(sectionMm2);
+  const peOdMm = (CABLE_OD_CATALOG[peSectionMm2] || CABLE_OD_CATALOG[240]).od1C;
+
   if (kind === 'NONE') {
     return {
       kind: 'NONE',
@@ -686,12 +982,14 @@ function computeRacewayForCable(params: {
     const conduitCount = Math.ceil(runs / cablesPerConduit);
     const maxFill = cablesPerConduit === 1 ? 0.45 : cablesPerConduit === 2 ? 0.31 : 0.4;
 
-    const cableAreaInPipe = cablesPerConduit * Math.PI * (cableOdMm / 2) ** 2;
+    const cableAreaInPipe =
+      cablesPerConduit *
+      (Math.PI * (cableOdMm / 2) ** 2 + Math.PI * (peOdMm / 2) ** 2);
     const minIdByFill = 2 * Math.sqrt(cableAreaInPipe / (Math.PI * maxFill));
     const minIdByClearance =
       cablesPerConduit === 1
-        ? cableOdMm * 1.48
-        : cableOdMm * (cablesPerConduit === 2 ? 2.2 : 2.6);
+        ? Math.max(cableOdMm * 1.48, (cableOdMm + peOdMm) * 1.2)
+        : cableOdMm * (cablesPerConduit === 2 ? 2.25 : 2.65) + peOdMm * 0.6;
     const minRequiredMm = Number(Math.max(minIdByFill, minIdByClearance).toFixed(1));
 
     const recommended =
@@ -705,23 +1003,55 @@ function computeRacewayForCable(params: {
     const issues: CheckIssue[] = [];
     const pipeName = kind === 'HDPE' ? 'HDPE' : 'uPVC';
 
+    const recPipeLabel =
+      kind === 'HDPE'
+        ? `HDPE Ø${recommended.dnMm}/${recommended.idMm}mm`
+        : `uPVC Ø${recommended.dnMm}mm`;
+
     if (spec.idMm < cableOdMm * 1.15) {
       issues.push({
         code: 'RACEWAY_JAM',
         severity: 'FAIL',
         message: `${nodeCode}: Đường kính trong ống ${pipeName} (${spec.idMm}mm) quá nhỏ so với cáp OD=${cableOdMm}mm, không thể kéo luồn.`,
+        recommendation: `Tăng cỡ ống lên tối thiểu ${recPipeLabel} (ID=${recommended.idMm}mm ≥ ${minRequiredMm}mm) hoặc bật "Tự chọn cỡ"${cablesPerConduit > 1 ? ' / tách bớt thành 1 sợi trên mỗi ống' : ''}.`,
+        action: {
+          label: `Đặt ${recPipeLabel}`,
+          kind: 'SET_RACEWAY_SIZE',
+          valueNum: recommended.dnMm,
+        },
+        secondaryAction: !autoSelect
+          ? { label: 'Tự chọn lại cỡ ống', kind: 'SET_RACEWAY_AUTO' }
+          : undefined,
       });
     } else if (fillPercent > (cablesPerConduit === 1 ? 53 : 45)) {
       issues.push({
         code: 'RACEWAY_FILL_OVER',
         severity: 'FAIL',
         message: `${nodeCode}: Hệ số lấp đầy ống ${pipeName} đạt ${fillPercent}% vượt giới hạn tối đa theo TCVN 9207.`,
+        recommendation: `Chọn ống ${recPipeLabel} trở lên để giảm tỷ lệ lấp đầy xuống ≤ ${cablesPerConduit === 1 ? '45%' : '40%'} và dễ kéo cáp.`,
+        action: {
+          label: `Đặt ${recPipeLabel}`,
+          kind: 'SET_RACEWAY_SIZE',
+          valueNum: recommended.dnMm,
+        },
+        secondaryAction: !autoSelect
+          ? { label: 'Tự chọn lại cỡ ống', kind: 'SET_RACEWAY_AUTO' }
+          : undefined,
       });
     } else if (spec.idMm < minRequiredMm) {
       issues.push({
         code: 'RACEWAY_TIGHT',
         severity: 'WARNING',
         message: `${nodeCode}: Đường kính trong ống ${pipeName} (${spec.idMm}mm) nhỏ hơn mức khuyến nghị kéo cáp (${minRequiredMm}mm, đầy ${fillPercent}%).`,
+        recommendation: `Nên nâng lên ${recPipeLabel} (ID=${recommended.idMm}mm) để đảm bảo khoảng hở tản nhiệt và kéo luồn qua góc uốn.`,
+        action: {
+          label: `Nâng lên ${recPipeLabel}`,
+          kind: 'SET_RACEWAY_SIZE',
+          valueNum: recommended.dnMm,
+        },
+        secondaryAction: !autoSelect
+          ? { label: 'Tự chọn lại cỡ ống', kind: 'SET_RACEWAY_AUTO' }
+          : undefined,
       });
     }
 
@@ -756,10 +1086,12 @@ function computeRacewayForCable(params: {
   // CABLE_TRAY
   const sparePercent = Math.max(0, Math.min(60, cable.raceway?.sparePercent ?? 25));
   const singleLayer = cable.raceway?.singleLayerOnTray !== false;
-  const runWidthMm = !isSinglePhase && cable.method === 'F' ? odSpec.od1C * 3.1 : cableOdMm;
+  const runWidthMm =
+    (!isSinglePhase && cable.method === 'F' ? odSpec.od1C * 3.1 : cableOdMm) + peOdMm;
   const gapMm = singleLayer ? Math.min(20, Math.round(cableOdMm * 0.25)) : 0;
   const cablesWidthMm = runs * runWidthMm + Math.max(0, runs - 1) * gapMm;
-  const totalAreaMm2 = runs * Math.PI * (cableOdMm / 2) ** 2;
+  const totalAreaMm2 =
+    runs * (Math.PI * (cableOdMm / 2) ** 2 + Math.PI * (peOdMm / 2) ** 2);
 
   const minRequiredMm = Number(
     (singleLayer
@@ -790,24 +1122,56 @@ function computeRacewayForCable(params: {
     ).toFixed(1)
   );
 
+  const recHeightMm: 50 | 75 | 100 =
+    recommendedWidth >= 500 ? 100 : recommendedWidth >= 300 ? 75 : 50;
   const issues: CheckIssue[] = [];
   if (singleLayer && cablesWidthMm > widthMm) {
     issues.push({
       code: 'TRAY_OVERWIDTH',
       severity: 'FAIL',
       message: `${nodeCode}: Bề rộng cáp rải 1 lớp (${Math.round(cablesWidthMm)}mm) vượt bề rộng thang cáp ${widthMm}mm.`,
+      recommendation: `Mở rộng thang cáp lên tối thiểu ${recommendedWidth}×${recHeightMm}mm hoặc bỏ chọn "Rải 1 lớp tản nhiệt" để xếp chồng cáp.`,
+      action: {
+        label: `Đặt Thang ${recommendedWidth}×${recHeightMm}`,
+        kind: 'SET_RACEWAY_SIZE',
+        valueNum: recommendedWidth,
+        valueNum2: recHeightMm,
+      },
+      secondaryAction: !autoSelect
+        ? { label: 'Tự chọn thang cáp', kind: 'SET_RACEWAY_AUTO' }
+        : undefined,
     });
   } else if (!singleLayer && fillPercent > 50) {
     issues.push({
       code: 'TRAY_FILL_OVER',
       severity: 'FAIL',
       message: `${nodeCode}: Tiết diện lấp đầy thang cáp ${widthMm}×${heightMm}mm đạt ${fillPercent}% vượt giới hạn 50%.`,
+      recommendation: `Tăng chiều rộng/chiều cao thành thang cáp lên ${recommendedWidth}×${recHeightMm}mm hoặc tách bớt mạch sang tuyến thang cáp khác.`,
+      action: {
+        label: `Đặt Thang ${recommendedWidth}×${recHeightMm}`,
+        kind: 'SET_RACEWAY_SIZE',
+        valueNum: recommendedWidth,
+        valueNum2: recHeightMm,
+      },
+      secondaryAction: !autoSelect
+        ? { label: 'Tự chọn thang cáp', kind: 'SET_RACEWAY_AUTO' }
+        : undefined,
     });
   } else if ((singleLayer && fillPercent > 85) || (!singleLayer && fillPercent > 40)) {
     issues.push({
       code: 'TRAY_HIGH_FILL',
       severity: 'WARNING',
       message: `${nodeCode}: Thang cáp ${widthMm}×${heightMm}mm mang tải ${fillPercent}%, ít dự phòng mở rộng.`,
+      recommendation: `Cân nhắc chọn thang cáp ${recommendedWidth}×${recHeightMm}mm để giữ tối thiểu ${sparePercent}% không gian dự phòng theo TCVN 9207.`,
+      action: {
+        label: `Đặt Thang ${recommendedWidth}×${recHeightMm}`,
+        kind: 'SET_RACEWAY_SIZE',
+        valueNum: recommendedWidth,
+        valueNum2: recHeightMm,
+      },
+      secondaryAction: !autoSelect
+        ? { label: 'Tự chọn thang cáp', kind: 'SET_RACEWAY_AUTO' }
+        : undefined,
     });
   }
 
@@ -906,7 +1270,7 @@ function computeUpsForNode(params: {
     phaseMode === '1P_1P'
       ? (pInputWithChargeKw * 1000) / (uPhase * inputPf)
       : (pInputWithChargeKw * 1000) / (Math.sqrt(3) * uLine * inputPf);
-  const recommendedInputCbA = pickStandardBreakerIn(inputCurrentWithChargeA);
+  const recommendedInputCbA = pickStandardBreakerIn(inputCurrentWithChargeA, 1.12);
 
   // Tính dung lượng tổ ắc quy DC theo thời gian lưu điện
   const batteryEnergyKwh = (loadKw * (autonomyMinutes / 60)) / 0.93;
@@ -922,6 +1286,8 @@ function computeUpsForNode(params: {
       code: 'UPS_NO_LOAD',
       severity: 'WARNING',
       message: `Tủ ${node.code} đang có phụ tải = 0 kVA. Hãy thêm lộ phụ tải bên dưới tủ để tính chọn UPS.`,
+      recommendation: `Thêm ít nhất 1 lộ phụ tải bên dưới tủ ${node.code}, hoặc tắt tùy chọn UPS dự phòng nếu tủ chưa dùng.`,
+      action: { label: 'Tắt UPS ở tủ này', kind: 'DISABLE_UPS' },
     });
   } else {
     if (loadingByS > 100 || loadingByP > 100) {
@@ -929,12 +1295,26 @@ function computeUpsForNode(params: {
         code: 'UPS_OVERLOAD',
         severity: 'FAIL',
         message: `UPS quá tải (${loadingPercent.toFixed(1)}%): Phụ tải ${loadKva.toFixed(1)}kVA / ${loadKw.toFixed(1)}kW vượt công suất khả dụng ${installedActiveKva}kVA (${installedActiveKw.toFixed(1)}kW).`,
+        recommendation: `Nâng công suất mỗi bộ UPS lên tối thiểu ${recommendedUnitKva}kVA (hoặc tăng số bộ chịu tải N) để đáp ứng S_UPS min = ${minRequiredKva.toFixed(1)}kVA.`,
+        action: { label: `Đặt UPS ${recommendedUnitKva}kVA`, kind: 'SET_UPS_KVA', valueNum: recommendedUnitKva },
+        secondaryAction: !cfg.autoSelect
+          ? { label: 'Bật Tự chọn UPS', kind: 'SET_UPS_AUTO' }
+          : undefined,
       });
     } else if (loadingPercent > 85) {
+      const nextUpsKva = UPS_RATINGS_KVA.find((k) => k > unitKva) || unitKva;
       upsIssues.push({
         code: 'UPS_HIGH_LOAD',
         severity: 'WARNING',
         message: `UPS mang tải cao (${loadingPercent.toFixed(1)}% > 85%), thiếu biên độ dự phòng mở rộng (khuyến nghị ≤ 80%).`,
+        recommendation: `Nên nâng lên cấp ${nextUpsKva}kVA/bộ để duy trì mức tải ≤ 80% và đảm bảo tuổi thọ module chỉnh lưu/nghịch lưu.`,
+        action:
+          nextUpsKva > unitKva
+            ? { label: `Nâng UPS → ${nextUpsKva}kVA`, kind: 'SET_UPS_KVA', valueNum: nextUpsKva }
+            : undefined,
+        secondaryAction: !cfg.autoSelect
+          ? { label: 'Bật Tự chọn UPS', kind: 'SET_UPS_AUTO' }
+          : undefined,
       });
     }
     if (hasMotorLoadWarning) {
@@ -943,6 +1323,12 @@ function computeUpsForNode(params: {
         severity: 'WARNING',
         message:
           'Tủ UPS có lộ động cơ/HVAC/bơm: dòng khởi động lớn có thể kích hoạt Static Bypass, đã áp dụng hệ số xung 1.25× khi chọn công suất.',
+        recommendation:
+          'Nên tách động cơ/bơm không thiết yếu ra khỏi nhánh UPS (cấp qua ATS lưới/MPĐ), hoặc lắp biến tần (VFD)/khởi động mềm để triệt tiêu dòng xung kích.',
+        action:
+          reserveFactor < 1.35
+            ? { label: 'Tăng K dự phòng → 1.35', kind: 'SET_UPS_RESERVE', valueNum: 1.35 }
+            : undefined,
       });
     }
   }
@@ -1031,7 +1417,7 @@ function computeCapacitorForMsb(
         contactorRatingA: Math.ceil(capCurrentA * 1.43),
         breakerInA,
         breakerIcuKa,
-        cableLabel: `Cu/XLPE 3x${capRow.sectionMm2}mm²`,
+        cableLabel: `Cu/XLPE 3x${capRow.sectionMm2}+1E${pickStandardPeSection(capRow.sectionMm2)}mm²`,
         cosPhiBefore: Number(cosBefore.toFixed(3)),
         cosPhiAfter: Number(cosAfter.toFixed(3)),
         evnCompliant: cosAfter >= 0.9,
@@ -1171,10 +1557,11 @@ function computeGeneratorForMsb(params: {
         if (iz >= targetA && dropPct <= 2.5) {
           const prefix = runs > 1 ? `${runs}×(` : '';
           const suffix = runs > 1 ? ')' : '';
+          const pe = pickStandardPeSection(row.sectionMm2);
           const core = row.sectionMm2 >= 50 ? '3x' : '4x';
-          const pe =
-            row.sectionMm2 >= 50 ? `+1x${pickStandardPeSection(row.sectionMm2)}` : '';
-          return `${prefix}Cu/XLPE ${core}${row.sectionMm2}${pe}mm²${suffix}`;
+          const neutral =
+            row.sectionMm2 >= 50 ? `+1x${pickStandardNeutralSection(row.sectionMm2)}` : '';
+          return `${prefix}Cu/XLPE ${core}${row.sectionMm2}${neutral}+1E${pe}mm²${suffix}`;
         }
       }
     }
@@ -1217,6 +1604,9 @@ function computeGeneratorForMsb(params: {
         severity: 'WARNING',
         message:
           'Chế độ tải ưu tiên đang có tổng công suất = 0 kVA. Hãy đánh dấu "Tải ưu tiên" ở tủ DB hoặc phụ tải cần cấp MPĐ.',
+        recommendation:
+          'Mở từng tủ DB/phụ tải thiết yếu (bơm PCCC, thang máy, chiếu sáng sự cố...) và tích chọn "Phụ tải ưu tiên", hoặc chuyển MPĐ sang chế độ cấp toàn bộ tải.',
+        action: { label: 'Cấp toàn bộ tải', kind: 'SET_GEN_ALL_LOADS' },
       });
     }
     if (genLoadingPercent > 100) {
@@ -1224,18 +1614,34 @@ function computeGeneratorForMsb(params: {
         code: 'GEN_OVERLOAD',
         severity: 'FAIL',
         message: `Tổng công suất MPĐ (${totalGenKva} kVA) nhỏ hơn phụ tải yêu cầu (${reqKva.toFixed(1)} kVA). Cần tăng công suất hoặc số tổ máy.`,
+        recommendation: `Chọn tổ máy tối thiểu ${recommendedUnitKva}kVA/tổ (hoặc tăng số tổ máy hòa đồng bộ), hoặc giảm bớt phụ tải không ưu tiên khi mất điện.`,
+        action: { label: `Đặt MPĐ ${recommendedUnitKva}kVA`, kind: 'SET_GENERATOR_KVA', valueNum: recommendedUnitKva },
+        secondaryAction: !genConfig.autoSelect
+          ? { label: 'Bật Tự chọn MPĐ', kind: 'SET_GENERATOR_AUTO' }
+          : undefined,
       });
     } else if (reqKw > totalGenKw) {
       genIssues.push({
         code: 'GEN_KW_LIMIT',
         severity: 'FAIL',
         message: `Công suất P yêu cầu (${reqKw.toFixed(1)} kW) vượt quá công suất tác dụng của MPĐ (${totalGenKw.toFixed(1)} kW ở cos φ ${genPf}).`,
+        recommendation: `Tăng công suất MPĐ lên ≥ ${recommendedUnitKva}kVA/tổ để động cơ sơ cấp (diesel) đủ công suất tác dụng P ≥ ${reqKw.toFixed(1)}kW.`,
+        action: { label: `Đặt MPĐ ${recommendedUnitKva}kVA`, kind: 'SET_GENERATOR_KVA', valueNum: recommendedUnitKva },
+        secondaryAction: !genConfig.autoSelect
+          ? { label: 'Bật Tự chọn MPĐ', kind: 'SET_GENERATOR_AUTO' }
+          : undefined,
       });
     } else if (genLoadingPercent > 85) {
+      const nextGenKva = GENERATOR_RATINGS_KVA.find((k) => k > chosenUnitKva) || chosenUnitKva;
       genIssues.push({
         code: 'GEN_HIGH_LOAD',
         severity: 'WARNING',
         message: `Máy phát mang tải cao (${genLoadingPercent.toFixed(1)}%), ít dự phòng dòng khởi động động cơ/bơm PCCC.`,
+        recommendation: `Nên giữ hệ số mang tải MPĐ ≤ 80% khi chạy liên tục; cân nhắc nâng lên cấp ${nextGenKva}kVA nếu có động cơ lớn khởi động trực tiếp (DOL).`,
+        action:
+          nextGenKva > chosenUnitKva
+            ? { label: `Nâng MPĐ → ${nextGenKva}kVA`, kind: 'SET_GENERATOR_KVA', valueNum: nextGenKva }
+            : undefined,
       });
     }
   }
@@ -1364,12 +1770,17 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const sAfter = Math.sqrt(pBefore * pBefore + qAfter * qAfter);
       const cosAfterFinal = sAfter > 0 ? Math.min(0.999, pBefore / sAfter) : 1;
 
+      const msbSf = getNodeSafetyFactor(rootMsb);
       const msbAfterAgg: AggregatedLoad = {
         ...msbAgg,
         reactiveKvar: qAfter,
         apparentKva: sAfter,
         cosPhi: cosAfterFinal,
-        designCurrentA: sAfter > 0 ? (sAfter * 1000) / (Math.sqrt(3) * uLine) : 0,
+        safetyFactor: msbSf,
+        designCurrentA:
+          sAfter > 0
+            ? ((sAfter * 1000) / (Math.sqrt(3) * uLine)) * msbSf
+            : 0,
       };
 
       const feederCable = isSingleMsb ? tr.feederCable : rootMsb.cable;
@@ -1514,6 +1925,12 @@ export function calculateSystem(project: Project): SystemCalculationResult {
           code: 'PHASE_IMBALANCE',
           severity: 'WARNING',
           message: `Lệch pha tại thanh cái ${rootMsb.code} là ${msbPhaseImbalance.toFixed(1)}% (> 15%). Nên phân bổ lại tải 1 pha.`,
+          recommendation: `Kiểm tra các lộ tải 1 pha (L1=${L1.toFixed(1)}A, L2=${L2.toFixed(1)}A, L3=${L3.toFixed(1)}A) dưới ${rootMsb.code} và chuyển bớt tải từ pha cao sang pha thấp để độ lệch pha ≤ 15%.`,
+          action: {
+            label: `Cân bằng pha ${rootMsb.code}`,
+            kind: 'AUTO_BALANCE_PHASES',
+            targetNodeId: rootMsb.id,
+          },
         });
       }
 
@@ -1551,29 +1968,64 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const busbarIssues: CheckIssue[] = [];
 
       if (busbarLoadA > chosenBusSpec.ratedA) {
+        const recBus =
+          BUSBAR_CATALOG.find((b) => b.ratedA >= busbarLoadA) ||
+          BUSBAR_CATALOG[BUSBAR_CATALOG.length - 1];
         busbarIssues.push({
           code: 'BUSBAR_OVERLOAD',
           severity: 'FAIL',
           message: `Dòng tải thanh cái ${rootMsb.code} (${busbarLoadA}A) vượt quá dòng định mức Busbar (${chosenBusSpec.ratedA}A).`,
+          recommendation: `Nâng thanh cái Busbar lên tối thiểu ${recBus.ratedA}A (${busbarMaterial === 'Cu' ? recBus.cuBarMm : recBus.alBarMm}) hoặc bật "Tự chọn Busbar".`,
+          action: { label: `Đặt Busbar ${recBus.ratedA}A`, kind: 'SET_BUSBAR_RATED', valueNum: recBus.ratedA },
+          secondaryAction: !busbarCfg.autoSelect
+            ? { label: 'Bật Tự chọn Busbar', kind: 'SET_BUSBAR_AUTO' }
+            : undefined,
         });
       } else if (chosenBusSpec.ratedA < feederResult.selectedBreakerInA) {
+        const recBus =
+          BUSBAR_CATALOG.find((b) => b.ratedA >= feederResult.selectedBreakerInA) ||
+          BUSBAR_CATALOG[BUSBAR_CATALOG.length - 1];
         busbarIssues.push({
           code: 'BUSBAR_UNDER_CB',
           severity: 'WARNING',
           message: `Dòng định mức Busbar (${chosenBusSpec.ratedA}A) nhỏ hơn In CB tổng (${feederResult.selectedBreakerInA}A).`,
+          recommendation: `Nâng cấp Busbar lên ≥ ${recBus.ratedA}A (${busbarMaterial === 'Cu' ? recBus.cuBarMm : recBus.alBarMm}) để đồng bộ với CB tổng ${feederResult.selectedBreakerInA}A.`,
+          action: { label: `Nâng Busbar → ${recBus.ratedA}A`, kind: 'SET_BUSBAR_RATED', valueNum: recBus.ratedA },
+          secondaryAction: !busbarCfg.autoSelect
+            ? { label: 'Bật Tự chọn Busbar', kind: 'SET_BUSBAR_AUTO' }
+            : undefined,
         });
       }
       if (feederResult.ik3MaxKa > chosenBusSpec.icwKa) {
+        const recBusIcw =
+          BUSBAR_CATALOG.find((b) => b.icwKa >= feederResult.ik3MaxKa) ||
+          BUSBAR_CATALOG[BUSBAR_CATALOG.length - 1];
         busbarIssues.push({
           code: 'BUSBAR_ICW',
           severity: 'FAIL',
           message: `Khả năng chịu ngắn mạch thanh cái Icw (${chosenBusSpec.icwKa}kA) nhỏ hơn Ik3 tại ${rootMsb.code} (${feederResult.ik3MaxKa.toFixed(2)}kA).`,
+          recommendation: `Nâng thanh cái lên cấp ${recBusIcw.ratedA}A (Icw=${recBusIcw.icwKa}kA ≥ ${feederResult.ik3MaxKa.toFixed(2)}kA) hoặc tăng cường kẹp giữ thanh cái.`,
+          action: { label: `Đặt Busbar ${recBusIcw.ratedA}A`, kind: 'SET_BUSBAR_RATED', valueNum: recBusIcw.ratedA },
+          secondaryAction: !busbarCfg.autoSelect
+            ? { label: 'Bật Tự chọn Busbar', kind: 'SET_BUSBAR_AUTO' }
+            : undefined,
         });
       } else if (busbarLoadingPercent > 90) {
+        const nextBus =
+          BUSBAR_CATALOG.find((b) => b.ratedA > chosenBusSpec.ratedA) ||
+          chosenBusSpec;
         busbarIssues.push({
           code: 'BUSBAR_HIGH_LOAD',
           severity: 'WARNING',
           message: `Thanh cái ${rootMsb.code} mang tải cao (${busbarLoadingPercent}%), nên chọn cấp Busbar lớn hơn để dự phòng.`,
+          recommendation: `Nâng lên cấp ${nextBus.ratedA}A (${busbarMaterial === 'Cu' ? nextBus.cuBarMm : nextBus.alBarMm}) để giữ độ tăng nhiệt thanh cái an toàn và dự phòng mở rộng.`,
+          action:
+            nextBus.ratedA > chosenBusSpec.ratedA
+              ? { label: `Nâng Busbar → ${nextBus.ratedA}A`, kind: 'SET_BUSBAR_RATED', valueNum: nextBus.ratedA }
+              : undefined,
+          secondaryAction: !busbarCfg.autoSelect
+            ? { label: 'Bật Tự chọn Busbar', kind: 'SET_BUSBAR_AUTO' }
+            : undefined,
         });
       }
 
@@ -1651,17 +2103,46 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     const efficiencyPercent =
       subBeforeKw > 0 ? (subBeforeKw / (subBeforeKw + totalLossesKw)) * 100 : 100;
 
+    const trCatalog = TRANSFORMER_CATALOG[tr.type];
+    const recTrSpec =
+      trCatalog.find((c) => (subAfterKva / c.kva) * 100 <= 85) ||
+      trCatalog[trCatalog.length - 1];
+
+    const hasDisabledCap = msbList.some((m) => !m.capacitor.enabled);
+
     if (loadingPercentAfter > 100) {
       subTrIssues.push({
         code: 'TR_OVERLOAD',
         severity: 'FAIL',
         message: `${sub.code}: Máy biến áp quá tải (${loadingPercentAfter.toFixed(1)}% > 100%). Cần nâng công suất MBA.`,
+        recommendation: `Nâng công suất MBA từ ${tr.kva}kVA lên ≥ ${recTrSpec.kva}kVA (hoặc bật Tủ bù giảm S_kVA / chia bớt tủ MSB sang trạm khác).`,
+        action:
+          recTrSpec.kva > tr.kva
+            ? { label: `Nâng MBA → ${recTrSpec.kva}kVA`, kind: 'SET_TRANSFORMER_KVA', valueNum: recTrSpec.kva }
+            : hasDisabledCap
+              ? { label: 'Bật Tủ bù giảm kVA', kind: 'ENABLE_CAPACITOR' }
+              : undefined,
+        secondaryAction:
+          recTrSpec.kva > tr.kva && hasDisabledCap
+            ? { label: 'Bật Tủ bù giảm kVA', kind: 'ENABLE_CAPACITOR' }
+            : undefined,
       });
     } else if (loadingPercentAfter > 85) {
       subTrIssues.push({
         code: 'TR_HIGH_LOAD',
         severity: 'WARNING',
         message: `${sub.code}: MBA mang tải cao (${loadingPercentAfter.toFixed(1)}%), ít dự phòng mở rộng (> 85%).`,
+        recommendation: `Khuyến nghị giữ tải MBA ở mức 65–80% để tối ưu tổn thất và dự phòng; cân nhắc nâng lên ${recTrSpec.kva}kVA hoặc bù thêm công suất phản kháng.`,
+        action:
+          recTrSpec.kva > tr.kva
+            ? { label: `Nâng MBA → ${recTrSpec.kva}kVA`, kind: 'SET_TRANSFORMER_KVA', valueNum: recTrSpec.kva }
+            : hasDisabledCap
+              ? { label: 'Bật Tủ bù giảm kVA', kind: 'ENABLE_CAPACITOR' }
+              : undefined,
+        secondaryAction:
+          recTrSpec.kva > tr.kva && hasDisabledCap
+            ? { label: 'Bật Tủ bù giảm kVA', kind: 'ENABLE_CAPACITOR' }
+            : undefined,
       });
     }
     if (subCosAfter < 0.9 && subBeforeKw > 0) {
@@ -1669,6 +2150,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         code: 'COS_PHI_LOW',
         severity: 'WARNING',
         message: `${sub.code}: Hệ số cos φ (${subCosAfter.toFixed(2)}) < 0.90, có nguy cơ bị phạt công suất phản kháng EVN.`,
+        recommendation: `Kích hoạt Tủ bù tự động PFC tại tủ MSB thuộc ${sub.code} (đặt mục tiêu cos φ = 0.95) để giảm tiền phạt phản kháng và giảm dòng tổng qua MBA.`,
+        action: { label: 'Bật Tủ bù cos φ 0.95', kind: 'ENABLE_CAPACITOR' },
       });
     }
 

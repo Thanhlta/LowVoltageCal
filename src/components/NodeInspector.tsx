@@ -22,13 +22,15 @@ import {
   UPS_RATINGS_KVA,
   UPS_REDUNDANCY_LABELS,
 } from '../data/standards';
-import { lookupTransformerSpec } from '../engine/calculator';
+import { getNodeSafetyFactor, lookupTransformerSpec } from '../engine/calculator';
 import {
   AtsInterlockType,
   BreakerBrand,
   BreakerCurve,
   BreakerType,
   CableInput,
+  CheckIssue,
+  CheckIssueAction,
   ConductorMaterial,
   DistributionNode,
   GeneratorOperationMode,
@@ -77,6 +79,392 @@ export function NodeInspector({
   onClose,
 }: NodeInspectorProps) {
   const substations = ensureProjectSubstations(project);
+
+  const handleIssueAction = (
+    action: CheckIssueAction,
+    ctx: { substationId?: string; msbId?: string; nodeId?: string }
+  ) => {
+    const tid = action.targetNodeId || ctx.nodeId;
+    switch (action.kind) {
+      case 'SELECT_NODE':
+        if (tid) onSelectTarget?.({ type: 'NODE', nodeId: tid });
+        break;
+      case 'SET_BREAKER_IN':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => {
+            const val = action.valueNum!;
+            const nextType: BreakerType =
+              val >= 800 || (n.kind === 'MSB' && val >= 630)
+                ? 'ACB'
+                : val > 63 || n.kind !== 'LOAD'
+                  ? 'MCCB'
+                  : 'MCB';
+            const minIcu = nextType === 'ACB' ? 50 : nextType === 'MCCB' ? 25 : 10;
+            return {
+              ...n,
+              breaker: {
+                ...n.breaker,
+                autoSelect: false,
+                type: nextType,
+                manualInA: val,
+                manualIcuKa: Math.max(n.breaker.manualIcuKa || minIcu, minIcu),
+              },
+            };
+          });
+        }
+        break;
+      case 'SET_BREAKER_ICU':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            breaker: {
+              ...n.breaker,
+              autoSelect: false,
+              manualIcuKa: action.valueNum!,
+            },
+          }));
+        }
+        break;
+      case 'SET_BREAKER_AUTO':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            breaker: { ...n.breaker, autoSelect: true },
+          }));
+        }
+        break;
+      case 'SET_BREAKER_CURVE_B':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            breaker: { ...n.breaker, autoSelect: false, curve: 'B' },
+          }));
+        }
+        break;
+      case 'SET_CABLE_AUTO':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            cable: { ...n.cable, autoSelect: true },
+          }));
+        }
+        break;
+      case 'SET_CABLE_SECTION':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            cable: {
+              ...n.cable,
+              autoSelect: false,
+              manualSectionMm2: action.valueNum!,
+              manualRuns: action.valueNum2
+                ? Math.max(1, action.valueNum2)
+                : n.cable.manualRuns,
+            },
+          }));
+        }
+        break;
+      case 'SET_RACEWAY_AUTO':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            cable: {
+              ...n.cable,
+              raceway: {
+                ...(n.cable.raceway || { type: 'AUTO', autoSelect: true }),
+                autoSelect: true,
+              },
+            },
+          }));
+        }
+        break;
+      case 'SET_RACEWAY_SIZE':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            cable: {
+              ...n.cable,
+              raceway: {
+                ...(n.cable.raceway || { type: 'AUTO', autoSelect: false }),
+                autoSelect: false,
+                manualSizeMm: action.valueNum!,
+                ...(action.valueNum2
+                  ? { trayHeightMm: action.valueNum2 as 50 | 75 | 100 }
+                  : {}),
+              },
+            },
+          }));
+        }
+        break;
+      case 'SET_BUSBAR_AUTO':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            busbar: {
+              ...(n.busbar || {
+                autoSelect: true,
+                manualRatedA: 630,
+                material: 'Cu',
+                poles: '3P+N+PE',
+              }),
+              autoSelect: true,
+            },
+          }));
+        }
+        break;
+      case 'SET_BUSBAR_RATED':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            busbar: {
+              ...(n.busbar || {
+                autoSelect: false,
+                manualRatedA: action.valueNum!,
+                material: 'Cu',
+                poles: '3P+N+PE',
+              }),
+              autoSelect: false,
+              manualRatedA: action.valueNum!,
+            },
+          }));
+        }
+        break;
+      case 'SET_UPS_AUTO':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            ups: { ...(n.ups || DEFAULT_UPS_CONFIG), autoSelect: true },
+          }));
+        }
+        break;
+      case 'SET_UPS_KVA':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            ups: {
+              ...(n.ups || DEFAULT_UPS_CONFIG),
+              autoSelect: false,
+              unitKva: action.valueNum!,
+            },
+          }));
+        }
+        break;
+      case 'SET_UPS_RESERVE':
+        if (tid && action.valueNum) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            ups: {
+              ...(n.ups || DEFAULT_UPS_CONFIG),
+              reserveFactor: action.valueNum!,
+            },
+          }));
+        }
+        break;
+      case 'DISABLE_UPS':
+        if (tid) {
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            ups: { ...(n.ups || DEFAULT_UPS_CONFIG), enabled: false },
+          }));
+        }
+        break;
+      case 'SET_TRANSFORMER_KVA':
+        if (ctx.substationId && action.valueNum) {
+          onUpdateProject((p) => ({
+            ...p,
+            substations: updateSubstationById(
+              ensureProjectSubstations(p),
+              ctx.substationId!,
+              (s) => {
+                const spec = lookupTransformerSpec(s.transformer.type, action.valueNum!);
+                return {
+                  ...s,
+                  transformer: {
+                    ...s.transformer,
+                    kva: spec.kva,
+                    ukPercent: spec.ukPercent,
+                    p0Watts: spec.p0Watts,
+                    pkWatts: spec.pkWatts,
+                    name: `${s.code} (${s.transformer.type === 'DRY' ? 'Khô' : 'Dầu'}) — ${spec.kva}kVA 22/0.4kV`,
+                  },
+                };
+              }
+            ),
+          }));
+        }
+        break;
+      case 'ENABLE_CAPACITOR':
+        if (ctx.substationId) {
+          onUpdateProject((p) => ({
+            ...p,
+            substations: updateSubstationById(
+              ensureProjectSubstations(p),
+              ctx.substationId!,
+              (s) => ({
+                ...s,
+                msbs: s.msbs.map((m) => ({
+                  ...m,
+                  capacitor: {
+                    ...m.capacitor,
+                    enabled: true,
+                    targetCosPhi: Math.max(0.95, m.capacitor.targetCosPhi),
+                  },
+                })),
+              })
+            ),
+          }));
+        }
+        break;
+      case 'SET_GENERATOR_AUTO':
+        if (ctx.substationId && ctx.msbId) {
+          onUpdateProject((p) => ({
+            ...p,
+            substations: updateMsbById(
+              ensureProjectSubstations(p),
+              ctx.substationId!,
+              ctx.msbId!,
+              (m) => ({ ...m, generator: { ...m.generator, autoSelect: true } })
+            ),
+          }));
+        }
+        break;
+      case 'SET_GENERATOR_KVA':
+        if (ctx.substationId && ctx.msbId && action.valueNum) {
+          onUpdateProject((p) => ({
+            ...p,
+            substations: updateMsbById(
+              ensureProjectSubstations(p),
+              ctx.substationId!,
+              ctx.msbId!,
+              (m) => ({
+                ...m,
+                generator: {
+                  ...m.generator,
+                  autoSelect: false,
+                  unitKva: action.valueNum!,
+                },
+              })
+            ),
+          }));
+        }
+        break;
+      case 'SET_GEN_ALL_LOADS':
+        if (ctx.substationId && ctx.msbId) {
+          onUpdateProject((p) => ({
+            ...p,
+            substations: updateMsbById(
+              ensureProjectSubstations(p),
+              ctx.substationId!,
+              ctx.msbId!,
+              (m) => ({
+                ...m,
+                generator: { ...m.generator, operationMode: 'ALL_LOADS' },
+              })
+            ),
+          }));
+        }
+        break;
+      case 'AUTO_BALANCE_PHASES':
+        if (tid) {
+          onUpdateNode(tid, (msbRoot) => {
+            const singleLoads: { id: string; kw: number }[] = [];
+            const collect = (n: DistributionNode) => {
+              if (n.kind === 'LOAD' && n.phase !== '3P') {
+                singleLoads.push({ id: n.id, kw: n.ratedPowerKw * n.demandFactor });
+              }
+              n.children.forEach(collect);
+            };
+            collect(msbRoot);
+            singleLoads.sort((a, b) => b.kw - a.kw);
+            const sums = { L1: 0, L2: 0, L3: 0 };
+            const assign: Record<string, PhaseConfig> = {};
+            for (const item of singleLoads) {
+              if (sums.L1 <= sums.L2 && sums.L1 <= sums.L3) {
+                assign[item.id] = '1P_L1';
+                sums.L1 += item.kw;
+              } else if (sums.L2 <= sums.L3) {
+                assign[item.id] = '1P_L2';
+                sums.L2 += item.kw;
+              } else {
+                assign[item.id] = '1P_L3';
+                sums.L3 += item.kw;
+              }
+            }
+            const apply = (n: DistributionNode): DistributionNode => ({
+              ...n,
+              phase: assign[n.id] ?? n.phase,
+              children: n.children.map(apply),
+            });
+            return apply(msbRoot);
+          });
+        }
+        break;
+    }
+  };
+
+  const renderIssueList = (
+    issues: CheckIssue[],
+    ctx: { substationId?: string; msbId?: string; nodeId?: string }
+  ) => {
+    if (issues.length === 0) return null;
+    return (
+      <div className="space-y-2">
+        {issues.map((issue, idx) => {
+          const isFail = issue.severity === 'FAIL';
+          return (
+            <div
+              key={`${issue.code}-${idx}`}
+              className={`px-3 py-2 text-xs rounded border space-y-1.5 ${
+                isFail
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <div className="font-medium leading-snug">{issue.message}</div>
+              {issue.recommendation && (
+                <div
+                  className={`text-[11px] leading-relaxed pt-1 border-t ${
+                    isFail
+                      ? 'border-rose-200/80 text-rose-800'
+                      : 'border-amber-200/80 text-amber-800'
+                  }`}
+                >
+                  <span className="font-semibold">Khuyến nghị điều chỉnh: </span>
+                  {issue.recommendation}
+                </div>
+              )}
+              {(issue.action || issue.secondaryAction) && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {issue.action && (
+                    <button
+                      type="button"
+                      onClick={() => handleIssueAction(issue.action!, ctx)}
+                      className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
+                        isFail
+                          ? 'bg-white border-rose-300 text-rose-800 hover:bg-rose-100'
+                          : 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
+                      }`}
+                    >
+                      {issue.action.label}
+                    </button>
+                  )}
+                  {issue.secondaryAction && (
+                    <button
+                      type="button"
+                      onClick={() => handleIssueAction(issue.secondaryAction!, ctx)}
+                      className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      {issue.secondaryAction.label}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const renderCableFields = (
     cable: CableInput,
@@ -551,25 +939,15 @@ export function NodeInspector({
             <StatusText status={trCalc.status} />
           </div>
 
-          {(trCalc.issues.length > 0 ||
-            (sub.msbs.length === 1 && trCalc.feederResult.raceway.issues.length > 0)) && (
-            <div className="space-y-1.5">
-              {[
-                ...trCalc.issues,
-                ...(sub.msbs.length === 1 ? trCalc.feederResult.raceway.issues : []),
-              ].map((issue, i) => (
-                <div
-                  key={i}
-                  className={`px-3 py-2 text-xs rounded border ${
-                    issue.severity === 'FAIL'
-                      ? 'bg-rose-50 border-rose-200 text-rose-800'
-                      : 'bg-amber-50 border-amber-200 text-amber-800'
-                  }`}
-                >
-                  {issue.message}
-                </div>
-              ))}
-            </div>
+          {renderIssueList(
+            [
+              ...trCalc.issues,
+              ...(sub.msbs.length === 1 ? trCalc.feederResult.raceway.issues : []),
+            ],
+            {
+              substationId: sub.id,
+              nodeId: sub.msbs.length === 1 ? sub.msbs[0].rootMsb.id : undefined,
+            }
           )}
 
           <div className="space-y-3">
@@ -1084,22 +1462,10 @@ export function NodeInspector({
                 <StatusText status={genCalc.status} />
               </div>
 
-              {genCalc.issues.length > 0 && (
-                <div className="space-y-1.5">
-                  {genCalc.issues.map((issue, i) => (
-                    <div
-                      key={i}
-                      className={`px-3 py-2 text-xs rounded border ${
-                        issue.severity === 'FAIL'
-                          ? 'bg-rose-50 border-rose-200 text-rose-800'
-                          : 'bg-amber-50 border-amber-200 text-amber-800'
-                      }`}
-                    >
-                      {issue.message}
-                    </div>
-                  ))}
-                </div>
-              )}
+              {renderIssueList(genCalc.issues, {
+                substationId: sub.id,
+                msbId: msbUnit.id,
+              })}
 
               <div className="space-y-3">
                 <div>
@@ -1429,29 +1795,18 @@ export function NodeInspector({
           <StatusText status={res.status} />
         </div>
 
-        {(res.issues.length > 0 ||
-          res.raceway.issues.length > 0 ||
-          (msbCalc && msbCalc.busbar.issues.length > 0) ||
-          (res.ups?.enabled && res.ups.issues.length > 0)) && (
-          <div className="space-y-1.5">
-            {[
-              ...res.issues,
-              ...res.raceway.issues,
-              ...(msbCalc ? msbCalc.busbar.issues : []),
-              ...(res.ups?.enabled ? res.ups.issues : []),
-            ].map((issue, idx) => (
-              <div
-                key={idx}
-                className={`px-3 py-2 text-xs rounded border ${
-                  issue.severity === 'FAIL'
-                    ? 'bg-rose-50 border-rose-200 text-rose-800'
-                    : 'bg-amber-50 border-amber-200 text-amber-800'
-                }`}
-              >
-                {issue.message}
-              </div>
-            ))}
-          </div>
+        {renderIssueList(
+          [
+            ...res.issues,
+            ...res.raceway.issues,
+            ...(msbCalc ? msbCalc.busbar.issues : []),
+            ...(res.ups?.enabled ? res.ups.issues : []),
+          ],
+          {
+            substationId: substation.id,
+            msbId: msb.id,
+            nodeId: node.id,
+          }
         )}
 
         {/* General Parameters */}
@@ -1613,26 +1968,74 @@ export function NodeInspector({
                   />
                 </div>
               </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Hệ số an toàn / K.động (Kat)
+                  </label>
+                  <input
+                    type="number"
+                    min={1.0}
+                    max={2.5}
+                    step={0.05}
+                    value={node.safetyFactor ?? getNodeSafetyFactor(node)}
+                    onChange={(e) =>
+                      onUpdateNode(node.id, (n) => ({
+                        ...n,
+                        safetyFactor: Math.min(2.5, Math.max(1.0, Number(e.target.value) || 1.0)),
+                      }))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <p className="text-[10.5px] text-slate-500 leading-tight">
+                    Ib = (S_tt / U) × Kat (1.20–1.25 cho tải nhánh/1P).
+                  </p>
+                </div>
+              </div>
             </>
           ) : (
-            <div>
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                Hệ số đồng thời tủ (Kdt — TCVN 9206)
-              </label>
-              <input
-                type="number"
-                min={0.3}
-                max={1.0}
-                step={0.05}
-                value={node.demandFactor}
-                onChange={(e) =>
-                  onUpdateNode(node.id, (n) => ({
-                    ...n,
-                    demandFactor: Math.min(1, Math.max(0.3, Number(e.target.value) || 0.85)),
-                  }))
-                }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded"
-              />
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Hệ số đồng thời tủ (Kdt)
+                </label>
+                <input
+                  type="number"
+                  min={0.3}
+                  max={1.0}
+                  step={0.05}
+                  value={node.demandFactor}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      demandFactor: Math.min(1, Math.max(0.3, Number(e.target.value) || 0.85)),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Hệ số an toàn tủ (Kat)
+                </label>
+                <input
+                  type="number"
+                  min={1.0}
+                  max={2.0}
+                  step={0.05}
+                  value={node.safetyFactor ?? getNodeSafetyFactor(node)}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      safetyFactor: Math.min(2.0, Math.max(1.0, Number(e.target.value) || 1.2)),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                />
+              </div>
             </div>
           )}
 
@@ -2207,7 +2610,7 @@ export function NodeInspector({
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">Dòng thiết kế Ib</span>
+            <span className="text-slate-500">Dòng thiết kế Ib (Kat={res.safetyFactor.toFixed(2)})</span>
             <span className="font-mono tabular-nums font-semibold text-slate-900">
               {res.designCurrentA} A
             </span>
@@ -2216,6 +2619,13 @@ export function NodeInspector({
             <span className="text-slate-500">Cáp chọn (K={res.deratingFactorK})</span>
             <span className="font-mono tabular-nums font-medium">
               {res.cableLabel}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Trung tính N / Tiếp địa PE</span>
+            <span className="font-mono tabular-nums font-medium text-slate-700">
+              N: {res.selectedRuns > 1 ? `${res.selectedRuns}×` : ''}1×{res.neutralSectionMm2}mm² · PE:{' '}
+              {res.selectedRuns > 1 ? `${res.selectedRuns}×` : ''}1×{res.peSectionMm2}mm²
             </span>
           </div>
           <div className="flex justify-between">

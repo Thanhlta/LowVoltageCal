@@ -181,6 +181,7 @@ export function LoadScheduleTable({
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">P tt (kW)</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">S tt (kVA)</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">cos φ</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Kat</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Ib (A)</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Cáp chọn</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Iz (A)</th>
@@ -252,11 +253,17 @@ export function LoadScheduleTable({
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {row.cosPhi.toFixed(2)}
                     </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                      {row.safetyFactor.toFixed(2)}
+                    </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-red-700">
                       {row.designCurrentA.toFixed(1)}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-800 whitespace-nowrap">
-                      {row.cableLabel}
+                      <div>{row.cableLabel}</div>
+                      <div className="text-[10.5px] text-slate-500">
+                        N={row.neutralSectionMm2}mm² · PE={row.peSectionMm2}mm²
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {row.correctedAmpacityA.toFixed(0)}

@@ -235,7 +235,7 @@ export function SldCanvas({
               <rect
                 x={-3}
                 y={-10}
-                width={142}
+                width={176}
                 height={37}
                 rx={2}
                 fill="#FFFFFF"

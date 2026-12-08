@@ -86,6 +86,8 @@ export interface DistributionNode {
   efficiency: number;
   /** Hệ số sử dụng Ksd (cho tải) hoặc hệ số đồng thời Kdt (cho tủ) */
   demandFactor: number;
+  /** Hệ số an toàn / khởi động (Safety / Starting factor, mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ & tải khác) */
+  safetyFactor?: number;
   /** Hệ số công suất cos phi */
   cosPhi: number;
   /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
@@ -238,10 +240,42 @@ export interface Project {
   rootMsb: DistributionNode;
 }
 
+export interface CheckIssueAction {
+  label: string;
+  kind:
+    | 'SET_BREAKER_IN'
+    | 'SET_BREAKER_ICU'
+    | 'SET_BREAKER_AUTO'
+    | 'SET_BREAKER_CURVE_B'
+    | 'SET_CABLE_AUTO'
+    | 'SET_CABLE_SECTION'
+    | 'SET_RACEWAY_AUTO'
+    | 'SET_RACEWAY_SIZE'
+    | 'SET_BUSBAR_AUTO'
+    | 'SET_BUSBAR_RATED'
+    | 'SET_TRANSFORMER_KVA'
+    | 'ENABLE_CAPACITOR'
+    | 'SET_UPS_AUTO'
+    | 'SET_UPS_KVA'
+    | 'SET_UPS_RESERVE'
+    | 'DISABLE_UPS'
+    | 'SET_GENERATOR_AUTO'
+    | 'SET_GENERATOR_KVA'
+    | 'SET_GEN_ALL_LOADS'
+    | 'AUTO_BALANCE_PHASES'
+    | 'SELECT_NODE';
+  valueNum?: number;
+  valueNum2?: number;
+  targetNodeId?: string;
+}
+
 export interface CheckIssue {
   code: string;
   severity: CheckStatus;
   message: string;
+  recommendation?: string;
+  action?: CheckIssueAction;
+  secondaryAction?: CheckIssueAction;
 }
 
 export interface CalculatedNodeResult {
@@ -262,6 +296,8 @@ export interface CalculatedNodeResult {
   reactivePowerKvar: number;
   apparentPowerKva: number;
   cosPhi: number;
+  /** Hệ số an toàn / khởi động áp dụng vào Ib */
+  safetyFactor: number;
   /** Dòng điện tính toán Ib (A) */
   designCurrentA: number;
   /** Dòng phân bổ trên từng pha L1, L2, L3 (A) */
@@ -269,6 +305,8 @@ export interface CalculatedNodeResult {
   /** Thông số cáp đã chọn */
   selectedSectionMm2: number;
   selectedRuns: number;
+  neutralSectionMm2: number;
+  peSectionMm2: number;
   cableLabel: string;
   deratingFactorK: number;
   baseAmpacityA: number;

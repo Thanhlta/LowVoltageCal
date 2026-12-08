@@ -136,6 +136,13 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     example: '2',
     description: 'Số mạch cáp đi chung để tính hệ số K2 (1–6)',
   },
+  {
+    key: 'safetyFactor',
+    header: 'Hệ số an toàn (Kat)',
+    required: false,
+    example: '1.25',
+    description: 'Safety/Starting factor nhân vào Ib (1.0–2.5; mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ)',
+  },
 ];
 
 export interface ParsedExcelRow {
@@ -148,6 +155,7 @@ export interface ParsedExcelRow {
   phase: PhaseConfig;
   ratedPowerKw: number;
   demandFactor: number;
+  safetyFactor?: number;
   cosPhi: number;
   efficiency: number;
   material: ConductorMaterial;
@@ -274,10 +282,11 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     { key: 'lengthM', width: 15 },
     { key: 'ambientTempC', width: 14 },
     { key: 'groupingCircuits', width: 14 },
+    { key: 'safetyFactor', width: 16 },
   ];
 
   // Row 1: Title Banner (TPL Red)
-  ws.mergeCells('A1:P1');
+  ws.mergeCells('A1:Q1');
   const titleCell = ws.getCell('A1');
   titleCell.value = 'BIỂU MẪU NHẬP DANH SÁCH PHỤ TẢI HẠ THẾ 22kV/0.4kV — TPL LOWVOLTAGECAL';
   titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -286,7 +295,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   ws.getRow(1).height = 30;
 
   // Row 2: Instructions Banner (Light Slate Gray)
-  ws.mergeCells('A2:P2');
+  ws.mergeCells('A2:Q2');
   const noteCell = ws.getCell('A2');
   noteCell.value =
     'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown).';
@@ -314,16 +323,16 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   });
 
   const sampleRows = [
-    ['MSB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2],
-    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2],
-    ['DB-SX1', 'F1.2', 'Máy nén khí trục vít 55kW', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1],
-    ['MSB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2],
-    ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1],
-    ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2],
-    ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2],
-    ['DB-CS', 'F3.2', 'Ổ cắm máy tính (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3],
-    ['DB-CS', 'F3.3', 'Chiếu sáng hành chính (Pha L2)', 'LOAD', 'LIGHTING', '1P_L2', 4.5, 0.9, 0.95, 1, 'Cu', 'PVC', 'B1', 35, 35, 3],
-    ['MSB-01', 'F4.1', 'Bơm chữa cháy điện (Chạy trực tiếp MSB)', 'LOAD', 'FIRE_PUMP', '3P', 45, 1.0, 0.85, 0.92, 'Cu', 'XLPE', 'D', 48, 30, 1],
+    ['MSB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2],
+    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25],
+    ['DB-SX1', 'F1.2', 'Máy nén khí trục vít 55kW', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25],
+    ['MSB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2],
+    ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25],
+    ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2],
+    ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2, 1.2],
+    ['DB-CS', 'F3.2', 'Ổ cắm máy tính (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3, 1.25],
+    ['DB-CS', 'F3.3', 'Chiếu sáng hành chính (Pha L2)', 'LOAD', 'LIGHTING', '1P_L2', 4.5, 0.9, 0.95, 1, 'Cu', 'PVC', 'B1', 35, 35, 3, 1.25],
+    ['MSB-01', 'F4.1', 'Bơm chữa cháy điện (Chạy trực tiếp MSB)', 'LOAD', 'FIRE_PUMP', '3P', 45, 1.0, 0.85, 0.92, 'Cu', 'XLPE', 'D', 48, 30, 1, 1.25],
   ];
 
   sampleRows.forEach((vals, rowIdx) => {
@@ -350,6 +359,9 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
       if (colIdx >= 6 && colIdx <= 9) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
         cell.numFmt = colIdx === 6 ? '#,##0.0' : '0.00';
+      } else if (colIdx === 16) {
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        cell.numFmt = '0.00';
       } else if (colIdx >= 13) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
         cell.numFmt = '0';
@@ -644,6 +656,29 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
       )
     );
 
+    const defaultSf =
+      kind === 'LOAD' &&
+      (phase !== '3P' || category === 'MOTOR' || category === 'HVAC' || category === 'FIRE_PUMP')
+        ? 1.25
+        : 1.2;
+    const safetyFactor = Math.min(
+      2.5,
+      Math.max(
+        1.0,
+        parseNumber(
+          pickField(raw, [
+            'Hệ số an toàn (Kat)',
+            'Hệ số an toàn',
+            'Safety',
+            'Starting',
+            'Safety / Starting',
+            'Kat',
+          ]),
+          defaultSf
+        )
+      )
+    );
+
     let rowWarning: string | undefined;
     if (kind === 'LOAD' && ratedPowerKw <= 0) {
       rowWarning = 'Phụ tải có P đặt = 0 kW, tự gán mặc định 5 kW.';
@@ -660,6 +695,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
       phase,
       ratedPowerKw: kind === 'LOAD' && ratedPowerKw <= 0 ? 5 : ratedPowerKw,
       demandFactor,
+      safetyFactor,
       cosPhi,
       efficiency,
       material,
@@ -691,6 +727,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
         ratedPowerKw: 0,
         efficiency: 1,
         demandFactor: row.demandFactor,
+        safetyFactor: row.safetyFactor ?? 1.2,
         cosPhi: row.cosPhi,
         cable: {
           ...DEFAULT_CABLE,
@@ -727,6 +764,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
       ratedPowerKw: row.ratedPowerKw,
       efficiency: row.efficiency,
       demandFactor: row.demandFactor,
+      safetyFactor: row.safetyFactor,
       cosPhi: row.cosPhi,
       cable: {
         ...DEFAULT_CABLE,
@@ -1475,28 +1513,29 @@ export async function exportProjectToXlsx(
     { width: 12 }, // 6: Q tt
     { width: 12 }, // 7: S tt
     { width: 10 }, // 8: cos phi
-    { width: 11 }, // 9: Ib
-    { width: 28 }, // 10: Cáp chọn
-    { width: 11 }, // 11: Iz
-    { width: 26 }, // 12: Ống HDPE / Thang cáp
-    { width: 24 }, // 13: CB chọn
-    { width: 15 }, // 14: Hãng CB
-    { width: 24 }, // 15: Model
-    { width: 24 }, // 16: Chọn lọc
-    { width: 12 }, // 17: dU đoạn
-    { width: 12 }, // 18: dU tổng
-    { width: 12 }, // 19: Ik3
-    { width: 12 }, // 20: Ik1 min
-    { width: 11 }, // 21: Lmax
-    { width: 12 }, // 22: Smin
-    { width: 14 }, // 23: Trạng thái
+    { width: 10 }, // 9: Kat
+    { width: 11 }, // 10: Ib
+    { width: 28 }, // 11: Cáp chọn
+    { width: 11 }, // 12: Iz
+    { width: 26 }, // 13: Ống HDPE / Thang cáp
+    { width: 24 }, // 14: CB chọn
+    { width: 15 }, // 15: Hãng CB
+    { width: 24 }, // 16: Model
+    { width: 24 }, // 17: Chọn lọc
+    { width: 12 }, // 18: dU đoạn
+    { width: 12 }, // 19: dU tổng
+    { width: 12 }, // 20: Ik3
+    { width: 12 }, // 21: Ik1 min
+    { width: 11 }, // 22: Lmax
+    { width: 12 }, // 23: Smin
+    { width: 14 }, // 24: Trạng thái
   ];
 
-  await addHeaderBannerBlock(wb, ws2, project, 3, 24, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 25, 400);
 
   ws2.getRow(4).height = 8;
 
-  ws2.mergeCells('A5:X5');
+  ws2.mergeCells('A5:Y5');
   const s2Title = ws2.getCell('A5');
   s2Title.value =
     calc.totals.substationCount > 1 || calc.totals.msbCount > 1
@@ -1523,6 +1562,7 @@ export async function exportProjectToXlsx(
     'Q tt (kVAr)',
     'S tt (kVA)',
     'cos φ',
+    'Kat',
     'Ib (A)',
     'Cáp chọn',
     'Iz (A)',
@@ -1574,6 +1614,7 @@ export async function exportProjectToXlsx(
       row.reactivePowerKvar,
       row.apparentPowerKva,
       row.cosPhi,
+      row.safetyFactor,
       row.designCurrentA,
       row.cableLabel,
       row.correctedAmpacityA,
@@ -1596,7 +1637,7 @@ export async function exportProjectToXlsx(
       cell.value = v;
       cell.border = THIN_BORDER;
 
-      const isStatusCol = cIdx === 23;
+      const isStatusCol = cIdx === 24;
       let fillArgb = isPanel ? 'FFF1F5F9' : idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
       let textArgb = 'FF0F172A';
 
@@ -1617,21 +1658,21 @@ export async function exportProjectToXlsx(
       cell.font = {
         name: 'Calibri',
         size: 10,
-        bold: isPanel || isStatusCol || cIdx === 1 || cIdx === 9,
+        bold: isPanel || isStatusCol || cIdx === 1 || cIdx === 10,
         color: { argb: textArgb },
       };
 
-      const numericCols = [4, 5, 6, 7, 8, 9, 11, 17, 18, 19, 20, 21, 22];
+      const numericCols = [4, 5, 6, 7, 8, 9, 10, 12, 18, 19, 20, 21, 22, 23];
       if (numericCols.includes(cIdx)) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (cIdx === 8 || cIdx === 17 || cIdx === 18 || cIdx === 19 || cIdx === 20) {
+        if (cIdx === 8 || cIdx === 9 || cIdx === 18 || cIdx === 19 || cIdx === 20 || cIdx === 21) {
           cell.numFmt = '0.00';
-        } else if (cIdx === 21 || cIdx === 11) {
+        } else if (cIdx === 22 || cIdx === 12) {
           cell.numFmt = '0';
         } else {
           cell.numFmt = '#,##0.0';
         }
-      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 14 || isStatusCol) {
+      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 15 || isStatusCol) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
       } else {
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
