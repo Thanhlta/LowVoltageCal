@@ -1,4 +1,4 @@
-import { Download, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { Download, FileUp, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckStatus,
@@ -22,6 +22,8 @@ interface SldCanvasProps {
   onSelectTarget: (target: SelectionTarget) => void;
   onUpdateProject?: (updater: (prev: Project) => Project) => void;
   onExportCad?: (filterSubstationId: string) => void;
+  onOpenCadTemplateModal?: () => void;
+  hasCustomCadTemplate?: boolean;
   printMode?: boolean;
   svgId?: string;
 }
@@ -52,6 +54,8 @@ export function SldCanvas({
   onSelectTarget,
   onUpdateProject,
   onExportCad,
+  onOpenCadTemplateModal,
+  hasCustomCadTemplate,
   printMode = false,
   svgId,
 }: SldCanvasProps) {
@@ -1236,6 +1240,24 @@ export function SldCanvas({
               <Maximize2 className="w-3.5 h-3.5" />
               <span>Vừa khung</span>
             </button>
+            {onOpenCadTemplateModal && (
+              <button
+                type="button"
+                onClick={onOpenCadTemplateModal}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border transition-colors ${
+                  hasCustomCadTemplate
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                }`}
+                title="Nạp file khung tên AutoCAD (.dwg / .dxf) từ máy tính để áp dụng khi xuất CAD"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>Khung tên DWG</span>
+                {hasCustomCadTemplate && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

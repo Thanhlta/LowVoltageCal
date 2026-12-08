@@ -1,5 +1,6 @@
 import { Edit3, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CadTemplateModal } from './components/CadTemplateModal';
 import { DistributionTree, SelectionTarget } from './components/DistributionTree';
 import { ExcelImportModal } from './components/ExcelImportModal';
 import { LoadScheduleTable } from './components/LoadScheduleTable';
@@ -27,6 +28,7 @@ import {
 } from './data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from './data/tplLogo';
 import { calculateSystem } from './engine/calculator';
+import { CadTitleBlockTemplate } from './types/cadTemplate';
 import {
   BreakerBrand,
   DistributionNode,
@@ -34,6 +36,11 @@ import {
   SubstationUnit,
 } from './types/electrical';
 import { exportSldToDxf } from './utils/cadExport';
+import {
+  clearSavedCadTemplate,
+  loadSavedCadTemplate,
+  saveCadTemplate,
+} from './utils/cadTitleBlockParser';
 import {
   downloadSampleExcelTemplate,
   ExcelParseResult,
@@ -138,6 +145,10 @@ export default function App() {
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [projectInfoOpen, setProjectInfoOpen] = useState(false);
+  const [cadTemplateModalOpen, setCadTemplateModalOpen] = useState(false);
+  const [cadTemplate, setCadTemplate] = useState<CadTitleBlockTemplate | null>(() =>
+    loadSavedCadTemplate()
+  );
   const [toast, setToast] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -532,9 +543,15 @@ export default function App() {
           showToast('Đã xuất bảng tính CSV UTF-8.');
         }}
         onExportCad={() => {
-          exportSldToDxf(activeProject, calc, 'ALL');
-          showToast('Đã xuất file AutoCAD (.dxf) — mở bằng AutoCAD để chỉnh sửa hoặc lưu .dwg.');
+          exportSldToDxf(activeProject, calc, 'ALL', cadTemplate);
+          showToast(
+            cadTemplate?.enabled
+              ? `Đã xuất file AutoCAD (.dxf) kèm khung tên "${cadTemplate.fileName}" cho từng tờ SLD-01, SLD-02...`
+              : 'Đã xuất file AutoCAD (.dxf) phân trang từng bản vẽ SLD-01, SLD-02... — mở bằng AutoCAD để chỉnh sửa hoặc lưu .dwg.'
+          );
         }}
+        onOpenCadTemplateModal={() => setCadTemplateModalOpen(true)}
+        hasCustomCadTemplate={Boolean(cadTemplate?.enabled)}
         onOpenExcelImport={() => setExcelModalOpen(true)}
         onDownloadExcelTemplate={async () => {
           await downloadSampleExcelTemplate();
@@ -728,9 +745,15 @@ export default function App() {
               onSelectTarget={handleSelectTarget}
               onUpdateProject={handleUpdateProject}
               onExportCad={(filterSubId) => {
-                exportSldToDxf(activeProject, calc, filterSubId);
-                showToast('Đã xuất file AutoCAD (.dxf) — mở bằng AutoCAD để chỉnh sửa hoặc lưu .dwg.');
+                exportSldToDxf(activeProject, calc, filterSubId, cadTemplate);
+                showToast(
+                  cadTemplate?.enabled
+                    ? `Đã xuất file AutoCAD (.dxf) kèm khung tên "${cadTemplate.fileName}" cho từng tờ SLD-01, SLD-02...`
+                    : 'Đã xuất file AutoCAD (.dxf) phân trang từng bản vẽ SLD-01, SLD-02... — mở bằng AutoCAD để chỉnh sửa hoặc lưu .dwg.'
+                );
               }}
+              onOpenCadTemplateModal={() => setCadTemplateModalOpen(true)}
+              hasCustomCadTemplate={Boolean(cadTemplate?.enabled)}
             />
           )}
           {activeTab === 'loads' && (
@@ -802,6 +825,35 @@ export default function App() {
         onMoveMsbChildStep={handleMoveMsbChildStep}
         onClose={() => setPdfPreviewOpen(false)}
         onDownloaded={() => showToast('Đã tải xuống file thuyết minh PDF (.pdf).')}
+      />
+
+      {/* Custom CAD Title Block (.dwg / .dxf) Modal */}
+      <CadTemplateModal
+        open={cadTemplateModalOpen}
+        template={cadTemplate}
+        onClose={() => setCadTemplateModalOpen(false)}
+        onSaveTemplate={(tpl) => {
+          setCadTemplate(tpl);
+          if (!tpl) {
+            clearSavedCadTemplate();
+            showToast('Đã xóa mẫu khung tên CAD tùy chỉnh.');
+          } else {
+            const ok = saveCadTemplate(tpl);
+            showToast(
+              ok
+                ? `Đã nạp khung tên "${tpl.fileName}" (${tpl.stats.entityCount} đối tượng).`
+                : `Đã nạp khung tên "${tpl.fileName}" (file lớn, chỉ áp dụng trong phiên hiện tại).`
+            );
+          }
+        }}
+        onExportCad={() => {
+          exportSldToDxf(activeProject, calc, 'ALL', cadTemplate);
+          showToast(
+            cadTemplate?.enabled
+              ? `Đã xuất file AutoCAD (.dxf) kèm khung tên "${cadTemplate.fileName}" cho từng tờ SLD-01, SLD-02...`
+              : 'Đã xuất file AutoCAD (.dxf) phân trang từng bản vẽ SLD-01, SLD-02...'
+          );
+        }}
       />
 
       {/* Off-screen clean SLD SVG for reliable PDF rasterization across all tabs */}

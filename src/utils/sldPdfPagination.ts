@@ -137,9 +137,23 @@ function chunkChildrenByMaxLeaves(
  */
 export function planSldPdfSheets(
   project: Project,
-  calc: SystemCalculationResult
+  calc: SystemCalculationResult,
+  filterSubstationId = 'ALL'
 ): SldSheetPlan {
   const substations = ensureProjectSubstations(project);
+  const activeIndices: number[] = [];
+  for (let sIdx = 0; sIdx < substations.length; sIdx++) {
+    if (
+      (filterSubstationId === 'ALL' || substations[sIdx].id === filterSubstationId) &&
+      calc.substations[sIdx]
+    ) {
+      activeIndices.push(sIdx);
+    }
+  }
+  if (activeIndices.length === 0 && substations.length > 0 && calc.substations[0]) {
+    activeIndices.push(0);
+  }
+
   const sheets: SldPdfSheet[] = [];
   const dbSheetNumbersById: Record<string, number[]> = {};
   const directLoadSheetNumbersByMsbId: Record<string, number[]> = {};
@@ -151,12 +165,17 @@ export function planSldPdfSheets(
   let curGroup: number[] = [];
   let curW = 80;
 
-  for (let sIdx = 0; sIdx < substations.length; sIdx++) {
+  for (const sIdx of activeIndices) {
     const sub = substations[sIdx];
     const subCalc = calc.substations[sIdx];
     if (!subCalc) continue;
     const subW = estimateOverviewSubstationWidth(sub, subCalc);
-    const gap = curGroup.length > 0 ? (project.busCouplerEnabled ? 170 : 110) : 0;
+    const gap =
+      curGroup.length > 0
+        ? filterSubstationId === 'ALL' && project.busCouplerEnabled
+          ? 170
+          : 110
+        : 0;
     if (curGroup.length > 0 && curW + gap + subW > MAX_OVERVIEW_W) {
       overviewGroups.push(curGroup);
       curGroup = [sIdx];
@@ -186,7 +205,7 @@ export function planSldPdfSheets(
   });
 
   // 2. Lập các trang Chi tiết tủ DB (và tải trực tiếp MSB nếu có) theo đúng thứ tự người dùng đã sắp xếp
-  for (let sIdx = 0; sIdx < substations.length; sIdx++) {
+  for (const sIdx of activeIndices) {
     const sub = substations[sIdx];
     const subCalc = calc.substations[sIdx];
     if (!subCalc) continue;

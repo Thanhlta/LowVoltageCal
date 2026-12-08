@@ -11,15 +11,23 @@ import {
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import {
   CheckStatus,
+  DistributionNode,
+  MsbCalculationResult,
+  MsbUnit,
   Project,
+  SubstationCalculationResult,
+  SubstationUnit,
   SystemCalculationResult,
 } from '../types/electrical';
+import { CadTitleBlockTemplate } from '../types/cadTemplate';
 import {
-  MsbLayout,
-  PositionedBranch,
-  SubstationLayout,
-  computeSldLayout,
-} from './sldLayout';
+  CadTextStampContext,
+  loadSavedCadTemplate,
+  resolveCadTemplateText,
+} from './cadTitleBlockParser';
+import { measureSubtreeLeaves } from './sldLayout';
+import { SldPdfSheet, SldSheetPlan, planSldPdfSheets } from './sldPdfPagination';
+import { ensureProjectSubstations } from './treeHelpers';
 
 const LAYER_MV = 'SLD-MV-22KV';
 const LAYER_BUSBAR = 'SLD-BUSBAR';
@@ -31,6 +39,7 @@ const LAYER_INTERLOCK = 'SLD-INTERLOCK';
 const LAYER_TEXT_POWER = 'SLD-TEXT-POWER';
 const LAYER_TEXT_SC = 'SLD-TEXT-SC';
 const LAYER_FRAME = 'SLD-FRAME';
+const LAYER_CUSTOM_TB = 'SLD-TITLEBLOCK';
 
 function statusColor(status: CheckStatus): number {
   if (status === 'FAIL') return Colors.Red;
@@ -42,6 +51,16 @@ function statusBadgeText(status: CheckStatus): string {
   if (status === 'FAIL') return '[LOI / FAIL]';
   if (status === 'WARNING') return '[LUU Y]';
   return '[DAT]';
+}
+
+function padSheetNum(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatCadSheetRef(sheets: number[] | undefined): string {
+  if (!sheets || sheets.length === 0) return 'SLD';
+  if (sheets.length === 1) return `SLD-${padSheetNum(sheets[0])}`;
+  return `SLD-${padSheetNum(sheets[0])}..${padSheetNum(sheets[sheets.length - 1])}`;
 }
 
 function downloadDxfContent(filename: string, content: string) {
@@ -56,16 +75,429 @@ function downloadDxfContent(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
+interface PositionedDetailBranch {
+  node: DistributionNode;
+  x: number;
+  parentBusY: number;
+  children: PositionedDetailBranch[];
+}
+
+function layoutDetailBranch(
+  node: DistributionNode,
+  startX: number,
+  parentBusY: number,
+  leafUnitWidth: number
+): PositionedDetailBranch {
+  const leaves = Math.max(1, measureSubtreeLeaves(node));
+  const span = leaves * leafUnitWidth;
+  const centerX = startX + span / 2;
+  const nextBusY = parentBusY + 250;
+
+  const positionedChildren: PositionedDetailBranch[] = [];
+  let cursorX = startX;
+  for (const ch of node.children) {
+    const chLeaves = Math.max(1, measureSubtreeLeaves(ch));
+    const chSpan = chLeaves * leafUnitWidth;
+    positionedChildren.push(
+      layoutDetailBranch(ch, cursorX, nextBusY, leafUnitWidth)
+    );
+    cursorX += chSpan;
+  }
+
+  return {
+    node,
+    x: centerX,
+    parentBusY,
+    children: positionedChildren,
+  };
+}
+
+interface OverviewStubItem {
+  kind: 'DB_REF' | 'DIRECT_LOADS_REF';
+  x: number;
+  node?: DistributionNode;
+  directLoads?: DistributionNode[];
+}
+
+interface OverviewMsbGeometry {
+  msbUnit: MsbUnit;
+  msbCalc: MsbCalculationResult;
+  xStart: number;
+  width: number;
+  msbBusLeft: number;
+  msbBusRight: number;
+  normalInX: number;
+  atsX: number;
+  syncCenterX: number;
+  genSpacing: number;
+  syncSpan: number;
+  capacitorX: number;
+  stubs: OverviewStubItem[];
+}
+
+interface OverviewSubGeometry {
+  sub: SubstationUnit;
+  subCalc: SubstationCalculationResult;
+  xStart: number;
+  width: number;
+  transformerX: number;
+  secBusLeft: number;
+  secBusRight: number;
+  msbs: OverviewMsbGeometry[];
+}
+
+interface ComputedOverviewSheet {
+  kind: 'OVERVIEW';
+  sheet: Extract<SldPdfSheet, { kind: 'OVERVIEW' }>;
+  contentWidth: number;
+  contentHeight: number;
+  msbBusY: number;
+  secBusY: number;
+  subLayouts: OverviewSubGeometry[];
+}
+
+interface ComputedDetailDbBlock {
+  sub: SubstationUnit;
+  msbUnit: MsbUnit;
+  msbCalc: MsbCalculationResult;
+  db: DistributionNode;
+  visibleLeaves: number;
+  totalDbLeaves: number;
+  sliceIndex: number;
+  sliceTotal: number;
+  cursorX: number;
+  blockSpan: number;
+  dbCenterX: number;
+  busLeft: number;
+  busRight: number;
+  positionedBranches: PositionedDetailBranch[];
+}
+
+interface ComputedDetailDbsSheet {
+  kind: 'DETAIL_DBS';
+  sheet: Extract<SldPdfSheet, { kind: 'DETAIL_DBS' }>;
+  contentWidth: number;
+  contentHeight: number;
+  dbCardTopY: number;
+  dbBusY: number;
+  blockGap: number;
+  blocks: ComputedDetailDbBlock[];
+}
+
+interface ComputedDetailDirectLoadsSheet {
+  kind: 'DETAIL_DIRECT_LOADS';
+  sheet: Extract<SldPdfSheet, { kind: 'DETAIL_DIRECT_LOADS' }>;
+  contentWidth: number;
+  contentHeight: number;
+  msbBusY: number;
+  busLeft: number;
+  busRight: number;
+  branches: PositionedDetailBranch[];
+}
+
+type ComputedCadSheet =
+  | ComputedOverviewSheet
+  | ComputedDetailDbsSheet
+  | ComputedDetailDirectLoadsSheet;
+
+function computeOverviewSheetGeometry(
+  project: Project,
+  calc: SystemCalculationResult,
+  sheet: Extract<SldPdfSheet, { kind: 'OVERVIEW' }>,
+  allowBusCoupler: boolean
+): ComputedOverviewSheet {
+  const substations = ensureProjectSubstations(project);
+  const subPairs: Array<{
+    sub: SubstationUnit;
+    subCalc: SubstationCalculationResult;
+  }> = sheet.substationIndices
+    .map((idx) => ({ sub: substations[idx], subCalc: calc.substations[idx] }))
+    .filter((item) => !!item.sub && !!item.subCalc);
+
+  const anyMultiMsb = subPairs.some((p) => p.sub.msbs.length > 1);
+  const anyGen = subPairs.some((p) =>
+    p.subCalc.msbs.some((m) => m.generator.enabled)
+  );
+
+  const msbBusY = anyMultiMsb
+    ? anyGen
+      ? 585
+      : 405
+    : anyGen
+      ? 500
+      : 390;
+  const secBusY = 230;
+
+  const stubUnitW = 205;
+  const msbGap = 96;
+  const subGap = allowBusCoupler ? 180 : 120;
+
+  const subLayouts: OverviewSubGeometry[] = [];
+  let globalCursorX = 45;
+
+  for (const { sub, subCalc } of subPairs) {
+    const subStartX = globalCursorX;
+    const isSingleMsbSub = sub.msbs.length === 1;
+    let msbCursorX = subStartX;
+    const msbLayouts: OverviewMsbGeometry[] = [];
+
+    for (let mIdx = 0; mIdx < sub.msbs.length; mIdx++) {
+      const msbUnit = sub.msbs[mIdx];
+      const msbCalc = subCalc.msbs[mIdx];
+      const dbNodes = msbUnit.rootMsb.children.filter((c) => c.kind === 'DB');
+      const directLoads = msbUnit.rootMsb.children.filter(
+        (c) => c.kind === 'LOAD'
+      );
+
+      const stubs: OverviewStubItem[] = [];
+      const totalStubSlots = Math.max(
+        msbCalc.generator.enabled ? 3 : 2,
+        dbNodes.length + (directLoads.length > 0 ? 1 : 0)
+      );
+      const childrenSpan = totalStubSlots * stubUnitW;
+      const capWidth = msbCalc.capacitor.enabled ? 195 : 0;
+
+      const genEnabled = msbCalc.generator.enabled;
+      const genCount = genEnabled ? msbCalc.generator.unitCount : 0;
+      const genSpacing = isSingleMsbSub ? 152 : 138;
+      const syncSpan = genCount >= 2 ? (genCount - 1) * genSpacing : 0;
+
+      const treeStartX = msbCursorX + 20;
+      const baseCenter = treeStartX + childrenSpan * 0.45;
+      const atsX = genEnabled
+        ? Math.max(msbCursorX + 250, baseCenter)
+        : baseCenter;
+      const normalInX = genEnabled ? atsX - 165 : baseCenter;
+      const syncCenterX =
+        genCount >= 2 ? atsX + 185 + syncSpan / 2 : atsX + 195;
+
+      const msbBusLeft = treeStartX + 10;
+      const msbBusRight = Math.max(
+        treeStartX + childrenSpan + capWidth - 15,
+        atsX + 150
+      );
+      const capacitorX = msbBusRight - 88;
+      const blockRightEdge = Math.max(
+        msbBusRight + 25,
+        genEnabled ? syncCenterX + syncSpan / 2 + 125 : 0
+      );
+      const msbWidth = blockRightEdge - msbCursorX;
+
+      let stubCursor = treeStartX;
+      for (const db of dbNodes) {
+        stubs.push({
+          kind: 'DB_REF',
+          x: stubCursor + stubUnitW / 2,
+          node: db,
+        });
+        stubCursor += stubUnitW;
+      }
+      if (directLoads.length > 0) {
+        stubs.push({
+          kind: 'DIRECT_LOADS_REF',
+          x: stubCursor + stubUnitW / 2,
+          directLoads,
+        });
+      }
+
+      msbLayouts.push({
+        msbUnit,
+        msbCalc,
+        xStart: msbCursorX,
+        width: msbWidth,
+        msbBusLeft,
+        msbBusRight,
+        normalInX,
+        atsX,
+        syncCenterX,
+        genSpacing,
+        syncSpan,
+        capacitorX,
+        stubs,
+      });
+
+      msbCursorX += msbWidth + (mIdx < sub.msbs.length - 1 ? msbGap : 0);
+    }
+
+    const subWidth = msbCursorX - subStartX;
+    const firstMsb = msbLayouts[0];
+    const lastMsb = msbLayouts[msbLayouts.length - 1];
+    const transformerX = isSingleMsbSub
+      ? firstMsb.normalInX
+      : (firstMsb.normalInX + lastMsb.normalInX) / 2;
+    const secBusLeft = Math.min(transformerX - 60, firstMsb.normalInX - 30);
+    const secBusRight = Math.max(transformerX + 60, lastMsb.normalInX + 30);
+
+    subLayouts.push({
+      sub,
+      subCalc,
+      xStart: subStartX,
+      width: subWidth,
+      transformerX,
+      secBusLeft,
+      secBusRight,
+      msbs: msbLayouts,
+    });
+
+    globalCursorX = subStartX + subWidth + subGap;
+  }
+
+  return {
+    kind: 'OVERVIEW',
+    sheet,
+    contentWidth: Math.max(1220, globalCursorX - subGap + 65),
+    contentHeight: msbBusY + 295,
+    msbBusY,
+    secBusY,
+    subLayouts,
+  };
+}
+
+function getNodeTreeDepth(nodes: DistributionNode[]): number {
+  if (nodes.length === 0) return 0;
+  return 1 + Math.max(...nodes.map((n) => getNodeTreeDepth(n.children)));
+}
+
+function computeDetailDbsSheetGeometry(
+  calc: SystemCalculationResult,
+  sheet: Extract<SldPdfSheet, { kind: 'DETAIL_DBS' }>
+): ComputedDetailDbsSheet {
+  const leafUnitWidth = 186;
+  const blockGap = 104;
+  const blocks = sheet.blocks;
+  const isPaired = blocks.length > 1;
+  const anyUps = blocks.some((blk) => !!calc.nodesById[blk.db.id]?.ups?.enabled);
+
+  const dbCardTopY = anyUps ? 222 : 182;
+  const dbBusY = dbCardTopY + 100;
+  const maxTreeDepth = Math.max(
+    1,
+    ...blocks.map((b) => getNodeTreeDepth(b.visibleChildren))
+  );
+  const contentHeight = dbBusY + maxTreeDepth * 250 + 105;
+
+  let cursorX = 50;
+  const computedBlocks: ComputedDetailDbBlock[] = [];
+
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const blk = blocks[bIdx];
+    const minSlots = isPaired
+      ? Math.max(2, blk.visibleLeaves)
+      : Math.max(3, blk.visibleLeaves);
+    const blockSpan = minSlots * leafUnitWidth;
+
+    const positionedBranches: PositionedDetailBranch[] = [];
+    let brCursor = cursorX + (blockSpan - blk.visibleLeaves * leafUnitWidth) / 2;
+    for (const ch of blk.visibleChildren) {
+      const chLeaves = Math.max(1, measureSubtreeLeaves(ch));
+      const chSpan = chLeaves * leafUnitWidth;
+      positionedBranches.push(
+        layoutDetailBranch(ch, brCursor, dbBusY, leafUnitWidth)
+      );
+      brCursor += chSpan;
+    }
+
+    const dbCenterX = cursorX + blockSpan / 2;
+    const busLeft =
+      positionedBranches.length > 0
+        ? Math.min(dbCenterX - 95, positionedBranches[0].x - 50)
+        : cursorX + 16;
+    const busRight =
+      positionedBranches.length > 0
+        ? Math.max(
+            dbCenterX + 95,
+            positionedBranches[positionedBranches.length - 1].x + 50
+          )
+        : cursorX + blockSpan - 16;
+
+    computedBlocks.push({
+      sub: blk.sub,
+      msbUnit: blk.msbUnit,
+      msbCalc: blk.msbCalc,
+      db: blk.db,
+      visibleLeaves: blk.visibleLeaves,
+      totalDbLeaves: blk.totalDbLeaves,
+      sliceIndex: blk.sliceIndex,
+      sliceTotal: blk.sliceTotal,
+      cursorX,
+      blockSpan,
+      dbCenterX,
+      busLeft,
+      busRight,
+      positionedBranches,
+    });
+
+    cursorX += blockSpan + (bIdx < blocks.length - 1 ? blockGap : 0);
+  }
+
+  return {
+    kind: 'DETAIL_DBS',
+    sheet,
+    contentWidth: Math.max(1180, cursorX + 60),
+    contentHeight,
+    dbCardTopY,
+    dbBusY,
+    blockGap,
+    blocks: computedBlocks,
+  };
+}
+
+function computeDetailDirectLoadsSheetGeometry(
+  sheet: Extract<SldPdfSheet, { kind: 'DETAIL_DIRECT_LOADS' }>
+): ComputedDetailDirectLoadsSheet {
+  const leafUnitWidth = 186;
+  const msbBusY = 126;
+  const { loads } = sheet.block;
+  const totalLeaves = Math.max(3, loads.length);
+  const span = totalLeaves * leafUnitWidth;
+  const busLeft = 56;
+  const busRight = busLeft + span;
+
+  const branches: PositionedDetailBranch[] = [];
+  let cursor = busLeft;
+  for (const l of loads) {
+    const lSpan = Math.max(1, measureSubtreeLeaves(l)) * leafUnitWidth;
+    branches.push(layoutDetailBranch(l, cursor, msbBusY, leafUnitWidth));
+    cursor += lSpan;
+  }
+
+  return {
+    kind: 'DETAIL_DIRECT_LOADS',
+    sheet,
+    contentWidth: Math.max(1180, busRight + 80),
+    contentHeight: msbBusY + 365,
+    msbBusY,
+    busLeft,
+    busRight,
+    branches,
+  };
+}
+
 /**
- * Sinh file bản vẽ CAD chuẩn AutoCAD DXF (AC1021 UTF-8) cho toàn bộ Sơ đồ đơn tuyến (SLD).
- * AutoCAD mở trực tiếp đầy đủ Layer, Linetype, font tiếng Việt và cho phép Lưu (Save As) sang .dwg.
+ * Sinh file bản vẽ CAD chuẩn AutoCAD DXF (AC1021 UTF-8) cho toàn bộ Sơ đồ đơn tuyến (SLD)
+ * theo cấu trúc dàn trang bản vẽ kỹ thuật:
+ * - SLD-01 (hoặc nhiều tờ tổng quan nếu hệ thống lớn): Nguồn 22kV, MBA, MPĐ, ATS, MSB, Tủ bù & đầu nối tủ DB.
+ * - SLD-02..N: Chi tiết từng tủ DB (~10 lộ/bản vẽ, tủ < 6 lộ kề nhau ghép chung 1 bản vẽ), theo đúng thứ tự kéo thả.
  */
 export function buildSldDxfString(
   project: Project,
   calc: SystemCalculationResult,
-  filterSubstationId = 'ALL'
+  filterSubstationId = 'ALL',
+  cadTemplate?: CadTitleBlockTemplate | null
 ): string {
-  const layout = computeSldLayout(project, calc, filterSubstationId);
+  const activeTemplate =
+    cadTemplate !== undefined ? cadTemplate : loadSavedCadTemplate();
+  const useCustomTemplate = Boolean(
+    activeTemplate &&
+      activeTemplate.enabled &&
+      activeTemplate.primitives.length > 0
+  );
+
+  const plan: SldSheetPlan = planSldPdfSheets(
+    project,
+    calc,
+    filterSubstationId
+  );
   const dxf = new DxfWriter();
 
   // Cấu hình đơn vị mm, mã hóa UTF-8 & font Arial để AutoCAD hiển thị chuẩn tiếng Việt
@@ -73,7 +505,7 @@ export function buildSldDxfString(
   dxf.document.styleStandard.fontFileName = 'arial.ttf';
   dxf.setVariable('$DWGCODEPAGE', { 3: 'UTF-8' });
 
-  // Khai báo linetype nét đứt cho khóa liên động thanh cái / ATS
+  // Khai báo linetype nét đứt cho khóa liên động thanh cái / ATS & đường phân cách
   dxf.addLType('DASHED', 'Dashed __ __ __', [12, -6]);
 
   // Khai báo chuẩn Layer kỹ thuật điện
@@ -87,19 +519,62 @@ export function buildSldDxfString(
   dxf.addLayer(LAYER_TEXT_POWER, Colors.White, 'Continuous');
   dxf.addLayer(LAYER_TEXT_SC, Colors.Cyan, 'Continuous');
   dxf.addLayer(LAYER_FRAME, Colors.Yellow, 'Continuous');
+  dxf.addLayer(LAYER_CUSTOM_TB, Colors.Yellow, 'Continuous');
+
+  const allowBusCoupler =
+    filterSubstationId === 'ALL' && Boolean(project.busCouplerEnabled);
+
+  // Map từng Substation -> số thứ tự bản vẽ Tổng quan (SLD-01, ...)
+  const overviewSheetBySubId: Record<string, number> = {};
+  const substations = ensureProjectSubstations(project);
+  for (const s of plan.sheets) {
+    if (s.kind === 'OVERVIEW') {
+      for (const sIdx of s.substationIndices) {
+        const sub = substations[sIdx];
+        if (sub) overviewSheetBySubId[sub.id] = s.sheetNumber;
+      }
+    }
+  }
+
+  // Tính hình học từng bản vẽ để sắp xếp ngay hàng trong AutoCAD Modelspace
+  const computedSheets: ComputedCadSheet[] = plan.sheets.map((sheet) => {
+    if (sheet.kind === 'OVERVIEW') {
+      return computeOverviewSheetGeometry(project, calc, sheet, allowBusCoupler);
+    }
+    if (sheet.kind === 'DETAIL_DBS') {
+      return computeDetailDbsSheetGeometry(calc, sheet);
+    }
+    return computeDetailDirectLoadsSheetGeometry(sheet);
+  });
 
   const MARGIN = 60;
+  const TOP_OFFSET = 34;
   const TITLE_H = 150;
-  const sheetW = Math.max(1260, layout.canvasWidth + MARGIN * 2);
-  const sheetH = layout.canvasHeight + MARGIN * 2 + TITLE_H + 35;
+  const SHEET_GAP = 140;
 
-  // Chuyển hệ tọa độ SVG (Y hướng xuống) -> AutoCAD (Y hướng lên)
-  const cx = (svgX: number) => Number((svgX + MARGIN).toFixed(2));
-  const cy = (svgY: number) => Number((sheetH - MARGIN - svgY).toFixed(2));
+  const sheetFrameWidths = computedSheets.map((cs) =>
+    Math.max(1500, Math.ceil(cs.contentWidth + MARGIN * 2))
+  );
+  const maxContentH = computedSheets.reduce(
+    (m, cs) => Math.max(m, cs.contentHeight),
+    720
+  );
+  const uniformFrameH = Math.max(
+    1060,
+    Math.ceil(maxContentH + MARGIN + TOP_OFFSET + TITLE_H + 55)
+  );
+
+  let currentSheetOriginX = 0;
+  let activeSheetOffsetX = MARGIN;
+  let activeFrameH = uniformFrameH;
+  let maxFrameHSeen = uniformFrameH;
+
+  // Chuyển hệ tọa độ bản vẽ cục bộ (Y hướng xuống) -> AutoCAD Modelspace (Y hướng lên)
+  const cx = (svgX: number) =>
+    Number((activeSheetOffsetX + svgX).toFixed(2));
+  const cy = (svgY: number) =>
+    Number((activeFrameH - MARGIN - TOP_OFFSET - svgY).toFixed(2));
   const p3 = (svgX: number, svgY: number) => point3d(cx(svgX), cy(svgY), 0);
-
-  dxf.setVariable('$EXTMIN', { 10: 0, 20: 0, 30: 0 });
-  dxf.setVariable('$EXTMAX', { 10: sheetW, 20: sheetH, 30: 0 });
 
   const addLine = (
     x1: number,
@@ -113,7 +588,10 @@ export function buildSldDxfString(
   ) => {
     if (width && width > 0) {
       dxf.addLWPolyline(
-        [{ point: point2d(cx(x1), cy(y1)) }, { point: point2d(cx(x2), cy(y2)) }],
+        [
+          { point: point2d(cx(x1), cy(y1)) },
+          { point: point2d(cx(x2), cy(y2)) },
+        ],
         {
           layerName,
           constantWidth: width,
@@ -230,19 +708,21 @@ export function buildSldDxfString(
     }
   };
 
-  // Vẽ nhánh DB và Phụ tải đệ quy
-  const drawBranch = (branch: PositionedBranch, genEnabledInMsb: boolean) => {
+  // Vẽ nhánh DB và Phụ tải đệ quy (dùng cho bản vẽ chi tiết)
+  const drawBranch = (branch: PositionedDetailBranch, genEnabledInMsb: boolean) => {
     const { node, x, parentBusY } = branch;
     const res = calc.nodesById[node.id];
     if (!res) return;
 
     const statusCol = statusColor(res.status);
     const isPriority =
-      genEnabledInMsb && (node.priorityLoad === true || node.category === 'FIRE_PUMP');
+      genEnabledInMsb &&
+      (node.priorityLoad === true || node.category === 'FIRE_PUMP');
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
-    const cableBottomY = node.kind === 'DB' ? parentBusY + 185 : parentBusY + 170;
+    const cableBottomY =
+      node.kind === 'DB' ? parentBusY + 185 : parentBusY + 170;
 
     const hasChildren = branch.children.length > 0;
     const childMinX = hasChildren
@@ -305,7 +785,7 @@ export function buildSldDxfString(
       MTextAttachmentPoint.MiddleLeft
     );
 
-    // Bộ lưu điện UPS dự phòng (nếu tủ DB có trang bị UPS)
+    // Bộ lưu điện UPS dự phòng (nếu tủ DB nhánh con có trang bị UPS)
     if (node.kind === 'DB' && res.ups?.enabled) {
       const u = res.ups;
       const uTop = cableBottomY - 58;
@@ -319,7 +799,6 @@ export function buildSldDxfString(
         4,
         u.status === 'FAIL' ? Colors.Red : Colors.Blue
       );
-      // Ký hiệu AC/DC | DC/AC
       addRect(x - 60, uTop + 10, x - 34, uTop + 32, LAYER_EQUIPMENT, 2, Colors.Blue);
       addLine(x - 60, uTop + 32, x - 34, uTop + 10, LAYER_EQUIPMENT, 1.0, Colors.Blue);
       if (u.hasMaintenanceBypass) {
@@ -366,7 +845,7 @@ export function buildSldDxfString(
     }
 
     if (node.kind === 'DB') {
-      // Hộp Tủ phân phối DB
+      // Hộp Tủ phân phối DB nhánh con
       addRect(
         x - 74,
         cableBottomY,
@@ -401,9 +880,16 @@ export function buildSldDxfString(
         MTextAttachmentPoint.MiddleCenter
       );
 
-      // Thanh cái nhánh DB
+      // Thanh cái nhánh DB con
       addLine(x, cableBottomY + 58, x, parentBusY + 250, LAYER_BUSBAR, 2.2);
-      addLine(childMinX, parentBusY + 250, childMaxX, parentBusY + 250, LAYER_BUSBAR, 3.8);
+      addLine(
+        childMinX,
+        parentBusY + 250,
+        childMaxX,
+        parentBusY + 250,
+        LAYER_BUSBAR,
+        3.8
+      );
     } else {
       // Ký hiệu Động cơ (M) hoặc Phụ tải tam giác
       if (node.category === 'MOTOR' || node.category === 'FIRE_PUMP') {
@@ -496,19 +982,29 @@ export function buildSldDxfString(
     }
   };
 
-  // Vẽ nguồn dự phòng (MPĐ + Tủ hòa + ATS) cho từng tủ MSB
+  // Vẽ nguồn dự phòng (MPĐ + Tủ hòa + ATS) cho từng tủ MSB trên bản vẽ Tổng quan
   const drawMsbGeneratorAndAts = (
-    subLayout: SubstationLayout,
-    mLayout: MsbLayout,
-    isSingleMsbSub: boolean
+    subLayout: OverviewSubGeometry,
+    mLayout: OverviewMsbGeometry,
+    isSingleMsbSub: boolean,
+    msbBusY: number,
+    secBusY: number
   ) => {
-    const { msbUnit, msbCalc, normalInX, atsX, syncCenterX, genSpacing, syncSpan } = mLayout;
+    const {
+      msbUnit,
+      msbCalc,
+      normalInX,
+      atsX,
+      syncCenterX,
+      genSpacing,
+      syncSpan,
+    } = mLayout;
     const genCalc = msbCalc.generator;
     const gen = msbUnit.generator;
     const trCalc = subLayout.subCalc.transformer;
     const feeder = msbCalc.feederResult;
 
-    const startY = isSingleMsbSub ? 202 : layout.secBusY;
+    const startY = isSingleMsbSub ? 202 : secBusY;
     const feederCbY = isSingleMsbSub ? 262 : 284;
     const elbowY = isSingleMsbSub ? 312 : 332;
     const atsTopY = isSingleMsbSub ? 340 : 458;
@@ -551,7 +1047,7 @@ export function buildSldDxfString(
         feeder.status,
         `${feeder.breakerBrandLabel} - ${feeder.equipmentSeries}`
       );
-      addLine(normalInX, feederCbY + 18, normalInX, layout.msbBusY, LAYER_CABLE, 2.5);
+      addLine(normalInX, feederCbY + 18, normalInX, msbBusY, LAYER_CABLE, 2.5);
       return;
     }
 
@@ -738,7 +1234,14 @@ export function buildSldDxfString(
           MTextAttachmentPoint.MiddleLeft
         );
 
-        addLine(gx, genMultiCardY + 42, gx, genMultiCbY - 18, LAYER_GENERATOR, 1.8);
+        addLine(
+          gx,
+          genMultiCardY + 42,
+          gx,
+          genMultiCbY - 18,
+          LAYER_GENERATOR,
+          1.8
+        );
         drawBreakerSymbol(
           gx,
           genMultiCbY,
@@ -822,47 +1325,10 @@ export function buildSldDxfString(
       MTextAttachmentPoint.MiddleCenter
     );
 
-    addLine(atsX, atsTopY + 54, atsX, layout.msbBusY, LAYER_BUSBAR, 3.0);
+    addLine(atsX, atsTopY + 54, atsX, msbBusY, LAYER_BUSBAR, 3.0);
   };
 
-  // ================= 1. KHUNG TÊN & VIỀN BẢN VẼ KỸ THUẬT =================
-  dxf.addRectangle(
-    point2d(15, sheetH - 15),
-    point2d(sheetW - 15, 15),
-    { layerName: LAYER_FRAME, constantWidth: 2.0 }
-  );
-  dxf.addRectangle(
-    point2d(23, sheetH - 23),
-    point2d(sheetW - 23, 23),
-    { layerName: LAYER_FRAME, constantWidth: 0.8 }
-  );
-
-  // Khung tên chuẩn góc phải dưới bản vẽ (CAD Y từ 23 -> 23 + TITLE_H)
-  const tbRight = sheetW - 23;
-  const tbLeft = tbRight - 660;
-  const tbBottom = 23;
-  const tbTop = tbBottom + TITLE_H;
-
-  dxf.addRectangle(point2d(tbLeft, tbTop), point2d(tbRight, tbBottom), {
-    layerName: LAYER_FRAME,
-    constantWidth: 1.5,
-  });
-  dxf.addLine(point3d(tbLeft, tbTop - 42, 0), point3d(tbRight, tbTop - 42, 0), {
-    layerName: LAYER_FRAME,
-  });
-  dxf.addLine(point3d(tbLeft, tbTop - 84, 0), point3d(tbRight, tbTop - 84, 0), {
-    layerName: LAYER_FRAME,
-  });
-  dxf.addLine(point3d(tbLeft, tbTop - 118, 0), point3d(tbRight, tbTop - 118, 0), {
-    layerName: LAYER_FRAME,
-  });
-  dxf.addLine(point3d(tbLeft + 380, tbTop - 42, 0), point3d(tbLeft + 380, tbBottom, 0), {
-    layerName: LAYER_FRAME,
-  });
-  dxf.addLine(point3d(tbLeft + 520, tbTop - 84, 0), point3d(tbLeft + 520, tbBottom, 0), {
-    layerName: LAYER_FRAME,
-  });
-
+  // Vẽ khung viền & khung tên kỹ thuật cho từng bản vẽ SLD-01, SLD-02, ...
   const exportDate = new Date().toLocaleDateString('vi-VN');
   const brandKey = project.settings.breakerBrand || 'SCHNEIDER';
   const brandLabel = BREAKER_BRAND_LABELS[brandKey] || brandKey;
@@ -870,393 +1336,1169 @@ export function buildSldDxfString(
     calc.totals.substationCount > 1
       ? `${calc.totals.substationCount} Trạm BA (${calc.totals.totalTransformerKva} kVA) - ${calc.totals.msbCount} MSB`
       : `MBA ${project.transformer.kva} kVA (${calc.totals.msbCount} MSB)`;
+  const totalSheets = computedSheets.length;
 
-  dxf.addMText(
-    point3d(tbLeft + 14, tbTop - 21, 0),
-    13,
-    `CÔNG TY CỔ PHẦN KỸ THUẬT TÂN PHÁT LONG (TPL)  |  LOWVOLTAGECAL`,
-    {
+  const stampCustomCadTemplate = (
+    tpl: CadTitleBlockTemplate,
+    anchorX: number,
+    anchorY: number,
+    scale: number,
+    stampCtx: CadTextStampContext
+  ) => {
+    const tx = (px: number) => Number((anchorX + px * scale).toFixed(2));
+    const ty = (py: number) => Number((anchorY + py * scale).toFixed(2));
+
+    for (const prim of tpl.primitives) {
+      if (prim.kind === 'LINE') {
+        dxf.addLine(
+          point3d(tx(prim.x1), ty(prim.y1), 0),
+          point3d(tx(prim.x2), ty(prim.y2), 0),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            colorNumber: prim.colorIndex,
+            lineType: prim.lineType,
+          }
+        );
+      } else if (prim.kind === 'POLYLINE' && prim.points.length >= 2) {
+        dxf.addLWPolyline(
+          prim.points.map((pt) => ({
+            point: point2d(tx(pt.x), ty(pt.y)),
+            bulge: pt.bulge,
+          })),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            constantWidth: prim.constantWidth
+              ? Math.max(0.2, prim.constantWidth * scale)
+              : undefined,
+            flags: prim.closed
+              ? LWPolylineFlags.Closed
+              : LWPolylineFlags.None,
+            colorNumber: prim.colorIndex,
+            lineType: prim.lineType,
+          }
+        );
+      } else if (prim.kind === 'SOLID' && prim.points.length >= 3) {
+        dxf.addLWPolyline(
+          prim.points.map((pt) => ({ point: point2d(tx(pt.x), ty(pt.y)) })),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            flags: LWPolylineFlags.Closed,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      } else if (prim.kind === 'CIRCLE') {
+        dxf.addCircle(
+          point3d(tx(prim.cx), ty(prim.cy), 0),
+          Math.max(0.1, prim.r * scale),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      } else if (prim.kind === 'ARC') {
+        dxf.addArc(
+          point3d(tx(prim.cx), ty(prim.cy), 0),
+          Math.max(0.1, prim.r * scale),
+          prim.startDeg,
+          prim.endDeg,
+          {
+            layerName: LAYER_CUSTOM_TB,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      } else if (prim.kind === 'TEXT') {
+        const resolved = resolveCadTemplateText(
+          prim.text,
+          prim.attribTag,
+          stampCtx
+        );
+        if (!resolved) continue;
+        let attachment = MTextAttachmentPoint.BottomLeft;
+        if (prim.vAlign === 'TOP') {
+          attachment =
+            prim.hAlign === 'CENTER'
+              ? MTextAttachmentPoint.TopCenter
+              : prim.hAlign === 'RIGHT'
+                ? MTextAttachmentPoint.TopRight
+                : MTextAttachmentPoint.TopLeft;
+        } else if (prim.vAlign === 'MIDDLE') {
+          attachment =
+            prim.hAlign === 'CENTER'
+              ? MTextAttachmentPoint.MiddleCenter
+              : prim.hAlign === 'RIGHT'
+                ? MTextAttachmentPoint.MiddleRight
+                : MTextAttachmentPoint.MiddleLeft;
+        } else {
+          attachment =
+            prim.hAlign === 'CENTER'
+              ? MTextAttachmentPoint.BottomCenter
+              : prim.hAlign === 'RIGHT'
+                ? MTextAttachmentPoint.BottomRight
+                : MTextAttachmentPoint.BottomLeft;
+        }
+
+        dxf.addMText(
+          point3d(tx(prim.x), ty(prim.y), 0),
+          Math.max(1.8, prim.height * scale),
+          resolved,
+          {
+            layerName: LAYER_CUSTOM_TB,
+            attachmentPoint: attachment,
+            drawingDirection: MTextDrawingDirection.LeftToRight,
+            width: prim.maxWidth ? prim.maxWidth * scale : 0,
+            rotation: prim.rotationDeg || 0,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      }
+    }
+  };
+
+  const drawSheetFrameAndTitleBlock = (
+    sheet: SldPdfSheet,
+    originX: number,
+    frameW: number,
+    frameH: number
+  ) => {
+    const sheetCode = `SLD-${padSheetNum(sheet.sheetNumber)}`;
+    const totalCode = padSheetNum(totalSheets);
+    const stampCtx: CadTextStampContext = {
+      projectName: project.name,
+      clientName: project.clientName || '—',
+      location: project.location || '—',
+      engineer: project.engineer || 'TPL Engineering',
+      exportDate,
+      sheetCode,
+      totalCode,
+      sheetNumber: sheet.sheetNumber,
+      totalSheets,
+      sheetTitle: sheet.title,
+      totalPowerKw: calc.totals.totalLoadBeforeKw,
+      breakerBrand: brandLabel,
+      subSummary,
+    };
+
+    if (
+      useCustomTemplate &&
+      activeTemplate &&
+      activeTemplate.placementMode === 'FULL_FRAME'
+    ) {
+      const tplW = Math.max(1, activeTemplate.bounds.width);
+      const tplH = Math.max(1, activeTemplate.bounds.height);
+      const tplScale = Math.min(frameW / tplW, frameH / tplH);
+      const offsetX = originX + (frameW - tplW * tplScale) / 2;
+      const offsetY = (frameH - tplH * tplScale) / 2;
+      stampCustomCadTemplate(activeTemplate, offsetX, offsetY, tplScale, stampCtx);
+
+      if (activeTemplate.stampSheetBadge) {
+        dxf.addMText(
+          point3d(originX + MARGIN, frameH - 46, 0),
+          12.0,
+          `[${sheetCode}/${totalCode}] ${sheet.title.toUpperCase()}`,
+          {
+            layerName: LAYER_FRAME,
+            attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+            drawingDirection: MTextDrawingDirection.LeftToRight,
+            width: Math.max(400, frameW - MARGIN * 2),
+          }
+        );
+      }
+      return;
+    }
+
+    // Viền ngoài & viền trong bản vẽ
+    dxf.addRectangle(
+      point2d(originX + 15, frameH - 15),
+      point2d(originX + frameW - 15, 15),
+      { layerName: LAYER_FRAME, constantWidth: 2.0 }
+    );
+    dxf.addRectangle(
+      point2d(originX + 23, frameH - 23),
+      point2d(originX + frameW - 23, 23),
+      { layerName: LAYER_FRAME, constantWidth: 0.8 }
+    );
+
+    // Tiêu đề bản vẽ phía trên góc trái bên trong khung
+    if (!useCustomTemplate || activeTemplate?.stampSheetBadge !== false) {
+      dxf.addMText(
+        point3d(originX + MARGIN, frameH - 46, 0),
+        12.5,
+        `[${sheetCode}/${totalCode}] ${sheet.title.toUpperCase()}`,
+        {
+          layerName: LAYER_FRAME,
+          attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+          drawingDirection: MTextDrawingDirection.LeftToRight,
+          width: Math.max(400, frameW - MARGIN * 2),
+        }
+      );
+    }
+
+    // Nếu người dùng nạp mẫu "Chỉ góc khung tên" -> gắn vào góc phải dưới thay cho khung tên mặc định
+    if (
+      useCustomTemplate &&
+      activeTemplate &&
+      activeTemplate.placementMode === 'TITLE_BLOCK_ONLY'
+    ) {
+      const tplW = Math.max(1, activeTemplate.bounds.width);
+      const tplH = Math.max(1, activeTemplate.bounds.height);
+      const tbScale = Math.min(680 / tplW, 175 / tplH);
+      const tbRight = originX + frameW - 23;
+      const tbBottom = 23;
+      const anchorX = tbRight - tplW * tbScale;
+      stampCustomCadTemplate(activeTemplate, anchorX, tbBottom, tbScale, stampCtx);
+      return;
+    }
+
+    // Khung tên mặc định chuẩn góc phải dưới bản vẽ (CAD Y từ 23 -> 23 + TITLE_H)
+    const tbRight = originX + frameW - 23;
+    const tbLeft = tbRight - 660;
+    const tbBottom = 23;
+    const tbTop = tbBottom + TITLE_H;
+
+    dxf.addRectangle(point2d(tbLeft, tbTop), point2d(tbRight, tbBottom), {
       layerName: LAYER_FRAME,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 630,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 14, tbTop - 63, 0),
-    11,
-    `DỰ ÁN: ${project.name}  —  SƠ ĐỒ ĐƠN TUYẾN HỆ THỐNG ĐIỆN HẠ THẾ`,
-    {
-      layerName: LAYER_TEXT_POWER,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 355,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 392, tbTop - 63, 0),
-    9.5,
-    `QUY MÔ: ${subSummary}`,
-    {
-      layerName: LAYER_TEXT_POWER,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 260,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 14, tbTop - 101, 0),
-    9.5,
-    `CHỦ ĐẦU TƯ: ${project.clientName || '—'}  |  ĐỊA ĐIỂM: ${project.location || '—'}`,
-    {
-      layerName: LAYER_TEXT_POWER,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 355,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 392, tbTop - 101, 0),
-    9.5,
-    `THIẾT KẾ: ${project.engineer || 'TPL Engineering'}`,
-    {
-      layerName: LAYER_TEXT_POWER,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 120,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 532, tbTop - 101, 0),
-    9.5,
-    `NGÀY: ${exportDate}`,
-    {
-      layerName: LAYER_TEXT_POWER,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 120,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 14, tbBottom + 16, 0),
-    9.0,
-    `TIÊU CHUẨN: TCVN 9206 / IEC 60364 / IEC 60909  |  HÃNG CB: ${brandLabel}`,
-    {
-      layerName: LAYER_TEXT_SC,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 355,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 392, tbBottom + 16, 0),
-    9.0,
-    `TỔNG Ptt: ${calc.totals.totalLoadBeforeKw} kW`,
-    {
-      layerName: LAYER_TEXT_SC,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 120,
-    }
-  );
-  dxf.addMText(
-    point3d(tbLeft + 532, tbBottom + 16, 0),
-    10.5,
-    `BẢN VẼ: SLD-01`,
-    {
-      layerName: LAYER_FRAME,
-      attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-      drawingDirection: MTextDrawingDirection.LeftToRight,
-      width: 120,
-    }
-  );
-
-  // ================= 2. VẼ TOÀN BỘ CÁC TRẠM BIẾN ÁP & TỦ MSB =================
-  layout.subLayouts.forEach((subLayout, sIdx) => {
-    const { sub, subCalc, transformerX, secBusLeft, secBusRight, msbs } = subLayout;
-    const isSingleMsbSub = msbs.length === 1;
-
-    // 2.1 Lưới trung thế 22kV & Tủ RMU/FCO
-    addLine(transformerX - 110, 36, transformerX + 110, 36, LAYER_MV, 3.2);
-    addLabel(
-      transformerX,
-      20,
-      9.2,
-      `${sub.code} - Lưới 22kV (SkQ = ${sub.transformer.gridShortCircuitMva} MVA)`,
-      LAYER_MV,
-      MTextAttachmentPoint.MiddleCenter
+      constantWidth: 1.5,
+    });
+    dxf.addLine(
+      point3d(tbLeft, tbTop - 42, 0),
+      point3d(tbRight, tbTop - 42, 0),
+      { layerName: LAYER_FRAME }
     );
-    addLine(transformerX, 36, transformerX, 62, LAYER_MV, 1.8);
-    addLine(transformerX - 6, 62, transformerX, 82, LAYER_MV, 1.8);
-    addLine(transformerX, 82, transformerX, 102, LAYER_EQUIPMENT, 1.8);
-    addLabel(
-      transformerX + 14,
-      72,
-      8.5,
-      'RMU 24kV / FCO',
-      LAYER_MV,
-      MTextAttachmentPoint.MiddleLeft
+    dxf.addLine(
+      point3d(tbLeft, tbTop - 84, 0),
+      point3d(tbRight, tbTop - 84, 0),
+      { layerName: LAYER_FRAME }
+    );
+    dxf.addLine(
+      point3d(tbLeft, tbTop - 118, 0),
+      point3d(tbRight, tbTop - 118, 0),
+      { layerName: LAYER_FRAME }
+    );
+    dxf.addLine(
+      point3d(tbLeft + 380, tbTop - 42, 0),
+      point3d(tbLeft + 380, tbBottom, 0),
+      { layerName: LAYER_FRAME }
+    );
+    dxf.addLine(
+      point3d(tbLeft + 520, tbTop - 84, 0),
+      point3d(tbLeft + 520, tbBottom, 0),
+      { layerName: LAYER_FRAME }
     );
 
-    // 2.2 Máy biến áp 22/0.4kV
-    const trY = 130;
-    addRect(
-      transformerX - 122,
-      trY - 28,
-      transformerX + 122,
-      trY + 72,
-      LAYER_EQUIPMENT,
-      6,
-      subCalc.transformer.status !== 'PASS'
-        ? statusColor(subCalc.transformer.status)
-        : undefined
+    dxf.addMText(
+      point3d(tbLeft + 14, tbTop - 21, 0),
+      13,
+      `CÔNG TY CỔ PHẦN KỸ THUẬT TÂN PHÁT LONG (TPL)  |  LOWVOLTAGECAL`,
+      {
+        layerName: LAYER_FRAME,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 630,
+      }
     );
-    dxf.addCircle(p3(transformerX - 66, trY + 12), 17, { layerName: LAYER_MV });
-    dxf.addCircle(p3(transformerX - 66, trY + 32), 17, { layerName: LAYER_EQUIPMENT });
-    addLabel(
-      transformerX - 66,
-      trY + 12,
-      8.5,
-      'Δ',
-      LAYER_MV,
-      MTextAttachmentPoint.MiddleCenter
+    dxf.addMText(
+      point3d(tbLeft + 14, tbTop - 63, 0),
+      10.5,
+      `DỰ ÁN: ${project.name}  —  ${sheet.title}`,
+      {
+        layerName: LAYER_TEXT_POWER,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 355,
+      }
     );
-    addLabel(
-      transformerX - 66,
-      trY + 32,
-      8.5,
-      'Yn',
-      LAYER_EQUIPMENT,
-      MTextAttachmentPoint.MiddleCenter
+    dxf.addMText(
+      point3d(tbLeft + 392, tbTop - 63, 0),
+      9.5,
+      `QUY MÔ: ${subSummary}`,
+      {
+        layerName: LAYER_TEXT_POWER,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 260,
+      }
     );
+    dxf.addMText(
+      point3d(tbLeft + 14, tbTop - 101, 0),
+      9.5,
+      `CHỦ ĐẦU TƯ: ${project.clientName || '—'}  |  ĐỊA ĐIỂM: ${project.location || '—'}`,
+      {
+        layerName: LAYER_TEXT_POWER,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 355,
+      }
+    );
+    dxf.addMText(
+      point3d(tbLeft + 392, tbTop - 101, 0),
+      9.5,
+      `THIẾT KẾ: ${project.engineer || 'TPL Engineering'}`,
+      {
+        layerName: LAYER_TEXT_POWER,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 120,
+      }
+    );
+    dxf.addMText(
+      point3d(tbLeft + 532, tbTop - 101, 0),
+      9.5,
+      `NGÀY: ${exportDate}`,
+      {
+        layerName: LAYER_TEXT_POWER,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 120,
+      }
+    );
+    dxf.addMText(
+      point3d(tbLeft + 14, tbBottom + 16, 0),
+      9.0,
+      `TIÊU CHUẨN: TCVN 9206 / IEC 60364 / IEC 60909  |  HÃNG CB: ${brandLabel}`,
+      {
+        layerName: LAYER_TEXT_SC,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 355,
+      }
+    );
+    dxf.addMText(
+      point3d(tbLeft + 392, tbBottom + 16, 0),
+      9.0,
+      `TỔNG Ptt: ${calc.totals.totalLoadBeforeKw} kW`,
+      {
+        layerName: LAYER_TEXT_SC,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 120,
+      }
+    );
+    dxf.addMText(
+      point3d(tbLeft + 532, tbBottom + 16, 0),
+      10.2,
+      `BẢN VẼ: ${sheetCode}/${totalCode}`,
+      {
+        layerName: LAYER_FRAME,
+        attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+        drawingDirection: MTextDrawingDirection.LeftToRight,
+        width: 120,
+      }
+    );
+  };
 
-    addLabel(
-      transformerX - 38,
-      trY - 7,
-      9.8,
-      `${sub.code} - ${sub.transformer.kva} kVA`,
-      LAYER_TEXT_POWER,
-      MTextAttachmentPoint.MiddleLeft
-    );
-    addLabel(
-      transformerX - 38,
-      trY + 9,
-      8.5,
-      `22/0.4kV | uk=${sub.transformer.ukPercent}%`,
-      LAYER_TEXT_POWER,
-      MTextAttachmentPoint.MiddleLeft
-    );
-    addLabel(
-      transformerX - 38,
-      trY + 24,
-      8.5,
-      `Tải ${subCalc.transformer.loadingPercentAfter}% | In=${subCalc.transformer.ratedCurrentA}A`,
-      LAYER_TEXT_POWER,
-      MTextAttachmentPoint.MiddleLeft,
-      0,
-      subCalc.transformer.loadingPercentAfter > 100 ? Colors.Red : undefined
-    );
-    addLabel(
-      transformerX - 38,
-      trY + 39,
-      8.2,
-      `Ik3=${subCalc.transformer.ik3SecondaryKa}kA | ipk=${subCalc.transformer.ipkSecondaryKa}kA`,
-      LAYER_TEXT_SC,
-      MTextAttachmentPoint.MiddleLeft
-    );
-    addLabel(
-      transformerX - 38,
-      trY + 54,
-      8.0,
-      `cos φ sau bù: ${subCalc.transformer.cosPhiAfter} (${sub.msbs.length} MSB)`,
-      LAYER_TEXT_POWER,
-      MTextAttachmentPoint.MiddleLeft,
-      0,
-      Colors.Red
-    );
+  // ================= VẼ TỪNG KHUNG BẢN VẼ SLD-01 .. SLD-N =================
+  computedSheets.forEach((cs, idx) => {
+    let frameW = sheetFrameWidths[idx];
+    let frameH = uniformFrameH;
 
-    // 2.3 Thanh cái phân phối 0.4kV đầu cực MBA (nếu trạm có >= 2 MSB)
-    if (!isSingleMsbSub) {
-      const secBusLoadA = (
-        (subCalc.transformer.loadAfterKva * 1000) /
-        (Math.sqrt(3) * project.settings.voltageLineV)
-      ).toFixed(0);
-      addLine(transformerX, 202, transformerX, layout.secBusY, LAYER_BUSBAR, 3.0);
-      addLine(secBusLeft, layout.secBusY, secBusRight, layout.secBusY, LAYER_BUSBAR, 4.5);
-      addLabel(
-        transformerX + 10,
-        layout.secBusY - 12,
-        8.2,
-        `BUS 0.4kV (${sub.code}) | I_tải=${secBusLoadA}A / In=${subCalc.transformer.ratedCurrentA}A`,
-        LAYER_BUSBAR,
-        MTextAttachmentPoint.MiddleLeft
+    if (
+      useCustomTemplate &&
+      activeTemplate &&
+      activeTemplate.placementMode === 'FULL_FRAME'
+    ) {
+      const tplW = Math.max(1, activeTemplate.bounds.width);
+      const tplH = Math.max(1, activeTemplate.bounds.height);
+      const reqW = Math.max(1500, Math.ceil(cs.contentWidth + MARGIN * 2));
+      const reqH = Math.max(
+        1060,
+        Math.ceil(cs.contentHeight + MARGIN + TOP_OFFSET + 235)
       );
+      const scale = Math.max(reqW / tplW, reqH / tplH);
+      frameW = Math.ceil(tplW * scale);
+      frameH = Math.ceil(tplH * scale);
     }
 
-    // 2.4 Các tủ MSB thuộc trạm
-    for (const mLayout of msbs) {
-      const { msbUnit, msbCalc, msbBusLeft, msbBusRight, capacitorX, topBranches } = mLayout;
-      const msbNode = msbUnit.rootMsb;
-      const msbRes = msbCalc.feederResult;
-      const busbar = msbCalc.busbar;
-      const capCalc = msbCalc.capacitor;
+    activeFrameH = frameH;
+    if (frameH > maxFrameHSeen) maxFrameHSeen = frameH;
+    activeSheetOffsetX =
+      currentSheetOriginX +
+      Math.max(MARGIN, Math.round((frameW - cs.contentWidth) / 2));
 
-      drawMsbGeneratorAndAts(subLayout, mLayout, isSingleMsbSub);
+    drawSheetFrameAndTitleBlock(cs.sheet, currentSheetOriginX, frameW, frameH);
 
-      // Thanh cái tổng MSB + Nhãn tủ MSB & Dòng tải Busbar
-      addLine(msbBusLeft, layout.msbBusY, msbBusRight, layout.msbBusY, LAYER_BUSBAR, 5.2);
-      const labelBoxRight = msbBusLeft + Math.max(320, Math.min(410, msbBusRight - msbBusLeft));
-      const msbHasUps = !!msbRes.ups?.enabled;
-      addRect(
-        msbBusLeft,
-        layout.msbBusY - (msbHasUps ? 68 : 52),
-        labelBoxRight,
-        layout.msbBusY - 8,
-        LAYER_EQUIPMENT,
-        4,
-        busbar.status !== 'PASS' ? statusColor(busbar.status) : undefined
-      );
-      addLabel(
-        msbBusLeft + 10,
-        layout.msbBusY - (msbHasUps ? 51 : 35),
-        8.8,
-        `${msbNode.code}: ${msbNode.name.slice(0, 16)} | P=${msbRes.activePowerKw}kW | Ik3=${msbRes.ik3MaxKa}kA`,
-        LAYER_TEXT_POWER,
-        MTextAttachmentPoint.MiddleLeft
-      );
-      addLabel(
-        msbBusLeft + 10,
-        layout.msbBusY - (msbHasUps ? 34 : 18),
-        8.2,
-        `BUSBAR ${busbar.material} ${busbar.ratedCurrentA}A (${busbar.barSizeMm}) | Tải Ib=${busbar.loadCurrentA}A (${busbar.loadingPercent}%)`,
-        LAYER_BUSBAR,
-        MTextAttachmentPoint.MiddleLeft,
-        0,
-        busbar.status === 'FAIL' ? Colors.Red : Colors.Yellow
-      );
-      if (msbRes.ups?.enabled) {
+    if (cs.kind === 'OVERVIEW') {
+      const { subLayouts, msbBusY, secBusY } = cs;
+      subLayouts.forEach((subLayout, sIdx) => {
+        const { sub, subCalc, transformerX, secBusLeft, secBusRight, msbs } =
+          subLayout;
+        const isSingleMsbSub = msbs.length === 1;
+
+        // 1. Lưới trung thế 22kV & Tủ RMU/FCO
+        addLine(transformerX - 110, 36, transformerX + 110, 36, LAYER_MV, 3.2);
         addLabel(
-          msbBusLeft + 10,
-          layout.msbBusY - 17,
-          8.0,
-          `${msbRes.ups.label} (${msbRes.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}) | Tải ${msbRes.ups.loadingPercent}% | Iin=${msbRes.ups.inputCurrentWithChargeA}A`,
+          transformerX,
+          20,
+          9.2,
+          `${sub.code} - Lưới 22kV (SkQ = ${sub.transformer.gridShortCircuitMva} MVA)`,
+          LAYER_MV,
+          MTextAttachmentPoint.MiddleCenter
+        );
+        addLine(transformerX, 36, transformerX, 62, LAYER_MV, 1.8);
+        addLine(transformerX - 6, 62, transformerX, 82, LAYER_MV, 1.8);
+        addLine(transformerX, 82, transformerX, 102, LAYER_EQUIPMENT, 1.8);
+        addLabel(
+          transformerX + 14,
+          72,
+          8.5,
+          'RMU 24kV / FCO',
+          LAYER_MV,
+          MTextAttachmentPoint.MiddleLeft
+        );
+
+        // 2. Máy biến áp 22/0.4kV
+        const trY = 130;
+        addRect(
+          transformerX - 122,
+          trY - 28,
+          transformerX + 122,
+          trY + 72,
+          LAYER_EQUIPMENT,
+          6,
+          subCalc.transformer.status !== 'PASS'
+            ? statusColor(subCalc.transformer.status)
+            : undefined
+        );
+        dxf.addCircle(p3(transformerX - 66, trY + 12), 17, {
+          layerName: LAYER_MV,
+        });
+        dxf.addCircle(p3(transformerX - 66, trY + 32), 17, {
+          layerName: LAYER_EQUIPMENT,
+        });
+        addLabel(
+          transformerX - 66,
+          trY + 12,
+          8.5,
+          'Δ',
+          LAYER_MV,
+          MTextAttachmentPoint.MiddleCenter
+        );
+        addLabel(
+          transformerX - 66,
+          trY + 32,
+          8.5,
+          'Yn',
+          LAYER_EQUIPMENT,
+          MTextAttachmentPoint.MiddleCenter
+        );
+
+        addLabel(
+          transformerX - 38,
+          trY - 7,
+          9.8,
+          `${sub.code} - ${sub.transformer.kva} kVA`,
+          LAYER_TEXT_POWER,
+          MTextAttachmentPoint.MiddleLeft
+        );
+        addLabel(
+          transformerX - 38,
+          trY + 9,
+          8.5,
+          `22/0.4kV | uk=${sub.transformer.ukPercent}%`,
+          LAYER_TEXT_POWER,
+          MTextAttachmentPoint.MiddleLeft
+        );
+        addLabel(
+          transformerX - 38,
+          trY + 24,
+          8.5,
+          `Tải ${subCalc.transformer.loadingPercentAfter}% | In=${subCalc.transformer.ratedCurrentA}A`,
           LAYER_TEXT_POWER,
           MTextAttachmentPoint.MiddleLeft,
           0,
-          Colors.Blue
-        );
-      }
-
-      // Tủ bù cos phi của MSB
-      if (capCalc.enabled) {
-        addLine(capacitorX, layout.msbBusY, capacitorX, layout.msbBusY + 28, LAYER_CABLE, 1.8);
-        drawBreakerSymbol(
-          capacitorX,
-          layout.msbBusY + 46,
-          capCalc.breakerInA,
-          capCalc.breakerIcuKa,
-          'MCCB',
-          'PASS'
-        );
-        addLine(
-          capacitorX,
-          layout.msbBusY + 64,
-          capacitorX,
-          layout.msbBusY + 100,
-          LAYER_CABLE,
-          1.8
-        );
-        addLine(
-          capacitorX - 16,
-          layout.msbBusY + 100,
-          capacitorX + 16,
-          layout.msbBusY + 100,
-          LAYER_EQUIPMENT,
-          2.2
-        );
-        addLine(
-          capacitorX - 16,
-          layout.msbBusY + 108,
-          capacitorX + 16,
-          layout.msbBusY + 108,
-          LAYER_EQUIPMENT,
-          2.2
-        );
-
-        addRect(
-          capacitorX - 72,
-          layout.msbBusY + 120,
-          capacitorX + 72,
-          layout.msbBusY + 182,
-          LAYER_EQUIPMENT,
-          4
+          subCalc.transformer.loadingPercentAfter > 100 ? Colors.Red : undefined
         );
         addLabel(
-          capacitorX,
-          layout.msbBusY + 135,
-          8.8,
-          `TỦ BÙ ${msbNode.code}`,
+          transformerX - 38,
+          trY + 39,
+          8.2,
+          `Ik3=${subCalc.transformer.ik3SecondaryKa}kA | ipk=${subCalc.transformer.ipkSecondaryKa}kA`,
+          LAYER_TEXT_SC,
+          MTextAttachmentPoint.MiddleLeft
+        );
+        addLabel(
+          transformerX - 38,
+          trY + 54,
+          8.0,
+          `cos φ sau bù: ${subCalc.transformer.cosPhiAfter} (${sub.msbs.length} MSB)`,
+          LAYER_TEXT_POWER,
+          MTextAttachmentPoint.MiddleLeft,
+          0,
+          Colors.Red
+        );
+
+        // 3. Thanh cái phân phối 0.4kV đầu cực MBA (nếu trạm có >= 2 MSB)
+        if (!isSingleMsbSub) {
+          const secBusLoadA = (
+            (subCalc.transformer.loadAfterKva * 1000) /
+            (Math.sqrt(3) * project.settings.voltageLineV)
+          ).toFixed(0);
+          addLine(transformerX, 202, transformerX, secBusY, LAYER_BUSBAR, 3.0);
+          addLine(secBusLeft, secBusY, secBusRight, secBusY, LAYER_BUSBAR, 4.5);
+          addLabel(
+            transformerX + 10,
+            secBusY - 12,
+            8.2,
+            `BUS 0.4kV (${sub.code}) | I_tải=${secBusLoadA}A / In=${subCalc.transformer.ratedCurrentA}A`,
+            LAYER_BUSBAR,
+            MTextAttachmentPoint.MiddleLeft
+          );
+        }
+
+        // 4. Các tủ MSB thuộc trạm (KHÔNG vẽ tải chi tiết — chỉ vẽ ngăn xuất tuyến + tham chiếu SLD-02..N)
+        for (const mLayout of msbs) {
+          const {
+            msbUnit,
+            msbCalc,
+            msbBusLeft,
+            msbBusRight,
+            capacitorX,
+            stubs,
+          } = mLayout;
+          const msbNode = msbUnit.rootMsb;
+          const msbRes = msbCalc.feederResult;
+          const busbar = msbCalc.busbar;
+          const capCalc = msbCalc.capacitor;
+
+          drawMsbGeneratorAndAts(
+            subLayout,
+            mLayout,
+            isSingleMsbSub,
+            msbBusY,
+            secBusY
+          );
+
+          // Thanh cái tổng MSB + Nhãn tủ MSB & Dòng tải Busbar
+          addLine(
+            msbBusLeft,
+            msbBusY,
+            msbBusRight,
+            msbBusY,
+            LAYER_BUSBAR,
+            5.2
+          );
+          const labelBoxRight =
+            msbBusLeft +
+            Math.max(320, Math.min(410, msbBusRight - msbBusLeft));
+          const msbHasUps = !!msbRes.ups?.enabled;
+          addRect(
+            msbBusLeft,
+            msbBusY - (msbHasUps ? 68 : 52),
+            labelBoxRight,
+            msbBusY - 8,
+            LAYER_EQUIPMENT,
+            4,
+            busbar.status !== 'PASS' ? statusColor(busbar.status) : undefined
+          );
+          addLabel(
+            msbBusLeft + 10,
+            msbBusY - (msbHasUps ? 51 : 35),
+            8.8,
+            `${msbNode.code}: ${msbNode.name.slice(0, 16)} | P=${msbRes.activePowerKw}kW | Ik3=${msbRes.ik3MaxKa}kA`,
+            LAYER_TEXT_POWER,
+            MTextAttachmentPoint.MiddleLeft
+          );
+          addLabel(
+            msbBusLeft + 10,
+            msbBusY - (msbHasUps ? 34 : 18),
+            8.2,
+            `BUSBAR ${busbar.material} ${busbar.ratedCurrentA}A (${busbar.barSizeMm}) | Tải Ib=${busbar.loadCurrentA}A (${busbar.loadingPercent}%)`,
+            LAYER_BUSBAR,
+            MTextAttachmentPoint.MiddleLeft,
+            0,
+            busbar.status === 'FAIL' ? Colors.Red : Colors.Yellow
+          );
+          if (msbRes.ups?.enabled) {
+            addLabel(
+              msbBusLeft + 10,
+              msbBusY - 17,
+              8.0,
+              `${msbRes.ups.label} (${msbRes.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}) | Tải ${msbRes.ups.loadingPercent}% | Iin=${msbRes.ups.inputCurrentWithChargeA}A`,
+              LAYER_TEXT_POWER,
+              MTextAttachmentPoint.MiddleLeft,
+              0,
+              Colors.Blue
+            );
+          }
+
+          // Tủ bù cos phi của MSB
+          if (capCalc.enabled) {
+            addLine(
+              capacitorX,
+              msbBusY,
+              capacitorX,
+              msbBusY + 28,
+              LAYER_CABLE,
+              1.8
+            );
+            drawBreakerSymbol(
+              capacitorX,
+              msbBusY + 46,
+              capCalc.breakerInA,
+              capCalc.breakerIcuKa,
+              'MCCB',
+              'PASS'
+            );
+            addLine(
+              capacitorX,
+              msbBusY + 64,
+              capacitorX,
+              msbBusY + 100,
+              LAYER_CABLE,
+              1.8
+            );
+            addLine(
+              capacitorX - 16,
+              msbBusY + 100,
+              capacitorX + 16,
+              msbBusY + 100,
+              LAYER_EQUIPMENT,
+              2.2
+            );
+            addLine(
+              capacitorX - 16,
+              msbBusY + 108,
+              capacitorX + 16,
+              msbBusY + 108,
+              LAYER_EQUIPMENT,
+              2.2
+            );
+
+            addRect(
+              capacitorX - 72,
+              msbBusY + 120,
+              capacitorX + 72,
+              msbBusY + 182,
+              LAYER_EQUIPMENT,
+              4
+            );
+            addLabel(
+              capacitorX,
+              msbBusY + 135,
+              8.8,
+              `TỦ BÙ ${msbNode.code}`,
+              LAYER_TEXT_POWER,
+              MTextAttachmentPoint.MiddleCenter
+            );
+            addLabel(
+              capacitorX,
+              msbBusY + 151,
+              8.5,
+              `${capCalc.recommendedSteps}x${capCalc.stepSizeKvar} = ${capCalc.installedKvar} kVAr`,
+              LAYER_CABLE,
+              MTextAttachmentPoint.MiddleCenter
+            );
+            addLabel(
+              capacitorX,
+              msbBusY + 167,
+              8.2,
+              `${capCalc.cosPhiBefore} -> ${capCalc.cosPhiAfter}`,
+              LAYER_TEXT_SC,
+              MTextAttachmentPoint.MiddleCenter
+            );
+          }
+
+          // Các ngăn xuất tuyến đi tủ DB & tham chiếu bản vẽ chi tiết
+          for (const st of stubs) {
+            const sx = st.x;
+            const cbY = msbBusY + 46;
+            const cardTopY = msbBusY + 160;
+
+            if (st.kind === 'DB_REF' && st.node) {
+              const db = st.node;
+              const res = calc.nodesById[db.id];
+              if (!res) continue;
+              const leaves = Math.max(1, measureSubtreeLeaves(db));
+              const statusCol = statusColor(res.status);
+              const refCode = formatCadSheetRef(plan.dbSheetNumbersById[db.id]);
+              const isPriority =
+                msbCalc.generator.enabled &&
+                (db.priorityLoad === true || db.category === 'FIRE_PUMP');
+
+              addLine(sx, msbBusY, sx, cbY - 18, LAYER_CABLE, 1.8);
+              drawBreakerSymbol(
+                sx,
+                cbY,
+                res.selectedBreakerInA,
+                res.selectedBreakerIcuKa,
+                res.selectedBreakerType,
+                res.status,
+                `${res.breakerBrandLabel} - ${res.equipmentSeries}`
+              );
+              addLine(sx, cbY + 18, sx, cardTopY, LAYER_CABLE, 2.2);
+
+              addLabel(
+                sx + 8,
+                cbY + 34,
+                7.8,
+                res.cableLabel,
+                LAYER_CABLE,
+                MTextAttachmentPoint.MiddleLeft
+              );
+              addLabel(
+                sx + 8,
+                cbY + 46,
+                7.6,
+                `L=${db.cable.lengthM}m | Iz=${res.correctedAmpacityA}A`,
+                LAYER_CABLE,
+                MTextAttachmentPoint.MiddleLeft
+              );
+              addLabel(
+                sx + 8,
+                cbY + 58,
+                7.2,
+                res.raceway.kind !== 'NONE'
+                  ? `${res.raceway.shortLabel} (${res.raceway.fillPercent}%)`
+                  : res.raceway.shortLabel,
+                LAYER_CABLE,
+                MTextAttachmentPoint.MiddleLeft
+              );
+
+              addRect(
+                sx - 86,
+                cardTopY,
+                sx + 86,
+                cardTopY + 86,
+                LAYER_EQUIPMENT,
+                4,
+                res.status !== 'PASS'
+                  ? statusCol
+                  : isPriority
+                    ? Colors.Red
+                    : undefined
+              );
+              addLabel(
+                sx,
+                cardTopY + 15,
+                9.2,
+                `${db.code} - ${db.name.slice(0, 15)}`,
+                LAYER_TEXT_POWER,
+                MTextAttachmentPoint.MiddleCenter
+              );
+              addLabel(
+                sx,
+                cardTopY + 31,
+                8.2,
+                `${res.activePowerKw}kW | ${res.designCurrentA}A | ${leaves} lộ`,
+                LAYER_TEXT_POWER,
+                MTextAttachmentPoint.MiddleCenter
+              );
+              addLabel(
+                sx,
+                cardTopY + 45,
+                7.8,
+                `Ik3=${res.ik3MaxKa}kA | ΔU=${res.cumulativeDropPercent}%`,
+                LAYER_TEXT_SC,
+                MTextAttachmentPoint.MiddleCenter
+              );
+              addRect(
+                sx - 68,
+                cardTopY + 55,
+                sx + 68,
+                cardTopY + 76,
+                LAYER_FRAME,
+                3,
+                Colors.Yellow
+              );
+              addLabel(
+                sx,
+                cardTopY + 66,
+                8.2,
+                `Chi tiết -> ${refCode}`,
+                LAYER_FRAME,
+                MTextAttachmentPoint.MiddleCenter,
+                0,
+                Colors.Yellow
+              );
+            } else if (st.kind === 'DIRECT_LOADS_REF' && st.directLoads) {
+              const refCode = formatCadSheetRef(
+                plan.directLoadSheetNumbersByMsbId[msbUnit.id]
+              );
+              const totalDirectKw = st.directLoads.reduce(
+                (sum, l) => sum + (calc.nodesById[l.id]?.activePowerKw ?? 0),
+                0
+              );
+
+              addLine(
+                sx,
+                msbBusY,
+                sx,
+                cardTopY,
+                LAYER_INTERLOCK,
+                1.8,
+                Colors.Yellow,
+                'DASHED'
+              );
+              addRect(
+                sx - 86,
+                cardTopY,
+                sx + 86,
+                cardTopY + 86,
+                LAYER_EQUIPMENT,
+                4,
+                Colors.Yellow
+              );
+              addLabel(
+                sx,
+                cardTopY + 18,
+                9.0,
+                'TẢI TRỰC TIẾP MSB',
+                LAYER_TEXT_POWER,
+                MTextAttachmentPoint.MiddleCenter
+              );
+              addLabel(
+                sx,
+                cardTopY + 36,
+                8.2,
+                `${st.directLoads.length} lộ | ${totalDirectKw.toFixed(1)}kW`,
+                LAYER_TEXT_POWER,
+                MTextAttachmentPoint.MiddleCenter
+              );
+              addRect(
+                sx - 68,
+                cardTopY + 55,
+                sx + 68,
+                cardTopY + 76,
+                LAYER_FRAME,
+                3,
+                Colors.Yellow
+              );
+              addLabel(
+                sx,
+                cardTopY + 66,
+                8.2,
+                `Chi tiết -> ${refCode}`,
+                LAYER_FRAME,
+                MTextAttachmentPoint.MiddleCenter,
+                0,
+                Colors.Yellow
+              );
+            }
+          }
+        }
+
+        // 5. Khóa liên động liên lạc thanh cái N.O. (Bus Coupler) giữa 2 trạm kề nhau
+        if (allowBusCoupler && sIdx < subLayouts.length - 1) {
+          const nextSub = subLayouts[sIdx + 1];
+          const xLeft = msbs[msbs.length - 1].msbBusRight;
+          const xRight = nextSub.msbs[0].msbBusLeft;
+          const midX = (xLeft + xRight) / 2;
+          const tieInA = Math.max(
+            msbs[msbs.length - 1].msbCalc.feederResult.selectedBreakerInA,
+            nextSub.msbs[0].msbCalc.feederResult.selectedBreakerInA
+          );
+
+          addLine(
+            xLeft,
+            msbBusY,
+            midX - 18,
+            msbBusY,
+            LAYER_INTERLOCK,
+            2.5,
+            Colors.Red,
+            'DASHED'
+          );
+          addLine(
+            midX + 18,
+            msbBusY,
+            xRight,
+            msbBusY,
+            LAYER_INTERLOCK,
+            2.5,
+            Colors.Red,
+            'DASHED'
+          );
+          addRect(
+            midX - 18,
+            msbBusY - 14,
+            midX + 18,
+            msbBusY + 14,
+            LAYER_INTERLOCK,
+            3,
+            Colors.Red
+          );
+          addLine(
+            midX - 10,
+            msbBusY,
+            midX + 8,
+            msbBusY - 8,
+            LAYER_INTERLOCK,
+            1.8,
+            Colors.Red
+          );
+
+          addLabel(
+            midX,
+            msbBusY - 24,
+            8.5,
+            'ACB LIÊN LẠC (N.O.)',
+            LAYER_INTERLOCK,
+            MTextAttachmentPoint.MiddleCenter
+          );
+          addLabel(
+            midX,
+            msbBusY + 27,
+            8.0,
+            `${tieInA}A - Khóa liên động`,
+            LAYER_TEXT_POWER,
+            MTextAttachmentPoint.MiddleCenter
+          );
+        }
+      });
+    } else if (cs.kind === 'DETAIL_DBS') {
+      const { dbCardTopY, dbBusY, blockGap, blocks, contentHeight } = cs;
+
+      blocks.forEach((blk, bIdx) => {
+        const {
+          sub,
+          msbUnit,
+          msbCalc,
+          db,
+          visibleLeaves,
+          totalDbLeaves,
+          sliceIndex,
+          sliceTotal,
+          cursorX,
+          blockSpan,
+          dbCenterX,
+          busLeft,
+          busRight,
+          positionedBranches,
+        } = blk;
+        const res = calc.nodesById[db.id];
+        const statusCol = res ? statusColor(res.status) : Colors.White;
+        const overviewNum = overviewSheetBySubId[sub.id] ?? 1;
+        const overviewCode = `SLD-${padSheetNum(overviewNum)}`;
+
+        const srcPillY = 20;
+        const cbY = 76;
+
+        // Hộp nguồn từ MSB (Bản vẽ Tổng quan)
+        addRect(
+          dbCenterX - 165,
+          srcPillY,
+          dbCenterX + 165,
+          srcPillY + 30,
+          LAYER_FRAME,
+          4,
+          Colors.Yellow
+        );
+        addLabel(
+          dbCenterX,
+          srcPillY + 15,
+          8.6,
+          `NGUỒN TỪ: ${sub.code} · ${msbUnit.rootMsb.code} (${overviewCode})`,
+          LAYER_FRAME,
+          MTextAttachmentPoint.MiddleCenter,
+          0,
+          Colors.Yellow
+        );
+        addLine(dbCenterX, srcPillY + 30, dbCenterX, cbY - 18, LAYER_CABLE, 2.2);
+
+        if (res) {
+          drawBreakerSymbol(
+            dbCenterX,
+            cbY,
+            res.selectedBreakerInA,
+            res.selectedBreakerIcuKa,
+            res.selectedBreakerType,
+            res.status,
+            `${res.breakerBrandLabel} - ${res.equipmentSeries}`
+          );
+
+          addLine(dbCenterX, cbY + 18, dbCenterX, dbCardTopY, LAYER_CABLE, 2.2);
+          addLabel(
+            dbCenterX + 10,
+            cbY + 34,
+            8.0,
+            res.cableLabel,
+            LAYER_CABLE,
+            MTextAttachmentPoint.MiddleLeft
+          );
+          addLabel(
+            dbCenterX + 10,
+            cbY + 46,
+            7.8,
+            `L=${db.cable.lengthM}m | Iz=${res.correctedAmpacityA}A`,
+            LAYER_CABLE,
+            MTextAttachmentPoint.MiddleLeft
+          );
+          addLabel(
+            dbCenterX + 10,
+            cbY + 58,
+            7.4,
+            res.raceway.kind !== 'NONE'
+              ? `${res.raceway.sizeLabel} (${res.raceway.fillPercent}%)`
+              : res.raceway.sizeLabel,
+            LAYER_CABLE,
+            MTextAttachmentPoint.MiddleLeft
+          );
+
+          // Bộ lưu điện UPS trực tiếp trên tuyến nguồn của DB (nếu có)
+          if (res.ups?.enabled) {
+            const u = res.ups;
+            const uTop = dbCardTopY - 56;
+            const uBot = dbCardTopY - 8;
+            addRect(
+              dbCenterX - 72,
+              uTop,
+              dbCenterX + 72,
+              uBot,
+              LAYER_EQUIPMENT,
+              4,
+              u.status === 'FAIL' ? Colors.Red : Colors.Blue
+            );
+            addRect(
+              dbCenterX - 64,
+              uTop + 10,
+              dbCenterX - 38,
+              uTop + 32,
+              LAYER_EQUIPMENT,
+              2,
+              Colors.Blue
+            );
+            addLine(
+              dbCenterX - 64,
+              uTop + 32,
+              dbCenterX - 38,
+              uTop + 10,
+              LAYER_EQUIPMENT,
+              1.0,
+              Colors.Blue
+            );
+            addLabel(
+              dbCenterX - 32,
+              uTop + 13,
+              8.0,
+              u.label,
+              LAYER_TEXT_POWER,
+              MTextAttachmentPoint.MiddleLeft,
+              0,
+              Colors.Blue
+            );
+            addLabel(
+              dbCenterX - 32,
+              uTop + 26,
+              7.6,
+              `Tải ${u.loadingPercent}% | ${u.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}`,
+              LAYER_TEXT_POWER,
+              MTextAttachmentPoint.MiddleLeft
+            );
+            addLabel(
+              dbCenterX - 32,
+              uTop + 38,
+              7.4,
+              `Iin=${u.inputCurrentWithChargeA}A | ${u.batteryBankAh}Ah`,
+              LAYER_TEXT_SC,
+              MTextAttachmentPoint.MiddleLeft
+            );
+          }
+        }
+
+        // Thẻ thông số Tủ DB
+        const dbBoxW = Math.min(340, Math.max(220, blockSpan - 36));
+        addRect(
+          dbCenterX - dbBoxW / 2,
+          dbCardTopY,
+          dbCenterX + dbBoxW / 2,
+          dbCardTopY + 62,
+          LAYER_EQUIPMENT,
+          5,
+          res && res.status !== 'PASS' ? statusCol : undefined
+        );
+        addLabel(
+          dbCenterX,
+          dbCardTopY + 16,
+          9.8,
+          `${db.code} - ${db.name.slice(0, 26)}${sliceTotal > 1 ? ` (${sliceIndex + 1}/${sliceTotal})` : ''}`,
           LAYER_TEXT_POWER,
           MTextAttachmentPoint.MiddleCenter
         );
-        addLabel(
-          capacitorX,
-          layout.msbBusY + 151,
-          8.5,
-          `${capCalc.recommendedSteps}x${capCalc.stepSizeKvar} = ${capCalc.installedKvar} kVAr`,
-          LAYER_CABLE,
-          MTextAttachmentPoint.MiddleCenter
-        );
-        addLabel(
-          capacitorX,
-          layout.msbBusY + 167,
-          8.2,
-          `${capCalc.cosPhiBefore} -> ${capCalc.cosPhiAfter}`,
-          LAYER_TEXT_SC,
-          MTextAttachmentPoint.MiddleCenter
-        );
-      }
+        if (res) {
+          addLabel(
+            dbCenterX,
+            dbCardTopY + 33,
+            8.6,
+            `P=${res.activePowerKw}kW | Ib=${res.designCurrentA}A | cosφ ${res.cosPhi}`,
+            LAYER_TEXT_POWER,
+            MTextAttachmentPoint.MiddleCenter
+          );
+          addLabel(
+            dbCenterX,
+            dbCardTopY + 49,
+            8.2,
+            `Ik3=${res.ik3MaxKa}kA | ΔU=${res.cumulativeDropPercent}% | ${visibleLeaves}/${totalDbLeaves} lộ`,
+            LAYER_TEXT_SC,
+            MTextAttachmentPoint.MiddleCenter
+          );
+        }
 
-      // Các nhánh xuất tuyến
-      for (const branch of topBranches) {
-        drawBranch(branch, msbCalc.generator.enabled);
-      }
-    }
+        // Thanh cái tủ DB
+        addLine(dbCenterX, dbCardTopY + 62, dbCenterX, dbBusY, LAYER_BUSBAR, 2.8);
+        addLine(busLeft, dbBusY, busRight, dbBusY, LAYER_BUSBAR, 4.6);
 
-    // 2.5 Khóa liên động liên lạc thanh cái N.O. (Bus Coupler) giữa 2 trạm kề nhau
-    if (project.busCouplerEnabled && sIdx < layout.subLayouts.length - 1) {
-      const nextSub = layout.subLayouts[sIdx + 1];
-      const xLeft = msbs[msbs.length - 1].msbBusRight;
-      const xRight = nextSub.msbs[0].msbBusLeft;
-      const midX = (xLeft + xRight) / 2;
-      const by = layout.msbBusY;
-      const tieInA = Math.max(
-        msbs[msbs.length - 1].msbCalc.feederResult.selectedBreakerInA,
-        nextSub.msbs[0].msbCalc.feederResult.selectedBreakerInA
-      );
+        // Toàn bộ các lộ tải & tủ nhánh thuộc DB (trong slice hiện tại)
+        for (const br of positionedBranches) {
+          drawBranch(br, msbCalc.generator.enabled);
+        }
 
-      addLine(xLeft, by, midX - 18, by, LAYER_INTERLOCK, 2.5, Colors.Red, 'DASHED');
-      addLine(midX + 18, by, xRight, by, LAYER_INTERLOCK, 2.5, Colors.Red, 'DASHED');
-      addRect(midX - 18, by - 14, midX + 18, by + 14, LAYER_INTERLOCK, 3, Colors.Red);
-      addLine(midX - 10, by, midX + 8, by - 8, LAYER_INTERLOCK, 1.8, Colors.Red);
+        // Đường phân cách nét đứt khi dàn chung 2 tủ DB nhỏ (< 6 lộ) trên cùng 1 bản vẽ
+        if (bIdx < blocks.length - 1) {
+          const divX = cursorX + blockSpan + blockGap / 2;
+          addLine(
+            divX,
+            20,
+            divX,
+            contentHeight - 20,
+            LAYER_INTERLOCK,
+            1.4,
+            Colors.Yellow,
+            'DASHED'
+          );
+        }
+      });
+    } else if (cs.kind === 'DETAIL_DIRECT_LOADS') {
+      const { sub, msbUnit, msbCalc, sliceIndex, sliceTotal } = cs.sheet.block;
+      const { msbBusY, busLeft, busRight, branches } = cs;
+      const overviewNum = overviewSheetBySubId[sub.id] ?? 1;
+      const overviewCode = `SLD-${padSheetNum(overviewNum)}`;
 
+      addRect(busLeft, 24, busLeft + 440, 78, LAYER_FRAME, 5, Colors.Yellow);
       addLabel(
-        midX,
-        by - 24,
-        8.5,
-        'ACB LIÊN LẠC (N.O.)',
-        LAYER_INTERLOCK,
-        MTextAttachmentPoint.MiddleCenter
+        busLeft + 14,
+        42,
+        9.4,
+        `NGUỒN TỪ: ${sub.code} · ${msbUnit.rootMsb.code} (${overviewCode})${sliceTotal > 1 ? ` · Phần ${sliceIndex + 1}/${sliceTotal}` : ''}`,
+        LAYER_FRAME,
+        MTextAttachmentPoint.MiddleLeft,
+        0,
+        Colors.Yellow
       );
       addLabel(
-        midX,
-        by + 27,
-        8.0,
-        `${tieInA}A - Khóa liên động`,
+        busLeft + 14,
+        62,
+        8.4,
+        `Thanh cái ${msbUnit.rootMsb.code} | ${msbCalc.busbar.material} ${msbCalc.busbar.ratedCurrentA}A | Ik3=${msbCalc.feederResult.ik3MaxKa}kA`,
         LAYER_TEXT_POWER,
-        MTextAttachmentPoint.MiddleCenter
+        MTextAttachmentPoint.MiddleLeft
       );
+      addLine(busLeft + 170, 78, busLeft + 170, msbBusY, LAYER_BUSBAR, 3.0);
+      addLine(busLeft, msbBusY, busRight, msbBusY, LAYER_BUSBAR, 4.8);
+
+      for (const br of branches) {
+        drawBranch(br, msbCalc.generator.enabled);
+      }
     }
+
+    currentSheetOriginX += frameW + SHEET_GAP;
+  });
+
+  const totalModelWidth =
+    computedSheets.length > 0 ? currentSheetOriginX - SHEET_GAP : 1500;
+  dxf.setVariable('$EXTMIN', { 10: 0, 20: 0, 30: 0 });
+  dxf.setVariable('$EXTMAX', {
+    10: totalModelWidth,
+    20: maxFrameHSeen,
+    30: 0,
   });
 
   return dxf.stringify();
@@ -1265,9 +2507,15 @@ export function buildSldDxfString(
 export function exportSldToDxf(
   project: Project,
   calc: SystemCalculationResult,
-  filterSubstationId = 'ALL'
+  filterSubstationId = 'ALL',
+  cadTemplate?: CadTitleBlockTemplate | null
 ) {
-  const dxfContent = buildSldDxfString(project, calc, filterSubstationId);
+  const dxfContent = buildSldDxfString(
+    project,
+    calc,
+    filterSubstationId,
+    cadTemplate
+  );
   const safeName = (project.name || 'LowVoltageCal')
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .toLowerCase();

@@ -22,6 +22,8 @@ interface TopBarProps {
   onExportXlsx: () => void;
   onExportCsv: () => void;
   onExportCad: () => void;
+  onOpenCadTemplateModal: () => void;
+  hasCustomCadTemplate?: boolean;
   onOpenExcelImport: () => void;
   onDownloadExcelTemplate: () => void;
   onExportPdf: () => void;
@@ -45,6 +47,8 @@ export function TopBar({
   onExportXlsx,
   onExportCsv,
   onExportCad,
+  onOpenCadTemplateModal,
+  hasCustomCadTemplate,
   onOpenExcelImport,
   onDownloadExcelTemplate,
   onExportPdf,
@@ -189,6 +193,22 @@ export function TopBar({
             >
               <FileCode2 className="w-4 h-4 text-red-700 shrink-0" />
               <span>Xuất sơ đồ AutoCAD (.dxf → .dwg)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenCadTemplateModal();
+              }}
+              className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center justify-between gap-2"
+            >
+              <span className="flex items-center gap-2.5">
+                <FileUp className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Nạp khung tên CAD (.dwg / .dxf)</span>
+              </span>
+              {hasCustomCadTemplate && (
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="Đang dùng khung tên CAD tùy chỉnh" />
+              )}
             </button>
             <button
               type="button"
