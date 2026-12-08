@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DEFAULT_UPS_CONFIG } from '../data/presets';
 import {
   ATS_INTERLOCK_LABELS,
   CAPACITOR_STEP_SIZES,
@@ -8,6 +9,8 @@ import {
 import { lookupTransformerSpec } from '../engine/calculator';
 import {
   AtsInterlockType,
+  CalculatedNodeResult,
+  DistributionNode,
   GeneratorOperationMode,
   Project,
   SystemCalculationResult,
@@ -16,6 +19,7 @@ import {
   ensureProjectSubstations,
   syncLegacyProjectFields,
   updateMsbById,
+  updateNodeInSubstations,
   updateSubstationById,
 } from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
@@ -809,6 +813,161 @@ export function TransformerCapacitorView({
           </div>
         </div>
       </section>
+
+      {/* Section 4: Hệ thống Tủ điện có UPS dự phòng & Phương án tính chọn công suất */}
+      {(() => {
+        const panelNodes: Array<{
+          res: CalculatedNodeResult;
+          node: DistributionNode;
+        }> = [];
+        const collectPanels = (node: DistributionNode) => {
+          if (node.kind === 'MSB' || node.kind === 'DB') {
+            const res = calc.nodesById[node.id];
+            if (res) panelNodes.push({ res, node });
+            node.children.forEach(collectPanels);
+          }
+        };
+        substations.forEach((s) => s.msbs.forEach((m) => collectPanels(m.rootMsb)));
+        const upsPanels = panelNodes.filter((p) => p.res.ups?.enabled);
+
+        const togglePanelUps = (nodeId: string, enable: boolean) => {
+          onUpdateProject((p) => {
+            const subs = ensureProjectSubstations(p);
+            return syncLegacyProjectFields({
+              ...p,
+              substations: updateNodeInSubstations(subs, nodeId, (n) => ({
+                ...n,
+                ups: {
+                  ...DEFAULT_UPS_CONFIG,
+                  ...(n.ups || {}),
+                  enabled: enable,
+                },
+              })),
+            });
+          });
+        };
+
+        return (
+          <section className="bg-white border border-slate-200 rounded p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  4. Hệ thống Tủ điện có UPS dự phòng (Bộ lưu điện Online — IEC 62040)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Kích hoạt nhanh UPS cho từng tủ MSB / DB và theo dõi công suất khả dụng, dòng chỉnh lưu &amp; ắc quy
+                </p>
+              </div>
+              <div className="text-xs font-mono tabular-nums font-semibold text-red-700">
+                {upsPanels.length > 0
+                  ? `${upsPanels.length} tủ có UPS · Tổng lắp đặt ${calc.totals.totalUpsKva} kVA`
+                  : 'Chưa có tủ nào bật UPS'}
+              </div>
+            </div>
+
+            {/* Phương án tính toán chọn công suất UPS */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded space-y-2 text-xs">
+              <div className="font-semibold text-slate-800">
+                Phương án tính toán chọn công suất UPS chuẩn kỹ thuật:
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11.5px] text-slate-700 leading-relaxed">
+                <div className="space-y-1">
+                  <div>
+                    <span className="font-semibold text-slate-900">1. Công suất UPS tối thiểu (kVA):</span>{' '}
+                    <span className="font-mono text-red-700">
+                      S_UPS_min = max(S_tải × K_dp × K_xung ; P_tải × K_dp × K_xung / PF_UPS)
+                    </span>
+                  </div>
+                  <div className="text-slate-500">
+                    • K_dp = 1.25 (vận hành tối ưu ≤ 80% tải); PF_UPS = 0.9–1.0; K_xung = 1.25 nếu tủ có tải động cơ/HVAC.
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div>
+                    <span className="font-semibold text-slate-900">2. Dòng đầu vào &amp; Ắc quy DC:</span>{' '}
+                    <span className="font-mono text-red-700">
+                      I_in = (P_tải / η_UPS) × K_nạp / (√3 × U × 0.99)
+                    </span>
+                  </div>
+                  <div className="text-slate-500">
+                    • Dãy ắc quy: <span className="font-mono">E(kWh) = P_tải × (t_phút/60) / 0.93</span> · N+1: lắp tổng (N + 1) bộ.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Quick toggle + summary table across all DB / MSB panels */}
+            <div className="overflow-x-auto border border-slate-200 rounded">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                  <tr>
+                    <th className="py-2 px-3">UPS</th>
+                    <th className="py-2 px-3">Trạm / MSB</th>
+                    <th className="py-2 px-3">Tủ điện</th>
+                    <th className="py-2 px-3 text-right">P / S tải</th>
+                    <th className="py-2 px-3 text-right">S_UPS min</th>
+                    <th className="py-2 px-3">Cấu hình chọn</th>
+                    <th className="py-2 px-3 text-right">Mang tải</th>
+                    <th className="py-2 px-3 text-right">I_in (kèm nạp)</th>
+                    <th className="py-2 px-3">Ắc quy DC</th>
+                    <th className="py-2 px-3">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {panelNodes.map(({ res, node }) => {
+                    const u = res.ups;
+                    return (
+                      <tr key={node.id} className={u?.enabled ? 'bg-red-50/30' : 'hover:bg-slate-50'}>
+                        <td className="py-2 px-3">
+                          <input
+                            type="checkbox"
+                            checked={!!u?.enabled}
+                            onChange={(e) => togglePanelUps(node.id, e.target.checked)}
+                            aria-label={`Bật UPS cho ${node.code}`}
+                            className="rounded border-slate-300 text-red-700 focus:ring-red-600 cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                          {res.substationCode} · {res.msbCode}
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <span className="font-mono font-semibold text-slate-800">{node.code}</span>{' '}
+                          <span className="text-slate-600">— {node.name}</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">
+                          {res.activePowerKw}kW / {res.apparentPowerKva}kVA
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                          {u?.enabled ? `${u.minRequiredKva} kVA` : '—'}
+                        </td>
+                        <td className="py-2 px-3 font-mono whitespace-nowrap font-medium text-slate-900">
+                          {u?.enabled
+                            ? `${u.totalUnits}×${u.unitKva}kVA (${u.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'})`
+                            : 'Không dùng UPS'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                          {u?.enabled ? `${u.loadingPercent}%` : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-red-700 font-medium">
+                          {u?.enabled ? `${u.inputCurrentWithChargeA}A` : '—'}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                          {u?.enabled
+                            ? `${u.autonomyMinutes}p · ${u.dcBusVoltageV}V/${u.batteryBankAh}Ah`
+                            : '—'}
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {u?.enabled ? <StatusText status={u.status} /> : <span className="text-slate-400">—</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 }

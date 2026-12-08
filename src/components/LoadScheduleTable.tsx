@@ -231,6 +231,13 @@ export function LoadScheduleTable({
                           {calc.msbsById[row.msbId].busbar.loadingPercent}%)
                         </div>
                       )}
+                      {row.ups?.enabled && (
+                        <div className="text-[10.5px] font-mono text-blue-700 truncate">
+                          {row.ups.label} ({row.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}) · Tải{' '}
+                          {row.ups.loadingPercent}% · Iin={row.ups.inputCurrentWithChargeA}A ·{' '}
+                          {row.ups.dcBusVoltageV}V/{row.ups.batteryBankAh}Ah
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {row.installedKw.toFixed(1)}

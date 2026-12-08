@@ -4,6 +4,7 @@ import {
   MsbUnit,
   Project,
   SubstationUnit,
+  UpsConfig,
 } from '../types/electrical';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from './tplLogo';
 
@@ -40,6 +41,21 @@ export const DEFAULT_GENERATOR: GeneratorConfig = {
   syncPanelCode: 'SYNC-01',
   cableLengthM: 18,
   autoSelect: true,
+};
+
+export const DEFAULT_UPS_CONFIG: UpsConfig = {
+  enabled: false,
+  autoSelect: true,
+  redundancy: 'N',
+  phaseMode: '3P_3P',
+  parallelActiveCount: 1,
+  unitKva: 30,
+  outputPf: 0.9,
+  reserveFactor: 1.25,
+  autonomyMinutes: 30,
+  efficiency: 0.94,
+  batteryChargeFactor: 1.15,
+  hasMaintenanceBypass: true,
 };
 
 const PRESET_1_TRANSFORMER = {
@@ -857,6 +873,12 @@ const MULTI_TBA2_MSB3: MsbUnit = {
         demandFactor: 0.88,
         cosPhi: 0.92,
         priorityLoad: true,
+        ups: {
+          ...DEFAULT_UPS_CONFIG,
+          enabled: true,
+          redundancy: 'N_PLUS_1',
+          autonomyMinutes: 30,
+        },
         cable: { ...DEFAULT_CABLE, lengthM: 35, method: 'B2', groupingCircuits: 2 },
         breaker: { ...DEFAULT_BREAKER },
         children: [

@@ -1372,6 +1372,94 @@ export async function exportProjectToXlsx(
     });
   }
 
+  // Section 3 on Sheet 1: UPS Backup Systems
+  const upsNodes = calc.orderedNodes.filter((n) => n.ups?.enabled);
+  if (upsNodes.length > 0) {
+    ws1.getRow(nextRow).height = 10;
+    nextRow++;
+
+    ws1.mergeCells(nextRow, 1, nextRow, 10);
+    const sec3 = ws1.getCell(nextRow, 1);
+    sec3.value = '3. KẾT QUẢ TÍNH CHỌN TỦ ĐIỆN CÓ UPS DỰ PHÒNG & ẮC QUY (IEC 62040)';
+    sec3.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFB91C1C' } };
+    ws1.getRow(nextRow).height = 24;
+    nextRow++;
+
+    const upsHeaders = [
+      'Tủ điện trang bị UPS',
+      'Cấu hình dự phòng',
+      'Công suất UPS',
+      'Iin gồm nạp (A)',
+      'P tải (kW)',
+      'S tải (kVA)',
+      'S_UPS min (kVA)',
+      'Mang tải (%)',
+      'Tổ ắc quy DC',
+      'Đánh giá',
+    ];
+    const upsHeadRow = ws1.getRow(nextRow);
+    upsHeadRow.height = 28;
+    upsHeaders.forEach((h, i) => {
+      const c = upsHeadRow.getCell(i + 1);
+      c.value = h;
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+      c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      c.border = HEADER_BORDER;
+    });
+    nextRow++;
+
+    upsNodes.forEach((n, idx) => {
+      const u = n.ups!;
+      const r = ws1.getRow(nextRow++);
+      r.height = 24;
+      const vals = [
+        `[${n.substationCode} · ${n.msbCode}] ${n.code} — ${n.name}`,
+        u.redundancy === 'N_PLUS_1'
+          ? `N+1 (${u.activeUnits}+1 bộ)`
+          : `N (${u.activeUnits} bộ)`,
+        `${u.totalUnits} × ${u.unitKva} = ${u.installedTotalKva} kVA`,
+        u.inputCurrentWithChargeA,
+        u.loadKw,
+        u.loadKva,
+        u.minRequiredKva,
+        `${u.loadingPercent}%`,
+        `${u.autonomyMinutes}p · ${u.batteryEnergyKwh}kWh (${u.dcBusVoltageV}V/${u.batteryBankAh}Ah)`,
+        u.status === 'PASS' ? 'Đạt' : u.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt',
+      ];
+      vals.forEach((v, i) => {
+        const c = r.getCell(i + 1);
+        c.value = v;
+        const isStatus = i === 9;
+        c.font = {
+          name: 'Calibri',
+          size: 10.5,
+          bold: i === 0 || isStatus || i === 3,
+          color: {
+            argb: isStatus
+              ? u.status === 'PASS'
+                ? 'FF15803D'
+                : u.status === 'WARNING'
+                  ? 'FFB45309'
+                  : 'FFB91C1C'
+              : 'FF0F172A',
+          },
+        };
+        c.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: idx % 2 === 1 ? 'FFF8FAFC' : 'FFEFF6FF' },
+        };
+        c.border = THIN_BORDER;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal:
+            i >= 3 && i <= 6 ? 'right' : i === 0 || i === 8 ? 'left' : 'center',
+        };
+      });
+    });
+  }
+
   // ==================== SHEET 2: BẢNG PHỤ TẢI, CÁP, CB, SỤT ÁP & NGẮN MẠCH ====================
   const ws2 = wb.addWorksheet('Bang_phu_tai_Cap_CB', {
     views: [{ state: 'frozen', ySplit: 6 }],
@@ -1473,7 +1561,7 @@ export async function exportProjectToXlsx(
     const vals = [
       `${row.substationCode} · ${row.msbCode}`,
       row.code,
-      row.name,
+      row.ups?.enabled ? `${row.name} [${row.ups.label}]` : row.name,
       kindLabel,
       row.installedKw,
       row.activePowerKw,

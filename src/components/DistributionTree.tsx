@@ -151,6 +151,14 @@ export function DistributionTree({
                         <span className="text-red-700 font-semibold">MPĐ</span>
                       </>
                     )}
+                  {res.ups?.enabled && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-blue-700 font-semibold">
+                        UPS {res.ups.installedTotalKva}kVA
+                      </span>
+                    </>
+                  )}
                   {res.status !== 'PASS' && (
                     <>
                       <span aria-hidden="true">·</span>

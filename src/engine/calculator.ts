@@ -12,6 +12,7 @@ import {
   getThermalConstantK,
   resolveEquipmentModel,
   TRANSFORMER_CATALOG,
+  UPS_RATINGS_KVA,
 } from '../data/standards';
 import {
   BreakerBrand,
@@ -36,6 +37,8 @@ import {
   SystemCalculationResult,
   SystemTotalsSummary,
   TransformerCalculation,
+  UpsCalculationResult,
+  UpsConfig,
 } from '../types/electrical';
 
 interface AggregatedLoad {
@@ -246,6 +249,7 @@ function evaluateSegment(params: {
   voltagePhaseV: number;
   allowedDropPercent: number;
   projectBreakerBrand: BreakerBrand;
+  upsCalc?: UpsCalculationResult;
 }): CalculatedNodeResult {
   const {
     nodeId,
@@ -270,6 +274,7 @@ function evaluateSegment(params: {
     voltagePhaseV,
     allowedDropPercent,
     projectBreakerBrand,
+    upsCalc,
   } = params;
 
   const cMax = 1.05;
@@ -282,10 +287,12 @@ function evaluateSegment(params: {
   );
   const upstreamIk3Ka = zUp > 0 ? (cMax * voltageLineV) / (Math.sqrt(3) * zUp * 1000) : 0;
 
-  // Chọn CB
+  // Chọn CB (nếu tủ có UPS dự phòng thì dòng thiết kế đầu vào bao gồm tổn hao + dòng nạp ắc quy)
   const ib = agg.designCurrentA;
+  const feederDesignCurrentA =
+    upsCalc && upsCalc.enabled ? Math.max(ib, upsCalc.inputCurrentWithChargeA) : ib;
   const selectedBreakerInA = breaker.autoSelect
-    ? pickStandardBreakerIn(ib)
+    ? pickStandardBreakerIn(feederDesignCurrentA)
     : breaker.manualInA;
   const selectedBreakerType = breaker.autoSelect
     ? pickDefaultBreakerType(selectedBreakerInA, kind)
@@ -426,12 +433,24 @@ function evaluateSegment(params: {
       severity: 'FAIL',
       message: `Dòng tải Ib (${ib.toFixed(1)}A) vượt quá In CB (${selectedBreakerInA}A).`,
     });
+  } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > selectedBreakerInA) {
+    issues.push({
+      code: 'UPS_FEEDER_CB',
+      severity: 'FAIL',
+      message: `Dòng đầu vào UPS gồm nạp ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A) vượt quá In CB cấp nguồn (${selectedBreakerInA}A).`,
+    });
   }
   if (chosen.correctedAmpacityA < selectedBreakerInA) {
     issues.push({
       code: 'CABLE_AMPACITY',
       severity: 'FAIL',
       message: `Dòng cho phép cáp Iz (${chosen.correctedAmpacityA}A) nhỏ hơn In CB (${selectedBreakerInA}A).`,
+    });
+  } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > chosen.correctedAmpacityA) {
+    issues.push({
+      code: 'UPS_FEEDER_CABLE',
+      severity: 'FAIL',
+      message: `Dòng đầu vào UPS gồm nạp ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A) vượt quá Iz cáp (${chosen.correctedAmpacityA}A).`,
     });
   }
   if (selectedBreakerIcuKa < upstreamIk3Ka) {
@@ -527,7 +546,10 @@ function evaluateSegment(params: {
     selectedBreakerIcuKa
   );
 
-  const status = worstStatus(issues.map((i) => i.severity));
+  const status = worstStatus([
+    ...issues.map((i) => i.severity),
+    ...(upsCalc && upsCalc.enabled ? [upsCalc.status] : []),
+  ]);
   const polesLabel = isSinglePhase ? '2P' : '3P';
 
   return {
@@ -586,8 +608,169 @@ function evaluateSegment(params: {
     cumulativeDropPercent: Number(cumulativeDropPercent.toFixed(2)),
     allowedDropPercent,
     minThermalSectionMm2: Number(minThermalSectionMm2.toFixed(1)),
+    ups: upsCalc,
     status,
     issues,
+  };
+}
+
+function hasMotorLoadUnderNode(node: DistributionNode): boolean {
+  for (const ch of node.children) {
+    if (
+      ch.kind === 'LOAD' &&
+      (ch.category === 'MOTOR' || ch.category === 'HVAC' || ch.category === 'FIRE_PUMP')
+    ) {
+      return true;
+    }
+    if (ch.children.length > 0 && hasMotorLoadUnderNode(ch)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function computeUpsForNode(params: {
+  node: DistributionNode;
+  agg: AggregatedLoad;
+  uLine: number;
+  uPhase: number;
+}): UpsCalculationResult | undefined {
+  const { node, agg, uLine, uPhase } = params;
+  const cfg: UpsConfig | undefined = node.ups;
+  if (!cfg || !cfg.enabled || node.kind === 'LOAD') {
+    return undefined;
+  }
+
+  const loadKw = agg.activeKw;
+  const loadKva = agg.apparentKva;
+  const loadCosPhi = agg.cosPhi;
+  const hasMotorLoadWarning = hasMotorLoadUnderNode(node);
+
+  const outputPf = Math.max(0.7, Math.min(1.0, cfg.outputPf || 0.9));
+  const reserveFactor = Math.max(1.0, Math.min(1.8, cfg.reserveFactor || 1.25));
+  const efficiency = Math.max(0.85, Math.min(0.98, cfg.efficiency || 0.94));
+  const batteryChargeFactor = Math.max(1.0, Math.min(1.35, cfg.batteryChargeFactor || 1.15));
+  const autonomyMinutes = Math.max(5, Math.min(480, cfg.autonomyMinutes || 30));
+  const inrushFactor = hasMotorLoadWarning ? 1.25 : 1.0;
+
+  // Phương án tính chọn công suất UPS (IEC 62040-3):
+  // Kiểm tra đồng thời theo công suất biểu kiến (kVA) và công suất tác dụng (kW / PF_UPS)
+  const requiredKvaByS = loadKva * reserveFactor * inrushFactor;
+  const requiredKvaByP = (loadKw * reserveFactor * inrushFactor) / outputPf;
+  const minRequiredKva = Math.max(requiredKvaByS, requiredKvaByP);
+
+  const activeUnits = Math.max(1, Math.min(4, Math.round(cfg.parallelActiveCount || 1)));
+  const redundancy = cfg.redundancy === 'N_PLUS_1' ? 'N_PLUS_1' : 'N';
+  const totalUnits = redundancy === 'N_PLUS_1' ? activeUnits + 1 : activeUnits;
+
+  const targetPerUnitKva = minRequiredKva / activeUnits;
+  const recommendedUnitKva =
+    UPS_RATINGS_KVA.find((k) => k >= targetPerUnitKva) ||
+    UPS_RATINGS_KVA[UPS_RATINGS_KVA.length - 1];
+
+  const unitKva = cfg.autoSelect
+    ? recommendedUnitKva
+    : Math.max(1, cfg.unitKva || recommendedUnitKva);
+
+  const installedActiveKva = activeUnits * unitKva;
+  const installedTotalKva = totalUnits * unitKva;
+  const installedActiveKw = installedActiveKva * outputPf;
+
+  const loadingByS = installedActiveKva > 0 ? (loadKva / installedActiveKva) * 100 : 0;
+  const loadingByP = installedActiveKw > 0 ? (loadKw / installedActiveKw) * 100 : 0;
+  const loadingPercent = Math.max(loadingByS, loadingByP);
+
+  const phaseMode = cfg.phaseMode || '3P_3P';
+  const outputNominalCurrentA =
+    phaseMode === '3P_3P'
+      ? (loadKva * 1000) / (Math.sqrt(3) * uLine)
+      : (loadKva * 1000) / uPhase;
+
+  const pInputWithChargeKw = (loadKw / efficiency) * batteryChargeFactor;
+  const inputPf = 0.99;
+  const inputCurrentWithChargeA =
+    phaseMode === '1P_1P'
+      ? (pInputWithChargeKw * 1000) / (uPhase * inputPf)
+      : (pInputWithChargeKw * 1000) / (Math.sqrt(3) * uLine * inputPf);
+  const recommendedInputCbA = pickStandardBreakerIn(inputCurrentWithChargeA);
+
+  // Tính dung lượng tổ ắc quy DC theo thời gian lưu điện
+  const batteryEnergyKwh = (loadKw * (autonomyMinutes / 60)) / 0.93;
+  const dcBusVoltageV = unitKva >= 100 ? 480 : unitKva >= 30 ? 384 : 240;
+  const batteryBankAh = Math.max(
+    7,
+    Math.ceil((batteryEnergyKwh * 1000) / (dcBusVoltageV * 0.85))
+  );
+
+  const upsIssues: CheckIssue[] = [];
+  if (loadKva <= 0.01) {
+    upsIssues.push({
+      code: 'UPS_NO_LOAD',
+      severity: 'WARNING',
+      message: `Tủ ${node.code} đang có phụ tải = 0 kVA. Hãy thêm lộ phụ tải bên dưới tủ để tính chọn UPS.`,
+    });
+  } else {
+    if (loadingByS > 100 || loadingByP > 100) {
+      upsIssues.push({
+        code: 'UPS_OVERLOAD',
+        severity: 'FAIL',
+        message: `UPS quá tải (${loadingPercent.toFixed(1)}%): Phụ tải ${loadKva.toFixed(1)}kVA / ${loadKw.toFixed(1)}kW vượt công suất khả dụng ${installedActiveKva}kVA (${installedActiveKw.toFixed(1)}kW).`,
+      });
+    } else if (loadingPercent > 85) {
+      upsIssues.push({
+        code: 'UPS_HIGH_LOAD',
+        severity: 'WARNING',
+        message: `UPS mang tải cao (${loadingPercent.toFixed(1)}% > 85%), thiếu biên độ dự phòng mở rộng (khuyến nghị ≤ 80%).`,
+      });
+    }
+    if (hasMotorLoadWarning) {
+      upsIssues.push({
+        code: 'UPS_MOTOR_LOAD',
+        severity: 'WARNING',
+        message:
+          'Tủ UPS có lộ động cơ/HVAC/bơm: dòng khởi động lớn có thể kích hoạt Static Bypass, đã áp dụng hệ số xung 1.25× khi chọn công suất.',
+      });
+    }
+  }
+
+  const unitPrefix =
+    redundancy === 'N_PLUS_1'
+      ? `${activeUnits}+1×${unitKva}kVA`
+      : activeUnits > 1
+        ? `${activeUnits}×${unitKva}kVA`
+        : `${unitKva}kVA`;
+
+  return {
+    enabled: true,
+    redundancy,
+    phaseMode,
+    activeUnits,
+    totalUnits,
+    unitKva,
+    recommendedUnitKva,
+    installedActiveKva,
+    installedTotalKva,
+    installedActiveKw: Number(installedActiveKw.toFixed(1)),
+    loadKw: Number(loadKw.toFixed(2)),
+    loadKva: Number(loadKva.toFixed(2)),
+    loadCosPhi: Number(loadCosPhi.toFixed(3)),
+    inrushFactor,
+    requiredKvaByS: Number(requiredKvaByS.toFixed(2)),
+    requiredKvaByP: Number(requiredKvaByP.toFixed(2)),
+    minRequiredKva: Number(minRequiredKva.toFixed(2)),
+    loadingPercent: Number(loadingPercent.toFixed(1)),
+    outputNominalCurrentA: Number(outputNominalCurrentA.toFixed(1)),
+    inputCurrentWithChargeA: Number(inputCurrentWithChargeA.toFixed(1)),
+    recommendedInputCbA,
+    autonomyMinutes,
+    batteryEnergyKwh: Number(batteryEnergyKwh.toFixed(2)),
+    dcBusVoltageV,
+    batteryBankAh,
+    hasMaintenanceBypass: cfg.hasMaintenanceBypass !== false,
+    hasMotorLoadWarning,
+    label: `UPS ${unitPrefix} · ${autonomyMinutes}p`,
+    status: worstStatus(upsIssues.map((i) => i.severity)),
+    issues: upsIssues,
   };
 }
 
@@ -906,6 +1089,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
   let totalCapacitorKvar = 0;
   let totalGenCount = 0;
   let totalGenKva = 0;
+  let upsPanelCount = 0;
+  let totalUpsKva = 0;
   let totalMsbCount = 0;
 
   for (const sub of substations) {
@@ -976,6 +1161,13 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const feederCable = isSingleMsb ? tr.feederCable : rootMsb.cable;
       const feederBreaker = isSingleMsb ? tr.mainBreaker : rootMsb.breaker;
 
+      const rootMsbUpsCalc = computeUpsForNode({
+        node: rootMsb,
+        agg: msbAfterAgg,
+        uLine,
+        uPhase,
+      });
+
       const feederResult = evaluateSegment({
         nodeId: rootMsb.id,
         code: rootMsb.code,
@@ -1000,6 +1192,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         voltagePhaseV: uPhase,
         allowedDropPercent: settings.maxDropPowerPercent,
         projectBreakerBrand,
+        upsCalc: rootMsbUpsCalc,
       });
 
       const msbNodesById: Record<string, CalculatedNodeResult> = {
@@ -1018,6 +1211,13 @@ export function calculateSystem(project: Project): SystemCalculationResult {
           const allowedDrop = isLighting
             ? settings.maxDropLightingPercent
             : settings.maxDropPowerPercent;
+
+          const childUpsCalc = computeUpsForNode({
+            node: child,
+            agg: childAgg,
+            uLine,
+            uPhase,
+          });
 
           const childRes = evaluateSegment({
             nodeId: child.id,
@@ -1046,6 +1246,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
             voltagePhaseV: uPhase,
             allowedDropPercent: allowedDrop,
             projectBreakerBrand,
+            upsCalc: childUpsCalc,
           });
 
           msbNodesById[child.id] = childRes;
@@ -1212,6 +1413,12 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         totalGenCount += genCalc.unitCount;
         totalGenKva += genCalc.totalGenKva;
       }
+      for (const nRes of msbOrderedNodes) {
+        if (nRes.ups?.enabled) {
+          upsPanelCount++;
+          totalUpsKva += nRes.ups.installedTotalKva;
+        }
+      }
     }
 
     // Tổng hợp tải cho Trạm biến áp (cộng vector tất cả các tủ MSB thuộc trạm)
@@ -1335,6 +1542,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     totalCapacitorKvar,
     totalGenCount,
     totalGenKva,
+    upsPanelCount,
+    totalUpsKva,
   };
 
   const primarySub = substationResults[0];

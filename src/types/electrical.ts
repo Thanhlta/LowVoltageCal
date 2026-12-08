@@ -71,6 +71,8 @@ export interface DistributionNode {
   priorityLoad?: boolean;
   /** Cấu hình thanh cái tổng (dành cho tủ MSB) */
   busbar?: BusbarInput;
+  /** Cấu hình bộ lưu điện UPS dự phòng cho tủ điện (DB / MSB) */
+  ups?: UpsConfig;
   cable: CableInput;
   breaker: BreakerInput;
   children: DistributionNode[];
@@ -81,6 +83,35 @@ export interface BusbarInput {
   manualRatedA: number;
   material: ConductorMaterial;
   poles?: '3P+N+PE' | '3P+PE';
+}
+
+export type UpsRedundancyMode = 'N' | 'N_PLUS_1';
+
+export type UpsPhaseMode = '3P_3P' | '3P_1P' | '1P_1P';
+
+export interface UpsConfig {
+  enabled: boolean;
+  autoSelect: boolean;
+  /** Cấu hình dự phòng: N (độc lập/song song) hoặc N+1 (dư 1 bộ) */
+  redundancy: UpsRedundancyMode;
+  /** Kiểu pha vào/ra của UPS (3/3, 3/1, 1/1) */
+  phaseMode: UpsPhaseMode;
+  /** Số bộ UPS hoạt động tải chính (tổng lắp đặt = active + 1 nếu N+1) */
+  parallelActiveCount: number;
+  /** Công suất định mức mỗi bộ UPS khi chọn thủ công (kVA) */
+  unitKva: number;
+  /** Hệ số công suất đầu ra UPS (cos phi output, thường 0.9 hoặc 1.0) */
+  outputPf: number;
+  /** Hệ số dự phòng tải & mở rộng (mặc định 1.25 = tải tối đa 80%) */
+  reserveFactor: number;
+  /** Thời gian lưu điện ắc quy yêu cầu (phút) */
+  autonomyMinutes: number;
+  /** Hiệu suất chuyển đổi Online Double-Conversion (0.90 - 0.97) */
+  efficiency: number;
+  /** Hệ số dòng nạp ắc quy đầu vào chỉnh lưu (mặc định 1.15) */
+  batteryChargeFactor: number;
+  /** Trang bị tủ Bypass bảo trì ngoài (Maintenance Bypass Switch) */
+  hasMaintenanceBypass: boolean;
 }
 
 export interface TransformerSpec {
@@ -252,6 +283,8 @@ export interface CalculatedNodeResult {
   allowedDropPercent: number;
   /** Tiết diện tối thiểu ổn định nhiệt (mm2) */
   minThermalSectionMm2: number;
+  /** Thông số UPS dự phòng gắn tại tủ (nếu có) */
+  ups?: UpsCalculationResult;
   /** Trạng thái kiểm tra tổng hợp */
   status: CheckStatus;
   issues: CheckIssue[];
@@ -355,6 +388,52 @@ export interface BusbarCalculation {
   issues: CheckIssue[];
 }
 
+export interface UpsCalculationResult {
+  enabled: boolean;
+  redundancy: UpsRedundancyMode;
+  phaseMode: UpsPhaseMode;
+  activeUnits: number;
+  totalUnits: number;
+  unitKva: number;
+  recommendedUnitKva: number;
+  /** Công suất khả dụng chịu tải chính (activeUnits × unitKva) */
+  installedActiveKva: number;
+  /** Tổng công suất lắp đặt gồm bộ dự phòng N+1 (totalUnits × unitKva) */
+  installedTotalKva: number;
+  /** Công suất tác dụng tối đa đầu ra UPS (kW) */
+  installedActiveKw: number;
+  loadKw: number;
+  loadKva: number;
+  loadCosPhi: number;
+  /** Hệ số xung khởi động nếu có tải động cơ/HVAC trong tủ UPS */
+  inrushFactor: number;
+  /** Công suất UPS yêu cầu tối thiểu theo kVA (S_load × K_reserve × K_inrush) */
+  requiredKvaByS: number;
+  /** Công suất UPS yêu cầu tối thiểu theo kW ((P_load × K_reserve × K_inrush) / PF_ups) */
+  requiredKvaByP: number;
+  /** Giá trị bao trùm S_UPS_min = max(theo S, theo P) */
+  minRequiredKva: number;
+  /** Tỷ lệ mang tải (%) trên công suất khả dụng */
+  loadingPercent: number;
+  /** Dòng đầu ra danh định cấp cho phụ tải tủ (A) */
+  outputNominalCurrentA: number;
+  /** Dòng đầu vào cực đại phía lưới gồm tổn hao + nạp ắc quy (A) */
+  inputCurrentWithChargeA: number;
+  recommendedInputCbA: number;
+  autonomyMinutes: number;
+  /** Dung lượng năng lượng ắc quy DC yêu cầu (kWh) */
+  batteryEnergyKwh: number;
+  /** Điện áp DC bus dãy ắc quy quy chuẩn (240V / 384V / 480V) */
+  dcBusVoltageV: number;
+  /** Dung lượng tổ ắc quy quy đổi (Ah @ DC bus, DOD 85%) */
+  batteryBankAh: number;
+  hasMaintenanceBypass: boolean;
+  hasMotorLoadWarning: boolean;
+  label: string;
+  status: CheckStatus;
+  issues: CheckIssue[];
+}
+
 export interface MsbCalculationResult {
   msbId: string;
   msbCode: string;
@@ -391,6 +470,8 @@ export interface SystemTotalsSummary {
   totalCapacitorKvar: number;
   totalGenCount: number;
   totalGenKva: number;
+  upsPanelCount: number;
+  totalUpsKva: number;
 }
 
 export interface SystemCalculationResult {

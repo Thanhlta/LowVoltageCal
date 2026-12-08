@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { DEFAULT_UPS_CONFIG } from '../data/presets';
 import {
   ATS_INTERLOCK_LABELS,
   BREAKER_BRAND_LABELS,
@@ -11,6 +12,10 @@ import {
   INSTALLATION_METHOD_LABELS,
   LOAD_CATEGORY_LABELS,
   TRANSFORMER_CATALOG,
+  UPS_AUTONOMY_OPTIONS,
+  UPS_PHASE_MODE_LABELS,
+  UPS_RATINGS_KVA,
+  UPS_REDUNDANCY_LABELS,
 } from '../data/standards';
 import { lookupTransformerSpec } from '../engine/calculator';
 import {
@@ -27,6 +32,9 @@ import {
   PhaseConfig,
   Project,
   SystemCalculationResult,
+  UpsConfig,
+  UpsPhaseMode,
+  UpsRedundancyMode,
 } from '../types/electrical';
 import {
   ensureProjectSubstations,
@@ -1142,6 +1150,9 @@ export function NodeInspector({
     material: 'Cu' as ConductorMaterial,
     poles: '3P+N+PE' as const,
   };
+  const upsCfg: UpsConfig = node.ups
+    ? { ...DEFAULT_UPS_CONFIG, ...node.ups }
+    : DEFAULT_UPS_CONFIG;
   const isLoad = node.kind === 'LOAD';
   const effectiveCable =
     node.kind === 'MSB' && substation.msbs.length === 1
@@ -1192,9 +1203,15 @@ export function NodeInspector({
           <StatusText status={res.status} />
         </div>
 
-        {(res.issues.length > 0 || (msbCalc && msbCalc.busbar.issues.length > 0)) && (
+        {(res.issues.length > 0 ||
+          (msbCalc && msbCalc.busbar.issues.length > 0) ||
+          (res.ups?.enabled && res.ups.issues.length > 0)) && (
           <div className="space-y-1.5">
-            {[...res.issues, ...(msbCalc ? msbCalc.busbar.issues : [])].map((issue, idx) => (
+            {[
+              ...res.issues,
+              ...(msbCalc ? msbCalc.busbar.issues : []),
+              ...(res.ups?.enabled ? res.ups.issues : []),
+            ].map((issue, idx) => (
               <div
                 key={idx}
                 className={`px-3 py-2 text-xs rounded border ${
@@ -1661,6 +1678,238 @@ export function NodeInspector({
           </div>
         )}
 
+        {/* UPS Backup Section for DB & MSB panels */}
+        {!isLoad && (
+          <div className="space-y-3 pt-3 border-t border-slate-200">
+            <label className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-slate-800">
+                  Trang bị UPS dự phòng (IEC 62040)
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Bộ lưu điện Online cấp liên tục cho phụ tải tủ {node.code}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={upsCfg.enabled}
+                onChange={(e) =>
+                  onUpdateNode(node.id, (n) => ({
+                    ...n,
+                    ups: { ...upsCfg, enabled: e.target.checked },
+                  }))
+                }
+                className="rounded border-slate-300 text-red-700 focus:ring-red-600"
+              />
+            </label>
+
+            {upsCfg.enabled && (
+              <div className="space-y-2.5 p-2.5 bg-slate-50/70 border border-slate-200 rounded">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Cấu hình dự phòng
+                  </label>
+                  <select
+                    value={upsCfg.redundancy}
+                    onChange={(e) =>
+                      onUpdateNode(node.id, (n) => ({
+                        ...n,
+                        ups: {
+                          ...upsCfg,
+                          redundancy: e.target.value as UpsRedundancyMode,
+                        },
+                      }))
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+                  >
+                    {Object.entries(UPS_REDUNDANCY_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Số bộ chịu tải (N)
+                    </label>
+                    <select
+                      value={upsCfg.parallelActiveCount}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          ups: {
+                            ...upsCfg,
+                            parallelActiveCount: Number(e.target.value) || 1,
+                          },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                    >
+                      <option value={1}>
+                        1 bộ {upsCfg.redundancy === 'N_PLUS_1' ? '(1+1 = 2 bộ)' : ''}
+                      </option>
+                      <option value={2}>
+                        2 bộ {upsCfg.redundancy === 'N_PLUS_1' ? '(2+1 = 3 bộ)' : ''}
+                      </option>
+                      <option value={3}>
+                        3 bộ {upsCfg.redundancy === 'N_PLUS_1' ? '(3+1 = 4 bộ)' : ''}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Kiểu pha vào / ra
+                    </label>
+                    <select
+                      value={upsCfg.phaseMode}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          ups: {
+                            ...upsCfg,
+                            phaseMode: e.target.value as UpsPhaseMode,
+                          },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      {Object.entries(UPS_PHASE_MODE_LABELS).map(([k, lbl]) => (
+                        <option key={k} value={k}>
+                          {lbl.split(' (')[0]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-0.5">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    Công suất 1 bộ UPS (kVA)
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={upsCfg.autoSelect}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          ups: { ...upsCfg, autoSelect: e.target.checked },
+                        }))
+                      }
+                      className="rounded border-slate-300 text-red-700"
+                    />
+                    <span>Tự chọn tối ưu</span>
+                  </label>
+                </div>
+
+                <select
+                  disabled={upsCfg.autoSelect}
+                  value={res.ups?.unitKva || upsCfg.unitKva}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      ups: { ...upsCfg, unitKva: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100 disabled:text-slate-600"
+                >
+                  {UPS_RATINGS_KVA.map((kva) => (
+                    <option key={kva} value={kva}>
+                      {kva} kVA ({(kva * upsCfg.outputPf).toFixed(1)} kW @ PF {upsCfg.outputPf})
+                    </option>
+                  ))}
+                </select>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      PF đầu ra
+                    </label>
+                    <select
+                      value={upsCfg.outputPf}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          ups: { ...upsCfg, outputPf: Number(e.target.value) },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                    >
+                      <option value={0.8}>0.80</option>
+                      <option value={0.9}>0.90</option>
+                      <option value={1.0}>1.00</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      K dự phòng
+                    </label>
+                    <input
+                      type="number"
+                      min={1.0}
+                      max={1.6}
+                      step={0.05}
+                      value={upsCfg.reserveFactor}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          ups: {
+                            ...upsCfg,
+                            reserveFactor: Math.min(1.6, Math.max(1.0, Number(e.target.value) || 1.25)),
+                          },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Lưu điện
+                    </label>
+                    <select
+                      value={upsCfg.autonomyMinutes}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          ups: { ...upsCfg, autonomyMinutes: Number(e.target.value) },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                    >
+                      {UPS_AUTONOMY_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {m} phút
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between pt-1 text-[11px] text-slate-700 cursor-pointer">
+                  <span>Trang bị Bypass bảo trì (Manual Bypass)</span>
+                  <input
+                    type="checkbox"
+                    checked={upsCfg.hasMaintenanceBypass}
+                    onChange={(e) =>
+                      onUpdateNode(node.id, (n) => ({
+                        ...n,
+                        ups: { ...upsCfg, hasMaintenanceBypass: e.target.checked },
+                      }))
+                    }
+                    className="rounded border-slate-300 text-red-700"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Calculation Readout */}
         <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs">
           <h4 className="font-semibold text-slate-800 mb-2">
@@ -1687,6 +1936,40 @@ export function NodeInspector({
                 </span>
               </div>
             </>
+          )}
+          {res.ups?.enabled && (
+            <div className="p-2.5 mb-2 bg-red-50/70 border border-red-200 rounded space-y-1">
+              <div className="flex justify-between font-semibold text-red-800">
+                <span>Hệ thống UPS chọn</span>
+                <span className="font-mono tabular-nums">
+                  {res.ups.totalUnits} × {res.ups.unitKva} kVA ({res.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'})
+                </span>
+              </div>
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-600">S_UPS min (theo S / theo P)</span>
+                <span className="font-mono tabular-nums text-slate-800">
+                  {res.ups.minRequiredKva} kVA ({res.ups.requiredKvaByS} / {res.ups.requiredKvaByP})
+                </span>
+              </div>
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-600">Mang tải khả dụng</span>
+                <span className="font-mono tabular-nums font-medium text-slate-900">
+                  {res.ups.loadingPercent}% ({res.ups.loadKva}/{res.ups.installedActiveKva} kVA)
+                </span>
+              </div>
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-600">Dòng vào chỉnh lưu (kèm nạp)</span>
+                <span className="font-mono tabular-nums font-semibold text-red-700">
+                  {res.ups.inputCurrentWithChargeA} A (CB ≥ {res.ups.recommendedInputCbA}A)
+                </span>
+              </div>
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-600">Ắc quy ({res.ups.autonomyMinutes} phút)</span>
+                <span className="font-mono tabular-nums text-slate-800">
+                  {res.ups.batteryEnergyKwh} kWh · {res.ups.dcBusVoltageV}VDC · ≥{res.ups.batteryBankAh}Ah
+                </span>
+              </div>
+            </div>
           )}
           <div className="flex justify-between">
             <span className="text-slate-500">Công suất tính toán (Ptt / Stt)</span>

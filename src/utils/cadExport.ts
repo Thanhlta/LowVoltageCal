@@ -135,7 +135,8 @@ export function buildSldDxfString(
     layerName: string,
     width = 1.6,
     closed = false,
-    colorNumber?: number
+    colorNumber?: number,
+    lineType?: string
   ) => {
     dxf.addLWPolyline(
       pts.map(([px, py]) => ({ point: point2d(cx(px), cy(py)) })),
@@ -144,6 +145,7 @@ export function buildSldDxfString(
         constantWidth: width,
         flags: closed ? LWPolylineFlags.Closed : LWPolylineFlags.None,
         colorNumber,
+        lineType,
       }
     );
   };
@@ -275,9 +277,10 @@ export function buildSldDxfString(
     );
 
     // Nhãn cáp & Iz
+    const cableLabelShift = res.ups?.enabled ? -8 : 0;
     addLabel(
       x + 8,
-      cableTopY + 23,
+      cableTopY + 23 + cableLabelShift,
       8.0,
       res.cableLabel,
       LAYER_CABLE,
@@ -285,12 +288,72 @@ export function buildSldDxfString(
     );
     addLabel(
       x + 8,
-      cableTopY + 35,
+      cableTopY + 35 + cableLabelShift,
       8.0,
       `L=${node.cable.lengthM}m | Iz=${res.correctedAmpacityA}A`,
       LAYER_CABLE,
       MTextAttachmentPoint.MiddleLeft
     );
+
+    // Bộ lưu điện UPS dự phòng (nếu tủ DB có trang bị UPS)
+    if (node.kind === 'DB' && res.ups?.enabled) {
+      const u = res.ups;
+      const uTop = cableBottomY - 58;
+      const uBot = cableBottomY - 10;
+      addRect(
+        x - 68,
+        uTop,
+        x + 68,
+        uBot,
+        LAYER_EQUIPMENT,
+        4,
+        u.status === 'FAIL' ? Colors.Red : Colors.Blue
+      );
+      // Ký hiệu AC/DC | DC/AC
+      addRect(x - 60, uTop + 10, x - 34, uTop + 32, LAYER_EQUIPMENT, 2, Colors.Blue);
+      addLine(x - 60, uTop + 32, x - 34, uTop + 10, LAYER_EQUIPMENT, 1.0, Colors.Blue);
+      if (u.hasMaintenanceBypass) {
+        addPolyline(
+          [
+            [x, uTop - 4],
+            [x + 62, uTop - 4],
+            [x + 62, uBot + 4],
+            [x, uBot + 4],
+          ],
+          LAYER_INTERLOCK,
+          1.0,
+          false,
+          Colors.White,
+          'DASHED'
+        );
+      }
+      addLabel(
+        x - 28,
+        uTop + 13,
+        8.2,
+        u.label,
+        LAYER_TEXT_POWER,
+        MTextAttachmentPoint.MiddleLeft,
+        0,
+        Colors.Blue
+      );
+      addLabel(
+        x - 28,
+        uTop + 26,
+        7.8,
+        `Tải ${u.loadingPercent}% | ${u.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}`,
+        LAYER_TEXT_POWER,
+        MTextAttachmentPoint.MiddleLeft
+      );
+      addLabel(
+        x - 28,
+        uTop + 39,
+        7.5,
+        `Iin=${u.inputCurrentWithChargeA}A | ${u.batteryBankAh}Ah`,
+        LAYER_TEXT_SC,
+        MTextAttachmentPoint.MiddleLeft
+      );
+    }
 
     if (node.kind === 'DB') {
       // Hộp Tủ phân phối DB
@@ -1015,9 +1078,10 @@ export function buildSldDxfString(
       // Thanh cái tổng MSB + Nhãn tủ MSB & Dòng tải Busbar
       addLine(msbBusLeft, layout.msbBusY, msbBusRight, layout.msbBusY, LAYER_BUSBAR, 5.2);
       const labelBoxRight = msbBusLeft + Math.max(320, Math.min(410, msbBusRight - msbBusLeft));
+      const msbHasUps = !!msbRes.ups?.enabled;
       addRect(
         msbBusLeft,
-        layout.msbBusY - 52,
+        layout.msbBusY - (msbHasUps ? 68 : 52),
         labelBoxRight,
         layout.msbBusY - 8,
         LAYER_EQUIPMENT,
@@ -1026,7 +1090,7 @@ export function buildSldDxfString(
       );
       addLabel(
         msbBusLeft + 10,
-        layout.msbBusY - 35,
+        layout.msbBusY - (msbHasUps ? 51 : 35),
         8.8,
         `${msbNode.code}: ${msbNode.name.slice(0, 16)} | P=${msbRes.activePowerKw}kW | Ik3=${msbRes.ik3MaxKa}kA`,
         LAYER_TEXT_POWER,
@@ -1034,7 +1098,7 @@ export function buildSldDxfString(
       );
       addLabel(
         msbBusLeft + 10,
-        layout.msbBusY - 18,
+        layout.msbBusY - (msbHasUps ? 34 : 18),
         8.2,
         `BUSBAR ${busbar.material} ${busbar.ratedCurrentA}A (${busbar.barSizeMm}) | Tải Ib=${busbar.loadCurrentA}A (${busbar.loadingPercent}%)`,
         LAYER_BUSBAR,
@@ -1042,6 +1106,18 @@ export function buildSldDxfString(
         0,
         busbar.status === 'FAIL' ? Colors.Red : Colors.Yellow
       );
+      if (msbRes.ups?.enabled) {
+        addLabel(
+          msbBusLeft + 10,
+          layout.msbBusY - 17,
+          8.0,
+          `${msbRes.ups.label} (${msbRes.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}) | Tải ${msbRes.ups.loadingPercent}% | Iin=${msbRes.ups.inputCurrentWithChargeA}A`,
+          LAYER_TEXT_POWER,
+          MTextAttachmentPoint.MiddleLeft,
+          0,
+          Colors.Blue
+        );
+      }
 
       // Tủ bù cos phi của MSB
       if (capCalc.enabled) {

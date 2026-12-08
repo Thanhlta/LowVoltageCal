@@ -266,6 +266,24 @@ export const ATS_INTERLOCK_LABELS = {
   ACB_INTERLOCK: '2 ACB/MCCB khóa liên động cơ-điện',
 } as const;
 
+export const UPS_RATINGS_KVA = [
+  1, 2, 3, 5, 6, 10, 15, 20, 30, 40, 60, 80, 100, 120, 160, 200, 250, 300, 400,
+  500, 600, 800,
+];
+
+export const UPS_AUTONOMY_OPTIONS = [10, 15, 20, 30, 45, 60, 90, 120];
+
+export const UPS_REDUNDANCY_LABELS = {
+  N: 'Cấu hình N (Độc lập / Song song tăng công suất)',
+  N_PLUS_1: 'Cấu hình N+1 (Dự phòng nóng, hỏng 1 bộ vẫn đủ 100% tải)',
+} as const;
+
+export const UPS_PHASE_MODE_LABELS = {
+  '3P_3P': '3 Pha vào / 3 Pha ra (400V → 400/230V)',
+  '3P_1P': '3 Pha vào / 1 Pha ra (400V → 230V)',
+  '1P_1P': '1 Pha vào / 1 Pha ra (230V → 230V)',
+} as const;
+
 export const INSTALLATION_METHOD_LABELS: Record<InstallationMethod, string> = {
   A1: 'A1 — Luồn ống trong tường cách nhiệt',
   B1: 'B1 — Cáp 1 lõi trong ống nổi',

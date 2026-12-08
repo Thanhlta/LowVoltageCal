@@ -231,7 +231,7 @@ export function SldCanvas({
           />
 
           {layers.cable && (
-            <g transform={`translate(${x + 8}, ${cableTopY + 28})`}>
+            <g transform={`translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 18 : 28)})`}>
               <rect
                 x={-3}
                 y={-10}
@@ -258,6 +258,124 @@ export function SldCanvas({
                 fontFamily="JetBrains Mono, monospace"
               >
                 L={node.cable.lengthM}m · Iz={res.correctedAmpacityA}A
+              </text>
+            </g>
+          )}
+
+          {node.kind === 'DB' && res.ups?.enabled && (
+            <g>
+              {/* Inline IEC Online UPS block + Bypass on feeder */}
+              <rect
+                x={x - 68}
+                y={cableBottomY - 58}
+                width={136}
+                height={48}
+                rx={4}
+                fill={isSelected ? '#FEF2F2' : '#EFF6FF'}
+                stroke={
+                  res.ups.status === 'FAIL'
+                    ? '#DC2626'
+                    : res.ups.status === 'WARNING'
+                      ? '#D97706'
+                      : '#1D4ED8'
+                }
+                strokeWidth={1.4}
+              />
+              {/* IEC AC/DC | DC/AC converter box */}
+              <rect
+                x={x - 60}
+                y={cableBottomY - 48}
+                width={26}
+                height={22}
+                rx={2}
+                fill="#FFFFFF"
+                stroke="#1D4ED8"
+                strokeWidth={1.2}
+              />
+              <line
+                x1={x - 60}
+                y1={cableBottomY - 26}
+                x2={x - 34}
+                y2={cableBottomY - 48}
+                stroke="#1D4ED8"
+                strokeWidth={1}
+              />
+              <text
+                x={x - 53}
+                y={cableBottomY - 39}
+                textAnchor="middle"
+                fontSize={7.5}
+                fontWeight={700}
+                fill="#1D4ED8"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                ~
+              </text>
+              <text
+                x={x - 41}
+                y={cableBottomY - 29}
+                textAnchor="middle"
+                fontSize={7.5}
+                fontWeight={700}
+                fill="#1D4ED8"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                =
+              </text>
+              {/* Battery icon under converter */}
+              <line
+                x1={x - 53}
+                y1={cableBottomY - 19}
+                x2={x - 41}
+                y2={cableBottomY - 19}
+                stroke="#1E3A8A"
+                strokeWidth={1.6}
+              />
+              <line
+                x1={x - 50}
+                y1={cableBottomY - 15}
+                x2={x - 44}
+                y2={cableBottomY - 15}
+                stroke="#1E3A8A"
+                strokeWidth={1.6}
+              />
+              {/* Maintenance bypass dashed line */}
+              {res.ups.hasMaintenanceBypass && (
+                <path
+                  d={`M ${x} ${cableBottomY - 62} L ${x + 60} ${cableBottomY - 62} L ${x + 60} ${cableBottomY - 4} L ${x} ${cableBottomY - 4}`}
+                  fill="none"
+                  stroke="#64748B"
+                  strokeWidth={1}
+                  strokeDasharray="3 2"
+                />
+              )}
+              <text
+                x={x - 28}
+                y={cableBottomY - 43}
+                fontSize={9}
+                fontWeight={700}
+                fill="#1E3A8A"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {res.ups.label}
+              </text>
+              <text
+                x={x - 28}
+                y={cableBottomY - 30}
+                fontSize={8.5}
+                fill="#1E293B"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                Tải {res.ups.loadingPercent}% · {res.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}
+              </text>
+              <text
+                x={x - 28}
+                y={cableBottomY - 17}
+                fontSize={8}
+                fill="#475569"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                Iin={res.ups.inputCurrentWithChargeA}A · {res.ups.batteryBankAh}Ah
               </text>
             </g>
           )}
@@ -1356,9 +1474,9 @@ export function SldCanvas({
                           />
                           <rect
                             x={msbBusLeft}
-                            y={layout.msbBusY - 52}
+                            y={layout.msbBusY - (msbRes.ups?.enabled ? 68 : 52)}
                             width={msbCardW}
-                            height={44}
+                            height={msbRes.ups?.enabled ? 60 : 44}
                             rx={4}
                             fill={msbSelected ? '#FEF2F2' : '#FFFFFF'}
                             stroke={
@@ -1372,7 +1490,7 @@ export function SldCanvas({
                           />
                           <text
                             x={msbBusLeft + 10}
-                            y={layout.msbBusY - 35}
+                            y={layout.msbBusY - (msbRes.ups?.enabled ? 51 : 35)}
                             fontSize={10.2}
                             fontWeight={700}
                             fill="#0F172A"
@@ -1385,7 +1503,7 @@ export function SldCanvas({
                           </text>
                           <text
                             x={msbBusLeft + 10}
-                            y={layout.msbBusY - 18}
+                            y={layout.msbBusY - (msbRes.ups?.enabled ? 34 : 18)}
                             fontSize={9.3}
                             fontWeight={600}
                             fill={
@@ -1400,6 +1518,18 @@ export function SldCanvas({
                             BUSBAR {busbar.material} {busbar.ratedCurrentA}A ({busbar.barSizeMm}) · Tải Ib=
                             {busbar.loadCurrentA}A ({busbar.loadingPercent}%)
                           </text>
+                          {msbRes.ups?.enabled && (
+                            <text
+                              x={msbBusLeft + 10}
+                              y={layout.msbBusY - 17}
+                              fontSize={9}
+                              fontWeight={700}
+                              fill="#1D4ED8"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {msbRes.ups.label} ({msbRes.ups.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'}) · Tải {msbRes.ups.loadingPercent}% · Iin={msbRes.ups.inputCurrentWithChargeA}A
+                            </text>
+                          )}
                         </g>
 
                         {/* Tủ bù cos phi của MSB này */}

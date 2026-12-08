@@ -585,6 +585,38 @@ export async function buildPdfReportPages(
           }
         );
       }
+
+      for (const nRes of msbCalc.orderedNodes) {
+        if (!nRes.ups?.enabled) continue;
+        const u = nRes.ups;
+        ensureSection1Space(44);
+        const upsStatusColor =
+          u.status === 'PASS'
+            ? '#1D4ED8'
+            : u.status === 'WARNING'
+              ? '#B45309'
+              : '#B91C1C';
+        y = drawTableDataRow(
+          ctx,
+          trCols,
+          [
+            `[${subCalc.substationCode} · ${msbCalc.msbCode}] UPS tủ ${nRes.code} (${u.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'})`,
+            `${u.totalUnits}×${u.unitKva}=${u.installedTotalKva} kVA`,
+            `Iin=${u.inputCurrentWithChargeA} A`,
+            `${u.loadKw}`,
+            `Smin=${u.minRequiredKva} kVA`,
+            `${u.autonomyMinutes}p · ${u.dcBusVoltageV}V/${u.batteryBankAh}Ah`,
+            `${u.loadingPercent}%`,
+            `CB vào ≥ ${u.recommendedInputCbA}A · ${u.status === 'PASS' ? 'Đạt (IEC 62040)' : u.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt'}`,
+          ],
+          y,
+          44,
+          {
+            highlightBg: '#EFF6FF',
+            statusColor: upsStatusColor,
+          }
+        );
+      }
     }
   }
 

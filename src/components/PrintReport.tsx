@@ -233,6 +233,39 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                             </tr>
                           </>
                         )}
+                        {msbCalc.orderedNodes
+                          .filter((n) => n.ups?.enabled)
+                          .map((n) => {
+                            const u = n.ups!;
+                            return (
+                              <tr key={`ups-${n.nodeId}`} className="bg-blue-50/40">
+                                <td className="border border-slate-300 p-1.5 font-medium">
+                                  [{subCalc.substationCode} · {msbCalc.msbCode}] UPS tủ {n.code} ({u.redundancy === 'N_PLUS_1' ? 'N+1' : 'N'})
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                  {u.totalUnits}×{u.unitKva}={u.installedTotalKva} kVA
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                  Iin={u.inputCurrentWithChargeA} A
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                  {u.loadKw}
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                  Smin={u.minRequiredKva} kVA
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                  {u.autonomyMinutes}p · {u.dcBusVoltageV}V/{u.batteryBankAh}Ah
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono font-semibold">
+                                  {u.loadingPercent}%
+                                </td>
+                                <td className="border border-slate-300 p-1.5 text-right font-mono">
+                                  {u.status === 'PASS' ? 'Đạt' : u.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt'}
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </Fragment>
                     );
                   })}
@@ -306,7 +339,10 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                 <td className="border border-slate-300 p-1 font-mono font-semibold">
                   {row.code}
                 </td>
-                <td className="border border-slate-300 p-1">{row.name}</td>
+                <td className="border border-slate-300 p-1">
+                  {row.name}
+                  {row.ups?.enabled ? ` [${row.ups.label}]` : ''}
+                </td>
                 <td className="border border-slate-300 p-1 text-right font-mono">
                   {row.installedKw.toFixed(1)}
                 </td>
