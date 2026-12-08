@@ -1,13 +1,28 @@
-import { Download, Loader2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Download,
+  GripVertical,
+  Loader2,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Project, SystemCalculationResult } from '../types/electrical';
 import { buildPdfReportPages, exportProjectToPdf } from '../utils/pdfExport';
+import { planSldPdfSheets } from '../utils/sldPdfPagination';
 
 interface PdfPreviewModalProps {
   open: boolean;
   project: Project;
   calc: SystemCalculationResult;
   getSldSvgElement: () => SVGSVGElement | null;
+  onReorderMsbChild?: (
+    msbId: string,
+    sourceNodeId: string,
+    targetNodeId: string,
+    placeAfter?: boolean
+  ) => void;
+  onMoveMsbChildStep?: (msbId: string, nodeId: string, delta: -1 | 1) => void;
   onClose: () => void;
   onDownloaded: () => void;
 }
@@ -17,12 +32,28 @@ export function PdfPreviewModal({
   project,
   calc,
   getSldSvgElement,
+  onReorderMsbChild,
+  onMoveMsbChildStep,
   onClose,
   onDownloaded,
 }: PdfPreviewModalProps) {
   const [pageDataUrls, setPageDataUrls] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [dragDb, setDragDb] = useState<{ msbId: string; dbId: string } | null>(
+    null
+  );
+  const [dropDb, setDropDb] = useState<{
+    msbId: string;
+    dbId: string;
+    placeAfter: boolean;
+  } | null>(null);
+  const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
+
+  const sldPlan = useMemo(
+    () => planSldPdfSheets(project, calc),
+    [project, calc]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -43,6 +74,20 @@ export function PdfPreviewModal({
   }, [open, project, calc, getSldSvgElement]);
 
   if (!open) return null;
+
+  const totalPages = pageDataUrls.length;
+  const sldStartPageIndex = Math.max(
+    0,
+    totalPages - sldPlan.sheets.length
+  );
+
+  const scrollToSldSheet = (sheetIdx: number) => {
+    const targetIdx = sldStartPageIndex + sheetIdx;
+    const el = pageRefs.current[targetIdx];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const handleDownload = async () => {
     setDownloading(true);
@@ -73,7 +118,7 @@ export function PdfPreviewModal({
             </h2>
             <p className="text-xs text-slate-500">
               {pageDataUrls.length > 0
-                ? `${pageDataUrls.length} trang chuẩn bị tải xuống — Đầy đủ thông số MBA, Máy phát điện, Tủ bù, Bảng tải và Sơ đồ đơn tuyến`
+                ? `${pageDataUrls.length} trang chuẩn bị tải xuống — Đầy đủ thông số Nguồn, Bảng tải và ${sldPlan.sheets.length} bản vẽ Sơ đồ đơn tuyến`
                 : 'Đang dựng bản xem trước...'}
             </p>
           </div>
@@ -102,6 +147,228 @@ export function PdfPreviewModal({
           </div>
         </div>
 
+        {/* Interactive SLD Sheet Organizer (Drag & Drop DB positions) */}
+        <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-800">
+                Dàn trang Sơ đồ đơn tuyến ({sldPlan.sheets.length} bản vẽ):
+              </span>
+              <span className="text-slate-500">
+                Kéo thả các tủ DB để sắp xếp vị trí ghép trang (~10 lộ/trang A4)
+              </span>
+            </div>
+            {sldPlan.hasSeparatedSmallDbs && (
+              <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                Gợi ý: Có tủ DB &lt; 6 lộ đang nằm rời nhau — kéo thả lại cạnh nhau để dàn chung 1 trang
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+            {sldPlan.sheets.map((sheet, sIdx) => {
+              if (sheet.kind === 'OVERVIEW') {
+                return (
+                  <button
+                    key={`sheet-${sheet.sheetNumber}`}
+                    type="button"
+                    onClick={() => scrollToSldSheet(sIdx)}
+                    className="text-left px-2.5 py-1.5 rounded border border-red-200 bg-red-50/70 hover:bg-red-50 transition-colors shrink-0 min-w-[148px]"
+                  >
+                    <div className="text-[10px] font-mono font-bold text-red-700">
+                      SLD {sheet.sheetNumber} · Tổng quan
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-800 truncate max-w-[165px]">
+                      TBA + MPĐ + MSB
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      Không hiện tải MSB
+                    </div>
+                  </button>
+                );
+              }
+
+              if (sheet.kind === 'DETAIL_DIRECT_LOADS') {
+                return (
+                  <button
+                    key={`sheet-${sheet.sheetNumber}`}
+                    type="button"
+                    onClick={() => scrollToSldSheet(sIdx)}
+                    className="text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:border-slate-300 transition-colors shrink-0 min-w-[155px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono font-bold text-slate-700">
+                        SLD {sheet.sheetNumber}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {sheet.totalLoadsOnSheet} lộ
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-800 truncate">
+                      Tải trực tiếp {sheet.block.msbUnit.rootMsb.code}
+                    </div>
+                  </button>
+                );
+              }
+
+              // DETAIL_DBS
+              const isPaired = sheet.blocks.length > 1;
+              return (
+                <div
+                  key={`sheet-${sheet.sheetNumber}`}
+                  onClick={() => scrollToSldSheet(sIdx)}
+                  className={`px-2 py-1.5 rounded border transition-colors shrink-0 cursor-pointer ${
+                    isPaired
+                      ? 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-300'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3 mb-1">
+                    <span className="text-[10px] font-mono font-bold text-slate-700">
+                      SLD {sheet.sheetNumber}
+                      {isPaired ? ' (Ghép 2 tủ)' : ''}
+                    </span>
+                    <span className="text-[10px] font-mono font-semibold text-slate-600">
+                      {sheet.totalLoadsOnSheet}/10 lộ
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {sheet.blocks.map((blk) => {
+                      const msbId = blk.msbUnit.id;
+                      const dbId = blk.db.id;
+                      const dbList = blk.msbUnit.rootMsb.children.filter(
+                        (c) => c.kind === 'DB'
+                      );
+                      const dbIdxInMsb = dbList.findIndex((c) => c.id === dbId);
+                      const isDragging = dragDb?.dbId === dbId;
+                      const isDropLeft =
+                        dropDb?.msbId === msbId &&
+                        dropDb.dbId === dbId &&
+                        !dropDb.placeAfter;
+                      const isDropRight =
+                        dropDb?.msbId === msbId &&
+                        dropDb.dbId === dbId &&
+                        dropDb.placeAfter;
+
+                      return (
+                        <div
+                          key={`${dbId}-${blk.sliceIndex}`}
+                          draggable={!!onReorderMsbChild}
+                          onClick={(e) => e.stopPropagation()}
+                          onDragStart={(e) => {
+                            if (!onReorderMsbChild) return;
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', dbId);
+                            setDragDb({ msbId, dbId });
+                          }}
+                          onDragOver={(e) => {
+                            if (
+                              !onReorderMsbChild ||
+                              !dragDb ||
+                              dragDb.msbId !== msbId ||
+                              dragDb.dbId === dbId
+                            ) {
+                              return;
+                            }
+                            e.preventDefault();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const placeAfter =
+                              e.clientX - rect.left > rect.width / 2;
+                            setDropDb({ msbId, dbId, placeAfter });
+                          }}
+                          onDragLeave={() => {
+                            if (dropDb?.dbId === dbId) setDropDb(null);
+                          }}
+                          onDrop={(e) => {
+                            if (
+                              !onReorderMsbChild ||
+                              !dragDb ||
+                              dragDb.msbId !== msbId ||
+                              dragDb.dbId === dbId
+                            ) {
+                              return;
+                            }
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const placeAfter =
+                              e.clientX - rect.left > rect.width / 2;
+                            onReorderMsbChild(
+                              msbId,
+                              dragDb.dbId,
+                              dbId,
+                              placeAfter
+                            );
+                            setDragDb(null);
+                            setDropDb(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragDb(null);
+                            setDropDb(null);
+                          }}
+                          title="Kéo thả để thay đổi vị trí tủ DB khi dàn trang PDF"
+                          className={`group inline-flex items-center gap-1 px-1.5 py-1 rounded border bg-white text-[11px] select-none transition-all ${
+                            onReorderMsbChild
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : ''
+                          } ${
+                            isDragging
+                              ? 'opacity-40 border-red-400'
+                              : 'border-slate-300 hover:border-red-400'
+                          } ${isDropLeft ? 'border-l-4 border-l-red-600' : ''} ${
+                            isDropRight ? 'border-r-4 border-r-red-600' : ''
+                          }`}
+                        >
+                          {onReorderMsbChild && (
+                            <GripVertical className="w-3 h-3 text-slate-400 group-hover:text-red-600 shrink-0" />
+                          )}
+                          <span className="font-mono font-bold text-slate-900">
+                            {blk.db.code}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            ({blk.visibleLeaves}l
+                            {blk.sliceTotal > 1
+                              ? `·${blk.sliceIndex + 1}/${blk.sliceTotal}`
+                              : ''}
+                            )
+                          </span>
+                          {onMoveMsbChildStep && blk.sliceIndex === 0 && dbList.length > 1 && (
+                            <span className="inline-flex items-center ml-0.5 opacity-60 group-hover:opacity-100">
+                              <button
+                                type="button"
+                                disabled={dbIdxInMsb <= 0}
+                                onClick={() =>
+                                  onMoveMsbChildStep(msbId, dbId, -1)
+                                }
+                                title="Đưa tủ DB sang trái"
+                                className="p-0.5 text-slate-500 hover:text-red-700 disabled:opacity-25"
+                              >
+                                <ArrowLeft className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={dbIdxInMsb >= dbList.length - 1}
+                                onClick={() =>
+                                  onMoveMsbChildStep(msbId, dbId, 1)
+                                }
+                                title="Đưa tủ DB sang phải"
+                                className="p-0.5 text-slate-500 hover:text-red-700 disabled:opacity-25"
+                              >
+                                <ArrowRight className="w-2.5 h-2.5" />
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Pages Container */}
         <div className="flex-1 overflow-y-auto bg-slate-200/80 p-6 space-y-6">
           {loading ? (
@@ -113,6 +380,9 @@ export function PdfPreviewModal({
             pageDataUrls.map((src, idx) => (
               <div
                 key={idx}
+                ref={(el) => {
+                  pageRefs.current[idx] = el;
+                }}
                 className="bg-white shadow-md border border-slate-300 mx-auto max-w-5xl"
               >
                 <img

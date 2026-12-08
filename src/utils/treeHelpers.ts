@@ -245,3 +245,63 @@ export function duplicateNodeInSubstations(
     ),
   }));
 }
+
+export function reorderMsbChildInSubstations(
+  substations: SubstationUnit[],
+  msbId: string,
+  sourceNodeId: string,
+  targetNodeId: string,
+  placeAfter = false
+): SubstationUnit[] {
+  if (sourceNodeId === targetNodeId) return substations;
+  return substations.map((sub) => ({
+    ...sub,
+    msbs: sub.msbs.map((msb) => {
+      if (msb.id !== msbId) return msb;
+      const list = [...msb.rootMsb.children];
+      const srcIdx = list.findIndex((c) => c.id === sourceNodeId);
+      const tgtIdx = list.findIndex((c) => c.id === targetNodeId);
+      if (srcIdx === -1 || tgtIdx === -1) return msb;
+      const [moved] = list.splice(srcIdx, 1);
+      const adjustedTgt = list.findIndex((c) => c.id === targetNodeId);
+      const insertIdx = placeAfter ? adjustedTgt + 1 : adjustedTgt;
+      list.splice(insertIdx, 0, moved);
+      return {
+        ...msb,
+        rootMsb: {
+          ...msb.rootMsb,
+          children: list,
+        },
+      };
+    }),
+  }));
+}
+
+export function moveMsbChildStepInSubstations(
+  substations: SubstationUnit[],
+  msbId: string,
+  nodeId: string,
+  delta: -1 | 1
+): SubstationUnit[] {
+  return substations.map((sub) => ({
+    ...sub,
+    msbs: sub.msbs.map((msb) => {
+      if (msb.id !== msbId) return msb;
+      const list = [...msb.rootMsb.children];
+      const idx = list.findIndex((c) => c.id === nodeId);
+      if (idx === -1) return msb;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= list.length) return msb;
+      const [item] = list.splice(idx, 1);
+      list.splice(nextIdx, 0, item);
+      return {
+        ...msb,
+        rootMsb: {
+          ...msb.rootMsb,
+          children: list,
+        },
+      };
+    }),
+  }));
+}
+

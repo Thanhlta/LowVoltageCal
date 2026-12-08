@@ -2,6 +2,8 @@ import { jsPDF } from 'jspdf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
 import { Project, SystemCalculationResult } from '../types/electrical';
+import { planSldPdfSheets } from './sldPdfPagination';
+import { buildDetailSldSvg, buildOverviewSldSvg } from './sldPdfSheetRenderer';
 import { ensureProjectSubstations } from './treeHelpers';
 
 const PAGE_W = 2380; // A4 Landscape ~200 DPI
@@ -340,28 +342,24 @@ function drawTableDataRow(
   return y + rowH;
 }
 
-async function renderSldSvgToImage(
-  svgElement: SVGSVGElement | null
+async function renderSvgXmlToImage(
+  svgXml: string,
+  naturalW: number,
+  naturalH: number,
+  targetDrawW: number
 ): Promise<HTMLImageElement | null> {
-  if (!svgElement) return null;
-  const clone = svgElement.cloneNode(true) as SVGSVGElement;
-  const vb = svgElement.getAttribute('viewBox');
-  let w = 1280;
-  let h = 920;
-  if (vb) {
-    const parts = vb.split(/\s+/).map(Number);
-    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-      w = parts[2];
-      h = parts[3];
-    }
-  }
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  clone.setAttribute('width', String(w));
-  clone.setAttribute('height', String(h));
-  clone.style.backgroundColor = '#FFFFFF';
+  const rasterW = Math.min(4096, Math.max(960, Math.round(targetDrawW * 2)));
+  const rasterH = Math.max(
+    320,
+    Math.round((rasterW * Math.max(1, naturalH)) / Math.max(1, naturalW))
+  );
 
-  const xml = new XMLSerializer().serializeToString(clone);
-  const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+  // Inject supersampled pixel dimensions while preserving viewBox coordinates
+  const sizedSvg = svgXml.replace(
+    /width="\d+"\s+height="\d+"/,
+    `width="${rasterW}" height="${rasterH}"`
+  );
+  const svgBlob = new Blob([sizedSvg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(svgBlob);
 
   try {
@@ -385,7 +383,7 @@ async function renderSldSvgToImage(
 export async function buildPdfReportPages(
   project: Project,
   calc: SystemCalculationResult,
-  sldSvgElement: SVGSVGElement | null
+  _sldSvgElement?: SVGSVGElement | null
 ): Promise<HTMLCanvasElement[]> {
   if (document.fonts?.ready) {
     await document.fonts.ready;
@@ -844,39 +842,96 @@ export async function buildPdfReportPages(
 
   pages.push(canvas);
 
-  // ================= LAST PAGE: SƠ ĐỒ ĐƠN TUYẾN (SLD) =================
-  const sldImage = await renderSldSvgToImage(sldSvgElement);
-  if (sldImage) {
-    const sldPage = createPageCanvas();
-    const sCtx = sldPage.ctx;
+  // ================= LAST PAGES: SƠ ĐỒ ĐƠN TUYẾN THEO BẢN VẼ TỔNG QUAN & CHI TIẾT TỦ DB =================
+  const sldPlan = planSldPdfSheets(project, calc);
+  const totalSldSheets = sldPlan.sheets.length;
 
-    sCtx.fillStyle = '#B91C1C';
-    sCtx.font = `700 26px ${FONT_SANS}`;
-    sCtx.fillText(
-      `4. Sơ đồ nguyên lý đơn tuyến 2 nguồn (MBA + Máy phát điện) — ${project.name}`,
-      MARGIN_X,
-      MARGIN_TOP
-    );
+  for (const sheet of sldPlan.sheets) {
+    const rendered =
+      sheet.kind === 'OVERVIEW'
+        ? buildOverviewSldSvg(project, calc, sheet, sldPlan)
+        : buildDetailSldSvg(project, calc, sheet);
 
     const boxX = MARGIN_X;
-    const boxY = MARGIN_TOP + 28;
+    const boxY = MARGIN_TOP + 46;
     const boxW = CONTENT_W;
     const boxH = PAGE_H - MARGIN_BOTTOM - boxY - 20;
 
+    const scale = Math.min(
+      (boxW - 36) / Math.max(1, rendered.width),
+      (boxH - 36) / Math.max(1, rendered.height),
+      1.38
+    );
+    const drawW = rendered.width * scale;
+    const drawH = rendered.height * scale;
+
+    const sheetImg = await renderSvgXmlToImage(
+      rendered.svgXml,
+      rendered.width,
+      rendered.height,
+      drawW
+    );
+    if (!sheetImg) continue;
+
+    const sldPage = createPageCanvas();
+    const sCtx = sldPage.ctx;
+
+    // Tiêu đề bản vẽ SLD theo từng trang
+    sCtx.fillStyle = '#B91C1C';
+    sCtx.font = `700 24px ${FONT_SANS}`;
+    drawTruncatedText(
+      sCtx,
+      `4.${sheet.sheetNumber}. ${sheet.title} — ${project.name}`,
+      MARGIN_X,
+      MARGIN_TOP,
+      CONTENT_W - 220
+    );
+
+    // Huy hiệu số thứ tự bản vẽ SLD bên phải (SLD k/N)
+    const badgeLabel = `Bản vẽ SLD ${sheet.sheetNumber}/${totalSldSheets}`;
+    sCtx.font = `700 15.5px ${FONT_MONO}`;
+    const badgeW = Math.ceil(sCtx.measureText(badgeLabel).width) + 22;
+    const badgeX = MARGIN_X + CONTENT_W - badgeW;
+    const badgeY = MARGIN_TOP - 22;
+    sCtx.fillStyle = sheet.kind === 'OVERVIEW' ? '#FEF2F2' : '#F8FAFC';
+    sCtx.fillRect(badgeX, badgeY, badgeW, 28);
+    sCtx.strokeStyle = sheet.kind === 'OVERVIEW' ? '#B91C1C' : '#94A3B8';
+    sCtx.lineWidth = 1.4;
+    sCtx.strokeRect(badgeX, badgeY, badgeW, 28);
+    sCtx.fillStyle = sheet.kind === 'OVERVIEW' ? '#B91C1C' : '#0F172A';
+    sCtx.fillText(badgeLabel, badgeX + 11, badgeY + 19);
+
+    // Phụ đề mô tả cấu trúc bản vẽ trên trang
+    sCtx.fillStyle = '#475569';
+    sCtx.font = `500 16px ${FONT_SANS}`;
+    drawTruncatedText(
+      sCtx,
+      sheet.subtitle,
+      boxX,
+      boxY - 12,
+      CONTENT_W - 180
+    );
+    sCtx.fillStyle = '#64748B';
+    sCtx.font = `500 15px ${FONT_MONO}`;
+    sCtx.textAlign = 'right';
+    sCtx.fillText(`Tỷ lệ ${(scale * 100).toFixed(0)}%`, boxX + boxW, boxY - 12);
+    sCtx.textAlign = 'left';
+
+    // Khung bản vẽ SLD
     sCtx.strokeStyle = '#CBD5E1';
     sCtx.lineWidth = 1.5;
     sCtx.strokeRect(boxX, boxY, boxW, boxH);
 
-    const scale = Math.min(
-      (boxW - 32) / Math.max(1, sldImage.width),
-      (boxH - 32) / Math.max(1, sldImage.height)
-    );
-    const drawW = sldImage.width * scale;
-    const drawH = sldImage.height * scale;
     const dx = boxX + (boxW - drawW) / 2;
     const dy = boxY + (boxH - drawH) / 2;
 
-    sCtx.drawImage(sldImage, dx, dy, drawW, drawH);
+    sCtx.save();
+    sCtx.beginPath();
+    sCtx.rect(boxX + 1, boxY + 1, boxW - 2, boxH - 2);
+    sCtx.clip();
+    sCtx.drawImage(sheetImg, dx, dy, drawW, drawH);
+    sCtx.restore();
+
     pages.push(sldPage.canvas);
   }
 
@@ -898,7 +953,7 @@ export async function buildPdfReportPages(
 export async function exportProjectToPdf(
   project: Project,
   calc: SystemCalculationResult,
-  sldSvgElement: SVGSVGElement | null
+  sldSvgElement?: SVGSVGElement | null
 ): Promise<void> {
   const pages = await buildPdfReportPages(project, calc, sldSvgElement);
   const doc = new jsPDF({

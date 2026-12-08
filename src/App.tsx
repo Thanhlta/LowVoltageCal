@@ -47,7 +47,9 @@ import {
   ensureProjectSubstations,
   findNodeInSubstations,
   locateNodeContext,
+  moveMsbChildStepInSubstations,
   removeNodeInSubstations,
+  reorderMsbChildInSubstations,
   syncLegacyProjectFields,
   updateNodeInSubstations,
   updateSubstationById,
@@ -342,6 +344,40 @@ export default function App() {
         nodeId: ctx?.msb.rootMsb.id || substations[0].msbs[0].rootMsb.id,
       });
     }
+  };
+
+  const handleReorderMsbChild = (
+    msbId: string,
+    sourceNodeId: string,
+    targetNodeId: string,
+    placeAfter = false
+  ) => {
+    handleUpdateProject((p) => ({
+      ...p,
+      substations: reorderMsbChildInSubstations(
+        ensureProjectSubstations(p),
+        msbId,
+        sourceNodeId,
+        targetNodeId,
+        placeAfter
+      ),
+    }));
+  };
+
+  const handleMoveMsbChildStep = (
+    msbId: string,
+    nodeId: string,
+    delta: -1 | 1
+  ) => {
+    handleUpdateProject((p) => ({
+      ...p,
+      substations: moveMsbChildStepInSubstations(
+        ensureProjectSubstations(p),
+        msbId,
+        nodeId,
+        delta
+      ),
+    }));
   };
 
   const handleSelectTarget = (target: SelectionTarget) => {
@@ -654,6 +690,7 @@ export default function App() {
           onAddLoad={handleAddLoad}
           onDuplicateNode={handleDuplicateNode}
           onDeleteNode={handleDeleteNode}
+          onReorderMsbChild={handleReorderMsbChild}
           onOpenExcelImport={() => setExcelModalOpen(true)}
           onOpenProjectInfo={() => setProjectInfoOpen(true)}
         />
@@ -738,6 +775,8 @@ export default function App() {
         project={activeProject}
         calc={calc}
         getSldSvgElement={getExportSldSvg}
+        onReorderMsbChild={handleReorderMsbChild}
+        onMoveMsbChildStep={handleMoveMsbChildStep}
         onClose={() => setPdfPreviewOpen(false)}
         onDownloaded={() => showToast('Đã tải xuống file thuyết minh PDF (.pdf).')}
       />

@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FolderPlus,
   Gauge,
+  GripVertical,
   Plus,
   Power,
   Trash2,
@@ -43,6 +44,12 @@ interface DistributionTreeProps {
   onAddLoad: (parentId: string) => void;
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
+  onReorderMsbChild?: (
+    msbId: string,
+    sourceNodeId: string,
+    targetNodeId: string,
+    placeAfter?: boolean
+  ) => void;
   onOpenExcelImport: () => void;
   onOpenProjectInfo: () => void;
 }
@@ -64,10 +71,20 @@ export function DistributionTree({
   onAddLoad,
   onDuplicateNode,
   onDeleteNode,
+  onReorderMsbChild,
   onOpenExcelImport,
   onOpenProjectInfo,
 }: DistributionTreeProps) {
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [dragInfo, setDragInfo] = useState<{
+    msbId: string;
+    nodeId: string;
+  } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    msbId: string;
+    nodeId: string;
+    placeAfter: boolean;
+  } | null>(null);
   const substations = ensureProjectSubstations(activeProject);
 
   const toggleCollapse = (id: string) => {
@@ -90,18 +107,81 @@ export function DistributionTree({
     const hasChildren = node.children.length > 0;
     const isPanel = node.kind === 'MSB' || node.kind === 'DB';
 
+    const isDraggableTopChild = depth === 1 && !!onReorderMsbChild;
+    const isDraggingThis = dragInfo?.nodeId === node.id;
+    const isDropBefore =
+      dropTarget?.msbId === msbId &&
+      dropTarget.nodeId === node.id &&
+      !dropTarget.placeAfter;
+    const isDropAfter =
+      dropTarget?.msbId === msbId &&
+      dropTarget.nodeId === node.id &&
+      dropTarget.placeAfter;
+
     return (
       <div key={node.id}>
         <div
+          draggable={isDraggableTopChild}
+          onDragStart={(e) => {
+            if (!isDraggableTopChild) return;
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', node.id);
+            setDragInfo({ msbId, nodeId: node.id });
+          }}
+          onDragOver={(e) => {
+            if (!isDraggableTopChild || !dragInfo || dragInfo.msbId !== msbId) {
+              return;
+            }
+            if (dragInfo.nodeId === node.id) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            const rect = e.currentTarget.getBoundingClientRect();
+            const placeAfter = e.clientY - rect.top > rect.height / 2;
+            setDropTarget({ msbId, nodeId: node.id, placeAfter });
+          }}
+          onDragLeave={() => {
+            if (dropTarget?.nodeId === node.id) {
+              setDropTarget(null);
+            }
+          }}
+          onDrop={(e) => {
+            if (!isDraggableTopChild || !dragInfo || dragInfo.msbId !== msbId) {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const placeAfter = e.clientY - rect.top > rect.height / 2;
+            if (dragInfo.nodeId !== node.id) {
+              onReorderMsbChild?.(msbId, dragInfo.nodeId, node.id, placeAfter);
+            }
+            setDragInfo(null);
+            setDropTarget(null);
+          }}
+          onDragEnd={() => {
+            setDragInfo(null);
+            setDropTarget(null);
+          }}
           className={`group flex items-center justify-between gap-1.5 py-1.5 pr-2 rounded transition-colors cursor-pointer ${
             isSelected
               ? 'bg-red-50 text-red-900 font-medium'
               : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          } ${isDraggingThis ? 'opacity-45' : ''} ${
+            isDropBefore ? 'border-t-2 border-red-600' : ''
+          } ${isDropAfter ? 'border-b-2 border-red-600' : ''}`}
           style={{ paddingLeft: `${depth * 14 + 6}px` }}
           onClick={() => onSelectTarget({ type: 'NODE', nodeId: node.id })}
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {isDraggableTopChild && (
+              <span
+                title="Kéo thả để sắp xếp thứ tự tủ DB khi dàn trang PDF"
+                className="text-slate-300 group-hover:text-slate-500 cursor-grab active:cursor-grabbing shrink-0"
+              >
+                <GripVertical className="w-3 h-3" />
+              </span>
+            )}
             {isPanel ? (
               <button
                 type="button"
