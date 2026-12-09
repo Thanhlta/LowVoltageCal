@@ -18,6 +18,7 @@ import {
   UPVC_CONDUIT_CATALOG,
   UPS_RATINGS_KVA,
 } from '../data/standards';
+import { selectSpd } from './spd';
 import {
   BreakerBrand,
   BreakerCurve,
@@ -1921,6 +1922,36 @@ export function markGeneratorFedNodes(
   walk(rootMsb, false, true);
 }
 
+/**
+ * Chọn SPD cho MSB / MDB / DB của 1 MSB (IEC 60364-5-53 §534).
+ * Chiều dài "cách SPD cấp trên" = chiều dài cáp lộ cấp cho tủ (tủ cha luôn có SPD ở chế độ AUTO).
+ */
+export function assignSpdToPanels(
+  rootMsb: DistributionNode,
+  nodesById: Record<string, CalculatedNodeResult>,
+  settings: Project['settings'],
+  voltagePhaseV: number
+): void {
+  if (settings.spdEnabled === false) return;
+  const walk = (node: DistributionNode) => {
+    const res = nodesById[node.id];
+    if (res && node.kind !== 'LOAD') {
+      res.spd = selectSpd({
+        kind: node.kind,
+        mode: node.spdMode ?? 'AUTO',
+        hasExternalLps: !!settings.hasExternalLps,
+        lpsClass: settings.lpsClass ?? 'III',
+        feederLengthM: node.cable?.lengthM ?? 0,
+        panelBreakerInA: res.selectedBreakerInA,
+        ik3Ka: res.ik3MaxKa,
+        voltagePhaseV,
+      });
+    }
+    node.children.forEach(walk);
+  };
+  walk(rootMsb);
+}
+
 export function calculateSystem(project: Project): SystemCalculationResult {
   const { settings } = project;
   const substations = getNormalizedSubstations(project);
@@ -2144,6 +2175,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       };
 
       markGeneratorFedNodes(rootMsb, genConfig, msbNodesById);
+      assignSpdToPanels(rootMsb, msbNodesById, settings, uPhase);
 
       const genCalc = computeGeneratorForMsb({
         genConfig,

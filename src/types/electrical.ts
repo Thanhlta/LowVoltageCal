@@ -73,6 +73,35 @@ export interface BreakerInput {
   poles: '3P' | '4P' | '1P' | '2P';
 }
 
+export type LpsClass = 'I' | 'II' | 'III' | 'IV';
+
+/** Chọn SPD cho tủ: AUTO theo vị trí tủ & hệ thống chống sét; NONE = không lắp */
+export type SpdMode = 'AUTO' | 'NONE' | 'T1_T2' | 'T2' | 'T3';
+
+/** Kết quả chọn SPD tại một tủ */
+export interface SpdResult {
+  type: 'T1+T2' | 'T2' | 'T3';
+  /** false = tùy chọn (đã nằm trong vùng bảo vệ của SPD cấp trên) */
+  required: boolean;
+  reason: string;
+  poles: '3P+N';
+  /** Điện áp làm việc liên tục Uc (V) */
+  ucV: number;
+  /** Dòng xung sét Iimp 10/350µs mỗi cực (kA) — chỉ Type 1 */
+  iimpKa: number | null;
+  /** Dòng phóng danh định In 8/20µs (kA) */
+  inKa: number;
+  imaxKa: number;
+  /** Mức bảo vệ điện áp Up tối đa (kV) */
+  upKv: number;
+  backupInA: number;
+  backupIcuKa: number;
+  backupLabel: string;
+  earthConductorMm2: number;
+  label: string;
+  notes: string[];
+}
+
 /** Cấp nút: MSB (tủ tổng) → MDB (tủ phân phối chính, tùy chọn) → DB (tủ nhánh) → LOAD (phụ tải) */
 export type NodeKind = 'MSB' | 'MDB' | 'DB' | 'LOAD';
 
@@ -98,6 +127,8 @@ export interface DistributionNode {
   cosPhi: number;
   /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
   priorityLoad?: boolean;
+  /** Chống sét lan truyền tại tủ (chỉ áp dụng cho tủ, mặc định AUTO) */
+  spdMode?: SpdMode;
   /** Cấu hình thanh cái tổng (dành cho tủ MSB) */
   busbar?: BusbarInput;
   /** Cấu hình bộ lưu điện UPS dự phòng cho tủ điện (DB / MSB) */
@@ -230,6 +261,12 @@ export interface ProjectSettings {
   maxDropLightingPercent: number; // 3%
   standardLabel: string;
   breakerBrand?: BreakerBrand;
+  /** Tính chọn chống sét lan truyền SPD cho các tủ (mặc định bật) */
+  spdEnabled?: boolean;
+  /** Công trình có hệ thống chống sét đánh thẳng (kim / lưới thu sét) → MSB dùng SPD Type 1+2 */
+  hasExternalLps?: boolean;
+  /** Cấp bảo vệ chống sét LPL theo IEC 62305 (mặc định III) */
+  lpsClass?: LpsClass;
 }
 
 export interface Project {
@@ -344,6 +381,8 @@ export interface CalculatedNodeResult {
    * hoặc nút/tủ cha được đánh dấu ưu tiên (kể cả bơm PCCC) ở chế độ tải ưu tiên.
    */
   fedByGenerator?: boolean;
+  /** SPD chọn cho tủ (không có với phụ tải hoặc khi tắt tính SPD) */
+  spd?: SpdResult;
   /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
   upstreamIk3Ka: number;
   /** Ngắn mạch 3 pha tại cuối đoạn cáp / thanh cái nút này */

@@ -42,6 +42,7 @@ import {
   RacewayInput,
   RacewayType,
   ResolvedRacewayKind,
+  SpdMode,
   SystemCalculationResult,
   UpsConfig,
   UpsPhaseMode,
@@ -2218,6 +2219,51 @@ export function NodeInspector({
                 className="rounded border-slate-300 text-red-700 focus:ring-red-600"
               />
             </label>
+          )}
+
+          {node.kind !== 'LOAD' && project.settings.spdEnabled !== false && (
+            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  Chống sét lan truyền (SPD)
+                </div>
+                <select
+                  value={node.spdMode ?? 'AUTO'}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({ ...n, spdMode: e.target.value as SpdMode }))
+                  }
+                  className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                >
+                  <option value="AUTO">Tự động</option>
+                  <option value="T1_T2">Type 1+2</option>
+                  <option value="T2">Type 2</option>
+                  <option value="T3">Type 3</option>
+                  <option value="NONE">Không lắp</option>
+                </select>
+              </div>
+              {res.spd ? (
+                <>
+                  <div className="text-[11px] font-mono text-slate-800 leading-snug">
+                    {res.spd.label}
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    Bảo vệ dự phòng: <span className="font-mono">{res.spd.backupLabel}</span>
+                  </div>
+                  <div
+                    className={`text-[11px] ${res.spd.required ? 'text-slate-500' : 'text-amber-700'}`}
+                  >
+                    {res.spd.reason}
+                  </div>
+                  {res.spd.notes.map((n, i) => (
+                    <div key={i} className="text-[11px] text-slate-500">
+                      · {n}
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <div className="text-[11px] text-slate-500">Không lắp SPD tại tủ này.</div>
+              )}
+            </div>
           )}
         </div>
 

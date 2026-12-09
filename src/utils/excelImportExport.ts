@@ -1692,14 +1692,15 @@ export async function exportProjectToXlsx(
     { width: 12 }, // 21: Ik1 min
     { width: 11 }, // 22: Lmax
     { width: 12 }, // 23: Smin
-    { width: 14 }, // 24: Trạng thái
+    { width: 34 }, // 24: SPD
+    { width: 14 }, // 25: Trạng thái
   ];
 
-  await addHeaderBannerBlock(wb, ws2, project, 3, 25, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 26, 400);
 
   ws2.getRow(4).height = 8;
 
-  ws2.mergeCells('A5:Y5');
+  ws2.mergeCells('A5:Z5');
   const s2Title = ws2.getCell('A5');
   s2Title.value =
     calc.totals.substationCount > 1 || calc.totals.msbCount > 1
@@ -1741,6 +1742,7 @@ export async function exportProjectToXlsx(
     'Ik1 min (kA)',
     'Lmax (m)',
     'Smin (mm²)',
+    'Chống sét lan truyền SPD',
     'Trạng thái',
   ];
 
@@ -1794,6 +1796,9 @@ export async function exportProjectToXlsx(
       row.ik1MinKa,
       row.maxProtectedLengthM,
       row.minThermalSectionMm2,
+      row.spd
+        ? `${row.spd.label} · Dự phòng ${row.spd.backupLabel}${row.spd.required ? '' : ' (tùy chọn)'}`
+        : '',
       statusLabel,
     ];
 
@@ -1802,7 +1807,7 @@ export async function exportProjectToXlsx(
       cell.value = v;
       cell.border = THIN_BORDER;
 
-      const isStatusCol = cIdx === 24;
+      const isStatusCol = cIdx === 25;
       // Tủ / phụ tải được cấp từ máy phát khi mất lưới → nền cam (tủ đậm hơn phụ tải)
       let fillArgb = row.fedByGenerator
         ? isPanel

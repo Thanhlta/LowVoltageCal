@@ -2,7 +2,7 @@ import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
-import { BreakerBrand, Project } from '../types/electrical';
+import { BreakerBrand, LpsClass, Project } from '../types/electrical';
 
 interface ProjectInfoModalProps {
   open: boolean;
@@ -74,6 +74,9 @@ export function ProjectInfoModal({
   const [maxDropLight, setMaxDropLight] = useState(
     project.settings.maxDropLightingPercent
   );
+  const [spdEnabled, setSpdEnabled] = useState(project.settings.spdEnabled !== false);
+  const [hasExternalLps, setHasExternalLps] = useState(!!project.settings.hasExternalLps);
+  const [lpsClass, setLpsClass] = useState<LpsClass>(project.settings.lpsClass ?? 'III');
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -89,6 +92,9 @@ export function ProjectInfoModal({
     setBreakerBrand(project.settings.breakerBrand || 'SCHNEIDER');
     setMaxDropPower(project.settings.maxDropPowerPercent);
     setMaxDropLight(project.settings.maxDropLightingPercent);
+    setSpdEnabled(project.settings.spdEnabled !== false);
+    setHasExternalLps(!!project.settings.hasExternalLps);
+    setLpsClass(project.settings.lpsClass ?? 'III');
   }, [open, project]);
 
   if (!open) return null;
@@ -121,6 +127,9 @@ export function ProjectInfoModal({
         breakerBrand,
         maxDropPowerPercent: Math.max(1, Math.min(10, Number(maxDropPower) || 5)),
         maxDropLightingPercent: Math.max(1, Math.min(10, Number(maxDropLight) || 3)),
+        spdEnabled,
+        hasExternalLps,
+        lpsClass,
       },
     });
     onClose();
@@ -360,6 +369,37 @@ export function ProjectInfoModal({
                 onChange={(e) => setMaxDropLight(Number(e.target.value))}
                 className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
               />
+            </div>
+            <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">
+              <div className="font-semibold text-slate-700">Chống sét lan truyền (SPD)</div>
+              <label className="flex items-center gap-2 text-slate-700">
+                <input type="checkbox" checked={spdEnabled} onChange={(e) => setSpdEnabled(e.target.checked)} />
+                Tính chọn SPD cho các tủ MSB / MDB / DB (IEC 60364-5-53)
+              </label>
+              <label className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={hasExternalLps}
+                  disabled={!spdEnabled}
+                  onChange={(e) => setHasExternalLps(e.target.checked)}
+                />
+                Công trình có kim / lưới thu sét (chống sét đánh thẳng) → MSB dùng SPD Type 1+2
+              </label>
+              {hasExternalLps && spdEnabled && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600">Cấp bảo vệ chống sét LPL (IEC 62305):</span>
+                  <select
+                    value={lpsClass}
+                    onChange={(e) => setLpsClass(e.target.value as LpsClass)}
+                    className="px-2 py-1 bg-white border border-slate-300 rounded"
+                  >
+                    <option value="I">I (Iimp 25kA/cực)</option>
+                    <option value="II">II (Iimp 18.75kA/cực)</option>
+                    <option value="III">III (Iimp 12.5kA/cực)</option>
+                    <option value="IV">IV (Iimp 12.5kA/cực)</option>
+                  </select>
+                </div>
+              )}
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
