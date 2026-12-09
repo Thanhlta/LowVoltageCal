@@ -12,6 +12,8 @@ import {
 import { measureSubtreeLeaves } from './sldLayout';
 import { SldPdfSheet, SldSheetPlan } from './sldPdfPagination';
 import { ensureProjectSubstations } from './treeHelpers';
+import { ALL_LAYERS_ON, PdfLayers } from './pdfExportOptions';
+import type { SpdResult } from '../types/electrical';
 
 export interface SldRenderedSvg {
   svgXml: string;
@@ -29,6 +31,57 @@ function esc(value: string | number | undefined | null): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+/** Lớp thông số của bản vẽ đang dựng (các hàm dựng SVG chạy đồng bộ nên dùng biến module là an toàn) */
+let L: PdfLayers = ALL_LAYERS_ON;
+
+/** Chèn nội dung khi lớp đang bật */
+const on = (layer: keyof PdfLayers, svg: string) => (L[layer] ? svg : '');
+
+/** Dòng chữ ghép từ các phần theo lớp, ví dụ "P · Ib" + "Ik3 · ΔU" */
+function joinParts(parts: Array<[keyof PdfLayers, string]>): string {
+  return parts
+    .filter(([k]) => L[k])
+    .map(([, s]) => s)
+    .join(' · ');
+}
+
+/**
+ * Nhánh SPD đi xuống từ thanh cái: CB dự phòng → SPD → nối đất (giống ngăn SPD trong bản vẽ mẫu).
+ */
+function renderSpdFeederSvg(x: number, busY: number, spd: SpdResult): string {
+  const red = '#B91C1C';
+  const typeLabel = spd.type === 'T1+T2' ? 'Type 1+2' : spd.type === 'T2' ? 'Type 2' : 'Type 3';
+  const backupType = spd.backupLabel.split(' ')[0];
+  return `
+    <g>
+      <line x1="${x}" y1="${busY}" x2="${x}" y2="${busY + 28}" stroke="#0F172A" stroke-width="2" />
+      ${renderBreakerSvg(x, busY + 46, spd.backupInA, spd.backupIcuKa, `${backupType}-4P`, 'PASS')}
+      <line x1="${x}" y1="${busY + 64}" x2="${x}" y2="${busY + 84}" stroke="#0F172A" stroke-width="2" />
+      <rect x="${x - 13}" y="${busY + 84}" width="26" height="34" fill="#FFFFFF" stroke="${red}" stroke-width="1.8" />
+      <polyline points="${x + 4},${busY + 89} ${x - 5},${busY + 101} ${x + 5},${busY + 101} ${x - 4},${busY + 113}" fill="none" stroke="${red}" stroke-width="1.6" />
+      <line x1="${x}" y1="${busY + 118}" x2="${x}" y2="${busY + 134}" stroke="#0F172A" stroke-width="2" />
+      <line x1="${x - 12}" y1="${busY + 134}" x2="${x + 12}" y2="${busY + 134}" stroke="#0F172A" stroke-width="2" />
+      <line x1="${x - 8}" y1="${busY + 139}" x2="${x + 8}" y2="${busY + 139}" stroke="#0F172A" stroke-width="2" />
+      <line x1="${x - 4}" y1="${busY + 144}" x2="${x + 4}" y2="${busY + 144}" stroke="#0F172A" stroke-width="2" />
+      <g transform="translate(${x + 18}, ${busY + 94})">
+        <text x="0" y="0" font-size="9.5" font-weight="700" fill="${red}" font-family="${FONT_SANS}">SPD 3P+N/PE · ${typeLabel}${spd.required ? '' : ' (tùy chọn)'}</text>
+        <text x="0" y="12" font-size="9" fill="#334155" font-family="${FONT_MONO}">${spd.iimpKa ? `Iimp=${spd.iimpKa}kA · ` : ''}Imax=${spd.imaxKa}kA</text>
+        <text x="0" y="24" font-size="9" fill="#334155" font-family="${FONT_MONO}">Uc=${spd.ucV}V · Up≤${spd.upKv}kV</text>
+        <text x="0" y="36" font-size="8.8" fill="#64748B" font-family="${FONT_MONO}">PE ≥ ${spd.earthConductorMm2}mm² Cu</text>
+      </g>
+    </g>
+  `;
+}
+
+/** Nhãn SPD gọn cho tủ con lồng trong nhánh (không đủ chỗ vẽ ngăn SPD riêng) */
+function renderSpdBadgeSvg(x: number, y: number, spd: SpdResult): string {
+  const t = spd.type === 'T1+T2' ? 'T1+2' : spd.type;
+  return `
+    <rect x="${x}" y="${y}" width="70" height="14" rx="2" fill="#FEF2F2" stroke="#B91C1C" stroke-width="0.9" />
+    <text x="${x + 35}" y="${y + 10.5}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#B91C1C" font-family="${FONT_MONO}">SPD ${t} ${spd.imaxKa}kA</text>
+  `;
 }
 
 function getStatusStroke(status: CheckStatus): string {
@@ -65,14 +118,17 @@ function renderBreakerSvg(
       <line x1="${x}" y1="${y + 8}" x2="${x}" y2="${y + 18}" stroke="${stroke}" stroke-width="2" />
       <line x1="${x - 4}" y1="${y - 12}" x2="${x + 4}" y2="${y - 4}" stroke="${stroke}" stroke-width="1.6" />
       <line x1="${x + 4}" y1="${y - 12}" x2="${x - 4}" y2="${y - 4}" stroke="${stroke}" stroke-width="1.6" />
-      <g transform="translate(${x + 12}, ${y - 6})">
+      ${on(
+        'breaker',
+        `<g transform="translate(${x + 12}, ${y - 6})">
         <text x="0" y="0" font-size="10" font-weight="600" fill="#0F172A" font-family="${FONT_MONO}">${esc(type)} ${inA}A (${icuKa}kA)</text>
         ${
           modelHint
             ? `<text x="0" y="12" font-size="8.8" fill="#B91C1C" font-family="${FONT_SANS}">${esc(modelHint)}</text>`
             : ''
         }
-      </g>
+      </g>`
+      )}
     </g>
   `;
 }
@@ -91,8 +147,10 @@ export function buildOverviewSldSvg(
   project: Project,
   calc: SystemCalculationResult,
   sheet: Extract<SldPdfSheet, { kind: 'OVERVIEW' }>,
-  plan: SldSheetPlan
+  plan: SldSheetPlan,
+  layers: PdfLayers = ALL_LAYERS_ON
 ): SldRenderedSvg {
+  L = layers;
   const substations = ensureProjectSubstations(project);
   const subPairs: Array<{
     sub: SubstationUnit;
@@ -133,7 +191,7 @@ export function buildOverviewSldSvg(
     syncSpan: number;
     capacitorX: number;
     stubs: Array<{
-      kind: 'DB_REF' | 'DIRECT_LOADS_REF';
+      kind: 'DB_REF' | 'DIRECT_LOADS_REF' | 'SPD';
       x: number;
       node?: DistributionNode;
       directLoads?: DistributionNode[];
@@ -169,9 +227,10 @@ export function buildOverviewSldSvg(
       );
 
       const stubItems: OverviewMsbLayout['stubs'] = [];
+      const msbSpd = L.spd ? calc.nodesById[msbUnit.rootMsb.id]?.spd : undefined;
       const totalStubSlots = Math.max(
         msbCalc.generator.enabled ? 3 : 2,
-        dbNodes.length + (directLoads.length > 0 ? 1 : 0)
+        dbNodes.length + (directLoads.length > 0 ? 1 : 0) + (msbSpd ? 1 : 0)
       );
       const childrenSpan = totalStubSlots * stubUnitW;
       const capWidth = msbCalc.capacitor.enabled ? 190 : 0;
@@ -217,6 +276,10 @@ export function buildOverviewSldSvg(
           x: stubCursor + stubUnitW / 2,
           directLoads,
         });
+        stubCursor += stubUnitW;
+      }
+      if (msbSpd) {
+        stubItems.push({ kind: 'SPD', x: stubCursor + 40 });
       }
 
       msbLayouts.push({
@@ -353,17 +416,17 @@ export function buildOverviewSldSvg(
       if (!genCalc.enabled) {
         chunks.push(`
           <line x1="${normalInX}" y1="${startY}" x2="${normalInX}" y2="${feederCbY - 18}" stroke="#0F172A" stroke-width="3" />
-          <g>
+          ${on('cable', `<g>
             <text x="${normalInX + 12}" y="${startY + 22}" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)} (L=${feederLen}m)</text>
             <text x="${normalInX + 12}" y="${startY + 34}" font-size="9" fill="#0F766E" font-family="${FONT_MONO}">${esc(msbRes.raceway.shortLabel)}${msbRes.raceway.kind !== 'NONE' ? ` (${msbRes.raceway.fillPercent}%)` : ''}</text>
-          </g>
+          </g>`)}
           ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, msbRes.selectedBreakerType, msbRes.status, `${msbRes.breakerBrandLabel} · ${msbRes.equipmentSeries}`)}
           <line x1="${normalInX}" y1="${feederCbY + 18}" x2="${normalInX}" y2="${msbBusY}" stroke="#0F172A" stroke-width="3" />
         `);
       } else {
         chunks.push(`
           <line x1="${normalInX}" y1="${startY}" x2="${normalInX}" y2="${feederCbY - 18}" stroke="#0F172A" stroke-width="2.5" />
-          <text x="${normalInX - 10}" y="${startY + 22}" text-anchor="end" font-size="9" fill="#475569" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)}</text>
+          ${on('cable', `<text x="${normalInX - 10}" y="${startY + 22}" text-anchor="end" font-size="9" fill="#475569" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)}</text>`)}
           ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, msbRes.selectedBreakerType, msbRes.status)}
           <polyline points="${normalInX},${feederCbY + 18} ${normalInX},${elbowY} ${atsX - 65},${elbowY} ${atsX - 65},${atsTopY}" fill="none" stroke="#0F172A" stroke-width="2.5" />
         `);
@@ -440,7 +503,7 @@ export function buildOverviewSldSvg(
       chunks.push(`
         <line x1="${msbBusLeft}" y1="${msbBusY}" x2="${msbBusRight}" y2="${msbBusY}" stroke="${busStroke}" stroke-width="6" stroke-linecap="round" />
         <rect x="${msbBusLeft}" y="${msbBusY - (msbRes.ups?.enabled ? 68 : 52)}" width="${msbCardW}" height="${msbRes.ups?.enabled ? 60 : 44}" rx="4" fill="#FFFFFF" stroke="${busbar.status === 'FAIL' ? '#DC2626' : '#CBD5E1'}" stroke-width="1.2" />
-        <text x="${msbBusLeft + 10}" y="${msbBusY - (msbRes.ups?.enabled ? 51 : 35)}" font-size="10.2" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(msbNode.code)}: ${esc(msbNode.name.slice(0, 18))} · <tspan font-family="${FONT_MONO}" font-weight="600">P=${msbRes.activePowerKw}kW · Ik3=${msbRes.ik3MaxKa}kA</tspan></text>
+        <text x="${msbBusLeft + 10}" y="${msbBusY - (msbRes.ups?.enabled ? 51 : 35)}" font-size="10.2" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(msbNode.code)}: ${esc(msbNode.name.slice(0, 18))} · <tspan font-family="${FONT_MONO}" font-weight="600">${joinParts([["power", `P=${msbRes.activePowerKw}kW`], ["ik", `Ik3=${msbRes.ik3MaxKa}kA`]])}</tspan></text>
         <text x="${msbBusLeft + 10}" y="${msbBusY - (msbRes.ups?.enabled ? 34 : 18)}" font-size="9.3" font-weight="600" fill="${busTextColor}" font-family="${FONT_MONO}">BUSBAR ${esc(busbar.material)} ${busbar.ratedCurrentA}A (${esc(busbar.barSizeMm)}) · Tải Ib=${busbar.loadCurrentA}A (${busbar.loadingPercent}%)</text>
         ${
           msbRes.ups?.enabled
@@ -485,18 +548,21 @@ export function buildOverviewSldSvg(
             <line x1="${sx}" y1="${msbBusY}" x2="${sx}" y2="${cbY - 18}" stroke="${stroke}" stroke-width="2" />
             ${renderBreakerSvg(sx, cbY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
             <line x1="${sx}" y1="${cbY + 18}" x2="${sx}" y2="${cardTopY}" stroke="${stroke}" stroke-width="2.5" />
-            <g transform="translate(${sx + 8}, ${cbY + 34})">
+            ${on('cable', `<g transform="translate(${sx + 8}, ${cbY + 34})">
               <rect x="-3" y="-10" width="166" height="26" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
               <text x="0" y="0" font-size="9" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
               <text x="0" y="12" font-size="8.8" fill="#64748B" font-family="${FONT_MONO}">L=${db.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
-            </g>
+            </g>`)}
             <rect x="${sx - 82}" y="${cardTopY}" width="164" height="84" rx="4" fill="#FFFFFF" stroke="${isPriority ? '#DC2626' : '#CBD5E1'}" stroke-width="1.3" />
             <text x="${sx}" y="${cardTopY + 16}" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(db.code)} · ${esc(db.name.slice(0, 14))}</text>
-            <text x="${sx}" y="${cardTopY + 32}" text-anchor="middle" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${res.activePowerKw}kW · ${res.designCurrentA}A · ${leaves} lộ</text>
-            <text x="${sx}" y="${cardTopY + 46}" text-anchor="middle" font-size="9" fill="#475569" font-family="${FONT_MONO}">Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}%</text>
+            <text x="${sx}" y="${cardTopY + 32}" text-anchor="middle" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${joinParts([["power", `${res.activePowerKw}kW · ${res.designCurrentA}A`]]) || "—"} · ${leaves} lộ${L.spd && res.spd ? ` · SPD ${res.spd.type === "T1+T2" ? "T1+2" : res.spd.type}` : ""}</text>
+            ${on("ik", `<text x="${sx}" y="${cardTopY + 46}" text-anchor="middle" font-size="9" fill="#475569" font-family="${FONT_MONO}">Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}%</text>`)}
             <rect x="${sx - 66}" y="${cardTopY + 55}" width="132" height="20" rx="3" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1" />
             <text x="${sx}" y="${cardTopY + 69}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#B91C1C" font-family="${FONT_SANS}">Chi tiết → ${esc(refLabel)}</text>
           `);
+        } else if (st.kind === 'SPD') {
+          const spd = calc.nodesById[msbNode.id]?.spd;
+          if (spd) chunks.push(renderSpdFeederSvg(sx, msbBusY, spd));
         } else if (st.kind === 'DIRECT_LOADS_REF' && st.directLoads) {
           const refLabel = formatSheetRefLabel(
             plan.directLoadSheetNumbersByMsbId[msbUnit.id]
@@ -616,12 +682,12 @@ function renderDetailBranchSvg(
     <line x1="${x}" y1="${parentBusY}" x2="${x}" y2="${breakerY - 18}" stroke="${stroke}" stroke-width="2" />
     ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
     <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
-    <g transform="translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 14 : 24)})">
+    ${on('cable', `<g transform="translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 14 : 24)})">
       <rect x="-3" y="-10" width="176" height="37" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
       <text x="0" y="0" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
       <text x="0" y="12" font-size="9.5" fill="#64748B" font-family="${FONT_MONO}">L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
       <text x="0" y="23" font-size="9" fill="${res.raceway.status === 'FAIL' ? '#DC2626' : res.raceway.status === 'WARNING' ? '#B45309' : '#0F766E'}" font-family="${FONT_MONO}">${esc(res.raceway.shortLabel)}${res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}</text>
-    </g>
+    </g>`)}
   `);
 
   if (isSubPanelKind(node.kind) && res.ups?.enabled) {
@@ -647,8 +713,9 @@ function renderDetailBranchSvg(
     out.push(`
       <rect x="${x - 74}" y="${cableBottomY}" width="148" height="58" rx="4" fill="#FFFFFF" stroke="${isPriority ? '#DC2626' : '#CBD5E1'}" stroke-width="1.3" />
       <text x="${x}" y="${cableBottomY + 16}" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(node.code)} · ${esc(node.name.slice(0, 16))}</text>
-      <text x="${x}" y="${cableBottomY + 32}" text-anchor="middle" font-size="10" fill="#334155" font-family="${FONT_MONO}">${res.activePowerKw}kW · ${res.designCurrentA}A · cosφ ${res.cosPhi}</text>
-      <text x="${x}" y="${cableBottomY + 46}" text-anchor="middle" font-size="9.5" fill="#475569" font-family="${FONT_MONO}">Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}%</text>
+      ${on("power", `<text x="${x}" y="${cableBottomY + 32}" text-anchor="middle" font-size="10" fill="#334155" font-family="${FONT_MONO}">${res.activePowerKw}kW · ${res.designCurrentA}A · cosφ ${res.cosPhi}</text>`)}
+      ${on("ik", `<text x="${x}" y="${cableBottomY + 46}" text-anchor="middle" font-size="9.5" fill="#475569" font-family="${FONT_MONO}">Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}%</text>`)}
+      ${L.spd && res.spd ? renderSpdBadgeSvg(x - 74, cableBottomY - 16, res.spd) : ""}
       <line x1="${x}" y1="${cableBottomY + 58}" x2="${x}" y2="${parentBusY + 250}" stroke="#0F172A" stroke-width="2.5" />
       <line x1="${childMinX}" y1="${parentBusY + 250}" x2="${childMaxX}" y2="${parentBusY + 250}" stroke="#0F172A" stroke-width="4" stroke-linecap="round" />
     `);
@@ -669,8 +736,8 @@ function renderDetailBranchSvg(
         <rect x="-76" y="34" width="152" height="74" rx="4" fill="#FFFFFF" stroke="${res.status === 'FAIL' ? '#FCA5A5' : isPriority ? '#DC2626' : '#CBD5E1'}" stroke-width="1.1" />
         <text x="0" y="49" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(node.code)} · ${esc(phaseLabel)}${isPriority ? ' ★MPĐ' : ''}</text>
         <text x="0" y="62" text-anchor="middle" font-size="10" fill="#334155" font-family="${FONT_SANS}">${esc(truncatedName)}</text>
-        <text x="0" y="76" text-anchor="middle" font-size="10" font-weight="600" fill="#0F172A" font-family="${FONT_MONO}">${node.ratedPowerKw}kW · ${res.designCurrentA}A</text>
-        <text x="0" y="89" text-anchor="middle" font-size="9" fill="#475569" font-family="${FONT_MONO}">ΔU=${res.cumulativeDropPercent}% · Ik=${res.ik3MaxKa}kA</text>
+        ${on("power", `<text x="0" y="76" text-anchor="middle" font-size="10" font-weight="600" fill="#0F172A" font-family="${FONT_MONO}">${node.ratedPowerKw}kW · ${res.designCurrentA}A</text>`)}
+        ${on("ik", `<text x="0" y="89" text-anchor="middle" font-size="9" fill="#475569" font-family="${FONT_MONO}">ΔU=${res.cumulativeDropPercent}% · Ik=${res.ik3MaxKa}kA</text>`)}
         <rect x="-28" y="94" width="56" height="12" rx="2" fill="${badge.bg}" />
         <text x="0" y="103" text-anchor="middle" font-size="8.5" font-weight="700" fill="${badge.text}" font-family="${FONT_SANS}">${esc(badge.label)}</text>
       </g>
@@ -694,8 +761,10 @@ export function buildDetailSldSvg(
   sheet: Extract<
     SldPdfSheet,
     { kind: 'DETAIL_DBS' | 'DETAIL_DIRECT_LOADS' }
-  >
+  >,
+  layers: PdfLayers = ALL_LAYERS_ON
 ): SldRenderedSvg {
+  L = layers;
   const leafUnitWidth = 178;
   const blockGap = 96;
 
@@ -756,10 +825,14 @@ export function buildDetailSldSvg(
       blk;
     const res = calc.nodesById[db.id];
     const minSlots = isPaired ? Math.max(2, visibleLeaves) : Math.max(3, visibleLeaves);
-    const blockSpan = minSlots * leafUnitWidth;
+    // Ngăn SPD của tủ (chỉ vẽ ở phần đầu khi tủ bị chia nhiều trang)
+    const dbSpd = L.spd && sliceIndex === 0 ? res?.spd : undefined;
+    const spdSlotW = dbSpd ? leafUnitWidth : 0;
+    const treeSpan = minSlots * leafUnitWidth;
+    const blockSpan = treeSpan + spdSlotW;
 
     const positionedBranches: PositionedDetailBranch[] = [];
-    let brCursor = cursorX + (blockSpan - visibleLeaves * leafUnitWidth) / 2;
+    let brCursor = cursorX + (treeSpan - visibleLeaves * leafUnitWidth) / 2;
     for (const ch of visibleChildren) {
       const chLeaves = Math.max(1, measureSubtreeLeaves(ch));
       const chSpan = chLeaves * leafUnitWidth;
@@ -769,7 +842,8 @@ export function buildDetailSldSvg(
       brCursor += chSpan;
     }
 
-    const dbCenterX = cursorX + blockSpan / 2;
+    const dbCenterX = cursorX + treeSpan / 2;
+    const spdX = cursorX + treeSpan + 30;
     const busLeft =
       positionedBranches.length > 0
         ? Math.min(dbCenterX - 95, positionedBranches[0].x - 50)
@@ -778,9 +852,12 @@ export function buildDetailSldSvg(
       positionedBranches.length > 0
         ? Math.max(
             dbCenterX + 95,
-            positionedBranches[positionedBranches.length - 1].x + 50
+            positionedBranches[positionedBranches.length - 1].x + 50,
+            dbSpd ? spdX + 12 : 0
           )
-        : cursorX + blockSpan - 16;
+        : dbSpd
+          ? spdX + 12
+          : cursorX + blockSpan - 16;
 
     // Nguồn từ MSB (Trang SLD 1) -> CB tổng DB -> Cáp -> Thẻ DB -> Thanh cái DB
     const srcPillY = 24;
@@ -808,24 +885,24 @@ export function buildDetailSldSvg(
       );
       parts.push(`
         <line x1="${dbCenterX}" y1="${cbY + 18}" x2="${dbCenterX}" y2="${dbCardTopY}" stroke="${dbStroke}" stroke-width="2.5" />
-        <g transform="translate(${dbCenterX + 12}, ${cbY + 32})">
+        ${on('cable', `<g transform="translate(${dbCenterX + 12}, ${cbY + 32})">
           <rect x="-4" y="-10" width="188" height="36" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
           <text x="0" y="0" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
           <text x="0" y="12" font-size="9" fill="#64748B" font-family="${FONT_MONO}">L=${db.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
           <text x="0" y="23" font-size="8.8" fill="#0F766E" font-family="${FONT_MONO}">${esc(res.raceway.shortLabel)}${res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}</text>
-        </g>
+        </g>`)}
       `);
     }
 
     // Thẻ Tủ DB
-    const dbBoxW = Math.min(340, Math.max(220, blockSpan - 36));
+    const dbBoxW = Math.min(340, Math.max(220, treeSpan - 36));
     parts.push(`
       <rect x="${dbCenterX - dbBoxW / 2}" y="${dbCardTopY}" width="${dbBoxW}" height="62" rx="5" fill="#FFFFFF" stroke="${dbStroke}" stroke-width="1.6" />
       <text x="${dbCenterX}" y="${dbCardTopY + 18}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(db.code)} · ${esc(db.name.slice(0, 26))}${sliceTotal > 1 ? ` (${sliceIndex + 1}/${sliceTotal})` : ''}</text>
       ${
         res
-          ? `<text x="${dbCenterX}" y="${dbCardTopY + 36}" text-anchor="middle" font-size="10" font-weight="600" fill="#334155" font-family="${FONT_MONO}">P=${res.activePowerKw}kW · Ib=${res.designCurrentA}A · cosφ ${res.cosPhi}</text>
-             <text x="${dbCenterX}" y="${dbCardTopY + 51}" text-anchor="middle" font-size="9.5" fill="#475569" font-family="${FONT_MONO}">Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}% · ${blk.visibleLeaves}/${blk.totalDbLeaves} lộ</text>`
+          ? `${on("power", `<text x="${dbCenterX}" y="${dbCardTopY + 36}" text-anchor="middle" font-size="10" font-weight="600" fill="#334155" font-family="${FONT_MONO}">P=${res.activePowerKw}kW · Ib=${res.designCurrentA}A · cosφ ${res.cosPhi}</text>`)}
+             <text x="${dbCenterX}" y="${dbCardTopY + 51}" text-anchor="middle" font-size="9.5" fill="#475569" font-family="${FONT_MONO}">${L.ik ? `Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}% · ` : ""}${blk.visibleLeaves}/${blk.totalDbLeaves} lộ</text>`
           : ''
       }
       <line x1="${dbCenterX}" y1="${dbCardTopY + 62}" x2="${dbCenterX}" y2="${dbBusY}" stroke="#0F172A" stroke-width="3" />
@@ -842,6 +919,9 @@ export function buildDetailSldSvg(
 
     for (const br of positionedBranches) {
       parts.push(renderDetailBranchSvg(br, calc, msbCalc.generator.enabled));
+    }
+    if (dbSpd) {
+      parts.push(renderSpdFeederSvg(spdX, dbBusY, dbSpd));
     }
 
     if (bIdx < blocks.length - 1) {

@@ -11,6 +11,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Project, SystemCalculationResult } from '../types/electrical';
 import { buildPdfReportPages, exportProjectToPdf } from '../utils/pdfExport';
 import { planSldPdfSheets } from '../utils/sldPdfPagination';
+import {
+  loadPdfExportOptions,
+  PDF_LAYER_LABELS,
+  PDF_LAYER_ORDER,
+  PDF_SECTION_LABELS,
+  PDF_SECTION_ORDER,
+  PdfExportOptions,
+  PdfLayerKey,
+  PdfSectionKey,
+  savePdfExportOptions,
+} from '../utils/pdfExportOptions';
 
 interface PdfPreviewModalProps {
   open: boolean;
@@ -50,6 +61,18 @@ export function PdfPreviewModal({
     placeAfter: boolean;
   } | null>(null);
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const [options, setOptions] = useState<PdfExportOptions>(() => loadPdfExportOptions());
+  const [fallbackWarning, setFallbackWarning] = useState<string | null>(null);
+
+  const updateOptions = (next: PdfExportOptions) => {
+    setOptions(next);
+    savePdfExportOptions(next);
+  };
+  const toggleSection = (k: PdfSectionKey) =>
+    updateOptions({ ...options, sections: { ...options.sections, [k]: !options.sections[k] } });
+  const toggleLayer = (k: PdfLayerKey) =>
+    updateOptions({ ...options, layers: { ...options.layers, [k]: !options.layers[k] } });
+  const selectedSectionCount = PDF_SECTION_ORDER.filter((k) => options.sections[k]).length;
 
   const sldPlan = useMemo(
     () => planSldPdfSheets(project, calc),
@@ -60,7 +83,7 @@ export function PdfPreviewModal({
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    buildPdfReportPages(project, calc, getSldSvgElement())
+    buildPdfReportPages(project, calc, getSldSvgElement(), options)
       .then((canvases) => {
         if (cancelled) return;
         setPageDataUrls(canvases.map((c) => c.toDataURL('image/png')));
@@ -72,15 +95,13 @@ export function PdfPreviewModal({
     return () => {
       cancelled = true;
     };
-  }, [open, project, calc, getSldSvgElement]);
+  }, [open, project, calc, getSldSvgElement, options]);
 
   if (!open) return null;
 
   const totalPages = pageDataUrls.length;
-  const sldStartPageIndex = Math.max(
-    0,
-    totalPages - sldPlan.sheets.length
-  );
+  const sldSheetCount = options.sections.sld ? sldPlan.sheets.length : 0;
+  const sldStartPageIndex = Math.max(0, totalPages - sldSheetCount);
 
   const scrollToSldSheet = (sheetIdx: number) => {
     const targetIdx = sldStartPageIndex + sheetIdx;
@@ -93,8 +114,15 @@ export function PdfPreviewModal({
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      await exportProjectToPdf(project, calc, getSldSvgElement());
-      onDownloaded();
+      const result = await exportProjectToPdf(project, calc, getSldSvgElement(), options);
+      if (result.mode === 'RASTER_FALLBACK') {
+        setFallbackWarning(
+          `Bộ xuất Vector gặp lỗi (${result.fallbackReason ?? 'không rõ'}) nên file đã được xuất dạng ảnh PNG 300 DPI dự phòng. Vui lòng báo lại lỗi này.`
+        );
+      } else {
+        setFallbackWarning(null);
+        onDownloaded();
+      }
     } finally {
       setDownloading(false);
     }
@@ -119,7 +147,7 @@ export function PdfPreviewModal({
             </h2>
             <p className="text-xs text-slate-500">
               {pageDataUrls.length > 0
-                ? `${pageDataUrls.length} trang chuẩn bị tải xuống — Đầy đủ thông số Nguồn, Bảng tải và ${sldPlan.sheets.length} bản vẽ Sơ đồ đơn tuyến`
+                ? `${pageDataUrls.length} trang chuẩn bị tải xuống (PDF Vector) — Đã chọn ${selectedSectionCount}/${PDF_SECTION_ORDER.length} mục thuyết minh và ${sldSheetCount} bản vẽ Sơ đồ đơn tuyến`
                 : 'Đang dựng bản xem trước...'}
             </p>
           </div>
@@ -148,7 +176,45 @@ export function PdfPreviewModal({
           </div>
         </div>
 
+        {/* Chọn nội dung & lớp thông số khi xuất */}
+        <div className="px-6 py-2.5 border-b border-slate-200 shrink-0 space-y-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-semibold text-slate-800 w-40 shrink-0">Nội dung thuyết minh:</span>
+            {PDF_SECTION_ORDER.map((k) => (
+              <label key={k} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={options.sections[k]}
+                  onChange={() => toggleSection(k)}
+                  className="rounded border-slate-300 text-red-700"
+                />
+                <span>{PDF_SECTION_LABELS[k]}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-semibold text-slate-800 w-40 shrink-0">Lớp thông số hiển thị:</span>
+            {PDF_LAYER_ORDER.map((k) => (
+              <label key={k} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={options.layers[k]}
+                  onChange={() => toggleLayer(k)}
+                  className="rounded border-slate-300 text-red-700"
+                />
+                <span>{PDF_LAYER_LABELS[k]}</span>
+              </label>
+            ))}
+          </div>
+          {fallbackWarning && (
+            <div className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
+              {fallbackWarning}
+            </div>
+          )}
+        </div>
+
         {/* Interactive SLD Sheet Organizer (Drag & Drop DB positions) */}
+        {options.sections.sld && (
         <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -369,10 +435,15 @@ export function PdfPreviewModal({
             })}
           </div>
         </div>
+        )}
 
         {/* Pages Container */}
         <div className="flex-1 overflow-y-auto bg-slate-200/80 p-6 space-y-6">
-          {loading ? (
+          {!loading && totalPages === 0 ? (
+            <div className="h-72 flex items-center justify-center text-sm text-slate-600">
+              Chưa chọn mục nào để xuất.
+            </div>
+          ) : loading ? (
             <div className="h-72 flex items-center justify-center gap-2.5 text-sm text-slate-600">
               <Loader2 className="w-5 h-5 animate-spin text-red-700" />
               <span>Đang kết xuất thuyết minh kỹ thuật...</span>

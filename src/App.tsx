@@ -49,6 +49,7 @@ import {
 import { exportProjectJson, exportProjectToCsv } from './utils/exportUtils';
 import { loadCodePrefixForParent } from './utils/nodeKind';
 import { exportProjectToPdf } from './utils/pdfExport';
+import { loadPdfExportOptions } from './utils/pdfExportOptions';
 import {
   addChildNodeInSubstations,
   duplicateNodeInSubstations,
@@ -567,7 +568,7 @@ export default function App() {
         onExportPdf={async () => {
           showToast('Đang tạo file PDF thuyết minh...');
           try {
-            await exportProjectToPdf(activeProject, calc, getExportSldSvg());
+            await exportProjectToPdf(activeProject, calc, getExportSldSvg(), loadPdfExportOptions());
             showToast('Đã tải xuống file thuyết minh PDF (.pdf).');
           } catch {
             showToast('Có lỗi khi tạo file PDF. Vui lòng thử lại.');

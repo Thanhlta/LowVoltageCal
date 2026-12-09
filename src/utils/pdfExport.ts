@@ -8,6 +8,19 @@ import { planSldPdfSheets } from './sldPdfPagination';
 import { buildDetailSldSvg, buildOverviewSldSvg } from './sldPdfSheetRenderer';
 import { renderSvgToPdfVector } from './svgToPdfVector';
 import { ensureProjectSubstations } from './treeHelpers';
+import {
+  CalculatedNodeResult,
+} from '../types/electrical';
+import {
+  normalizePdfExportOptions,
+  PdfExportOptions,
+  resolveScheduleColumns,
+  ScheduleColumnDef,
+  sectionNumbers,
+  SPD_TABLE_COLUMNS,
+  spdTableRow,
+  statusColorOf,
+} from './pdfExportOptions';
 
 // Tọa độ thiết kế logic (tỷ lệ chuẩn A4 Landscape 297 × 210 mm)
 const PAGE_W = 2380;
@@ -477,7 +490,8 @@ async function renderSvgXmlToImage(
 
 function buildSection1AndScheduleRows(
   project: Project,
-  calc: SystemCalculationResult
+  calc: SystemCalculationResult,
+  options?: PdfExportOptions
 ) {
   const substations = ensureProjectSubstations(project);
   const isMultiScope = calc.totals.msbCount > 1;
@@ -493,64 +507,83 @@ function buildSection1AndScheduleRows(
     { label: 'Ik3 (kA) / Đánh giá', width: 578, align: 'left', mono: true },
   ];
 
-  const scheduleCols: TableColumn[] = isMultiScope
-    ? [
-        { label: 'Trạm / MSB', width: 155, align: 'left', mono: true },
-        { label: 'Mã lộ', width: 115, align: 'left', mono: true },
-        { label: 'Tên tủ / Phụ tải', width: 330, align: 'left' },
-        { label: 'Pđặt (kW)', width: 112, align: 'right', mono: true },
-        { label: 'Ptt (kW)', width: 112, align: 'right', mono: true },
-        { label: 'Ib (A)', width: 105, align: 'right', mono: true },
-        { label: 'Cáp & Ống/Thang cáp', width: 335, align: 'left', mono: true },
-        { label: 'Iz (A)', width: 95, align: 'right', mono: true },
-        { label: 'CB & Hãng / Model', width: 354, align: 'left' },
-        { label: 'ΔU (%)', width: 105, align: 'right', mono: true },
-        { label: 'Ik3 (kA)', width: 110, align: 'right', mono: true },
-        { label: 'Lmax (m)', width: 110, align: 'right', mono: true },
-        { label: 'Kết quả', width: 150, align: 'center' },
-      ]
-    : [
-        { label: 'Mã lộ', width: 120, align: 'left', mono: true },
-        { label: 'Tên tủ / Phụ tải', width: 375, align: 'left' },
-        { label: 'Pđặt (kW)', width: 118, align: 'right', mono: true },
-        { label: 'Ptt (kW)', width: 118, align: 'right', mono: true },
-        { label: 'Ib (A)', width: 112, align: 'right', mono: true },
-        { label: 'Cáp & Ống/Thang cáp', width: 355, align: 'left', mono: true },
-        { label: 'Iz (A)', width: 100, align: 'right', mono: true },
-        { label: 'CB & Hãng / Model', width: 390, align: 'left' },
-        { label: 'ΔU (%)', width: 110, align: 'right', mono: true },
-        { label: 'Ik3 (kA)', width: 115, align: 'right', mono: true },
-        { label: 'Lmax (m)', width: 115, align: 'right', mono: true },
-        { label: 'Kết quả', width: 160, align: 'center' },
-      ];
+  const opts = normalizePdfExportOptions(options);
+  const spdRows = calc.orderedNodes.filter((n) => !!n.spd);
+  // Không tủ nào có SPD (tắt tính SPD trong cài đặt dự án) → bỏ mục SPD
+  if (spdRows.length === 0) opts.sections = { ...opts.sections, spd: false };
+  const secNo = sectionNumbers(opts);
+  const scheduleDefs = resolveScheduleColumns(opts.layers, isMultiScope, CONTENT_W);
+  const scheduleCols: TableColumn[] = scheduleDefs.map((d) => ({
+    label: d.label,
+    width: d.width,
+    align: d.align,
+    mono: d.mono,
+  }));
+  const hasTextSections =
+    opts.sections.sources ||
+    opts.sections.phase ||
+    opts.sections.schedule ||
+    opts.sections.spd;
 
-  return { substations, isMultiScope, trCols, scheduleCols };
+  return {
+    substations,
+    isMultiScope,
+    trCols,
+    scheduleCols,
+    scheduleDefs,
+    opts,
+    secNo,
+    spdRows,
+    hasTextSections,
+  };
 }
 
+function scheduleRowCells(row: CalculatedNodeResult, defs: ScheduleColumnDef[]) {
+  return {
+    values: defs.map((d) => d.value(row)),
+    statusColor: statusColorOf(row),
+    isPanel: isPanelKind(row.kind),
+  };
+}
+
+function spdSectionTitle(n: number): string {
+  return `${n}. Chống sét lan truyền SPD (IEC 60364-5-53 §534 · IEC 61643-11 · IEC 62305)`;
+}
+
+function spdBasisText(project: Project): string {
+  const s = project.settings;
+  return s.hasExternalLps
+    ? `Công trình CÓ hệ thống chống sét đánh thẳng (LPL ${s.lpsClass ?? 'III'}) → tủ đầu nguồn MSB dùng SPD Type 1+2; các tủ phân phối dùng Type 2, cần bổ sung khi cách SPD cấp trên ≥ 10 m. Uc ≥ 1.1·U0; dây đấu nối SPD tổng chiều dài ≤ 0.5 m.`
+    : `Công trình KHÔNG có hệ thống chống sét đánh thẳng → tủ đầu nguồn MSB dùng SPD Type 2; các tủ phân phối dùng Type 2, cần bổ sung khi cách SPD cấp trên ≥ 10 m. Uc ≥ 1.1·U0; dây đấu nối SPD tổng chiều dài ≤ 0.5 m.`;
+}
+
+const SPD_COLS: TableColumn[] = SPD_TABLE_COLUMNS;
 /**
  * Tạo danh sách các trang Canvas A4 Landscape 300 DPI sắc nét cho Xem trước PDF
  */
 export async function buildPdfReportPages(
   project: Project,
   calc: SystemCalculationResult,
-  _sldSvgElement?: SVGSVGElement | null
+  _sldSvgElement?: SVGSVGElement | null,
+  options?: PdfExportOptions
 ): Promise<HTMLCanvasElement[]> {
   if (document.fonts?.ready) {
     await document.fonts.ready;
   }
 
   const pages: HTMLCanvasElement[] = [];
-  const { substations, isMultiScope, trCols, scheduleCols } =
-    buildSection1AndScheduleRows(project, calc);
+  const { substations, trCols, scheduleCols, scheduleDefs, opts, secNo, spdRows, hasTextSections } =
+    buildSection1AndScheduleRows(project, calc, options);
 
   // ================= PAGE 1: MBA, MÁY PHÁT, TỦ BÙ, CÂN BẰNG PHA & MỞ ĐẦU BẢNG TẢI =================
   let { canvas, ctx } = createPageCanvas();
-  let y = await drawPageHeaderBanner(ctx, project);
+  let y = hasTextSections ? await drawPageHeaderBanner(ctx, project) : MARGIN_TOP;
 
+  if (opts.sections.sources) {
   ctx.fillStyle = '#B91C1C';
   ctx.font = `700 24px ${FONT_SANS}`;
   ctx.fillText(
-    '1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù',
+    `${secNo.sources}. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù`,
     MARGIN_X,
     y
   );
@@ -566,7 +599,7 @@ export async function buildPdfReportPages(
       ctx.fillStyle = '#B91C1C';
       ctx.font = `700 22px ${FONT_SANS}`;
       ctx.fillText(
-        '1. Kết quả tính toán Nguồn điện (tiếp theo)',
+        `${secNo.sources}. Kết quả tính toán Nguồn điện (tiếp theo)`,
         MARGIN_X,
         MARGIN_TOP
       );
@@ -780,8 +813,52 @@ export async function buildPdfReportPages(
       { highlightBg: '#FEF2F2', bold: true, statusColor: '#B91C1C' }
     );
   }
+  } // hết mục Nguồn điện
+
+  // Mục SPD: Chống sét lan truyền
+  if (opts.sections.spd) {
+    const spdRowH = 44;
+    if (y + 150 > PAGE_H - MARGIN_BOTTOM) {
+      pages.push(canvas);
+      const next = createPageCanvas();
+      canvas = next.canvas;
+      ctx = next.ctx;
+      y = MARGIN_TOP;
+    } else if (opts.sections.sources) {
+      y += 40;
+    }
+    ctx.fillStyle = '#B91C1C';
+    ctx.font = `700 24px ${FONT_SANS}`;
+    ctx.fillText(spdSectionTitle(secNo.spd), MARGIN_X, y);
+    y += 30;
+    ctx.fillStyle = '#334155';
+    ctx.font = `500 16px ${FONT_SANS}`;
+    drawTruncatedText(ctx, spdBasisText(project), MARGIN_X, y, CONTENT_W);
+    y += 16;
+    y = drawTableHeaderRow(ctx, SPD_COLS, y, spdRowH);
+    for (const r of spdRows) {
+      const cells = spdTableRow(r);
+      if (!cells) continue;
+      if (y + spdRowH > PAGE_H - MARGIN_BOTTOM) {
+        pages.push(canvas);
+        const next = createPageCanvas();
+        canvas = next.canvas;
+        ctx = next.ctx;
+        ctx.fillStyle = '#B91C1C';
+        ctx.font = `700 22px ${FONT_SANS}`;
+        ctx.fillText(`${spdSectionTitle(secNo.spd)} (tiếp theo)`, MARGIN_X, MARGIN_TOP);
+        y = drawTableHeaderRow(ctx, SPD_COLS, MARGIN_TOP + 24, spdRowH);
+      }
+      y = drawTableDataRow(ctx, SPD_COLS, cells.values, y, spdRowH, {
+        highlightBg: r.kind === 'MSB' ? '#FEF2F2' : undefined,
+        bold: r.kind === 'MSB',
+        statusColor: cells.color,
+      });
+    }
+  }
 
   // Mục 2: Tổng trở & Cân bằng pha
+  if (opts.sections.phase) {
   const allMsbEntries = calc.substations.flatMap((s) =>
     s.msbs.map((m) => ({ sub: s, msb: m }))
   );
@@ -800,7 +877,7 @@ export async function buildPdfReportPages(
 
   ctx.fillStyle = '#B91C1C';
   ctx.font = `700 24px ${FONT_SANS}`;
-  ctx.fillText('2. Tổng trở nguồn & Cân bằng 3 pha tại thanh cái MSB', MARGIN_X, y);
+  ctx.fillText(`${secNo.phase}. Tổng trở nguồn & Cân bằng 3 pha tại thanh cái MSB`, MARGIN_X, y);
   y += 22;
 
   ctx.fillStyle = '#F8FAFC';
@@ -848,8 +925,10 @@ export async function buildPdfReportPages(
   }
 
   y += phaseBoxH + 34;
+  } // hết mục Tổng trở & cân bằng pha
 
   // Mục 3: Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+  if (opts.sections.schedule) {
   const rowH = 44;
   if (y + 90 + rowH > PAGE_H - MARGIN_BOTTOM) {
     pages.push(canvas);
@@ -862,7 +941,7 @@ export async function buildPdfReportPages(
   ctx.fillStyle = '#B91C1C';
   ctx.font = `700 24px ${FONT_SANS}`;
   ctx.fillText(
-    '3. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch',
+    `${secNo.schedule}. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch`,
     MARGIN_X,
     y
   );
@@ -880,58 +959,14 @@ export async function buildPdfReportPages(
       ctx.fillStyle = '#B91C1C';
       ctx.font = `700 22px ${FONT_SANS}`;
       ctx.fillText(
-        '3. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch (tiếp theo)',
+        `${secNo.schedule}. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch (tiếp theo)`,
         MARGIN_X,
         MARGIN_TOP
       );
       y = drawTableHeaderRow(ctx, scheduleCols, MARGIN_TOP + 24, rowH);
     }
 
-    const isPanel = isPanelKind(row.kind);
-    const statusText =
-      row.status === 'PASS'
-        ? '● Đạt'
-        : row.status === 'WARNING'
-          ? '▲ Cảnh báo'
-          : '✖ Lỗi';
-    const statusColor =
-      row.status === 'PASS'
-        ? '#15803D'
-        : row.status === 'WARNING'
-          ? '#B45309'
-          : '#B91C1C';
-
-    const cableWithRaceway = `${row.cableLabel} · ${row.raceway.shortLabel}`;
-    const rowValues = isMultiScope
-      ? [
-          `${row.substationCode}·${row.msbCode}`,
-          row.code,
-          row.name,
-          row.installedKw.toFixed(1),
-          row.activePowerKw.toFixed(1),
-          row.designCurrentA.toFixed(1),
-          cableWithRaceway,
-          row.correctedAmpacityA.toFixed(0),
-          `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
-          `${row.cumulativeDropPercent.toFixed(2)}%`,
-          row.ik3MaxKa.toFixed(2),
-          `${row.maxProtectedLengthM}`,
-          statusText,
-        ]
-      : [
-          row.code,
-          row.name,
-          row.installedKw.toFixed(1),
-          row.activePowerKw.toFixed(1),
-          row.designCurrentA.toFixed(1),
-          cableWithRaceway,
-          row.correctedAmpacityA.toFixed(0),
-          `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
-          `${row.cumulativeDropPercent.toFixed(2)}%`,
-          row.ik3MaxKa.toFixed(2),
-          `${row.maxProtectedLengthM}`,
-          statusText,
-        ];
+    const { values: rowValues, statusColor, isPanel } = scheduleRowCells(row, scheduleDefs);
 
     y = drawTableDataRow(
       ctx,
@@ -940,24 +975,25 @@ export async function buildPdfReportPages(
       y,
       rowH,
       {
-        highlightBg: isPanel ? '#F8FAFC' : undefined,
+        highlightBg: isPanel ? '#F8FAFC' : row.fedByGenerator ? '#FFF7ED' : undefined,
         bold: isPanel,
         statusColor,
       }
     );
   }
+  } // hết mục Bảng phụ tải
 
-  pages.push(canvas);
+  if (hasTextSections) pages.push(canvas);
 
   // ================= LAST PAGES: SƠ ĐỒ ĐƠN TUYẾN THEO BẢN VẼ TỔNG QUAN & CHI TIẾT TỦ DB =================
   const sldPlan = planSldPdfSheets(project, calc);
-  const totalSldSheets = sldPlan.sheets.length;
+  const totalSldSheets = opts.sections.sld ? sldPlan.sheets.length : 0;
 
-  for (const sheet of sldPlan.sheets) {
+  for (const sheet of opts.sections.sld ? sldPlan.sheets : []) {
     const rendered =
       sheet.kind === 'OVERVIEW'
-        ? buildOverviewSldSvg(project, calc, sheet, sldPlan)
-        : buildDetailSldSvg(project, calc, sheet);
+        ? buildOverviewSldSvg(project, calc, sheet, sldPlan, opts.layers)
+        : buildDetailSldSvg(project, calc, sheet, opts.layers);
 
     const boxX = MARGIN_X;
     const boxY = MARGIN_TOP + 46;
@@ -987,7 +1023,7 @@ export async function buildPdfReportPages(
     sCtx.font = `700 24px ${FONT_SANS}`;
     drawTruncatedText(
       sCtx,
-      `4.${sheet.sheetNumber}. ${sheet.title} — ${project.name}`,
+      `${secNo.sld}.${sheet.sheetNumber}. ${sheet.title} — ${project.name}`,
       MARGIN_X,
       MARGIN_TOP,
       CONTENT_W - 220
@@ -1341,16 +1377,20 @@ function drawPdfPageFooter(
 async function renderProjectPdfVector(
   doc: jsPDF,
   project: Project,
-  calc: SystemCalculationResult
+  calc: SystemCalculationResult,
+  options?: PdfExportOptions
 ): Promise<void> {
-  const { substations, isMultiScope, trCols, scheduleCols } =
-    buildSection1AndScheduleRows(project, calc);
+  const { substations, trCols, scheduleCols, scheduleDefs, opts, secNo, spdRows, hasTextSections } =
+    buildSection1AndScheduleRows(project, calc, options);
 
-  let y = await drawPdfHeaderBanner(doc, project);
+  let y = hasTextSections ? await drawPdfHeaderBanner(doc, project) : MARGIN_TOP;
+  /** Trang hiện tại đã có nội dung (trang 1 của jsPDF luôn tồn tại sẵn) */
+  let currentPageUsed = hasTextSections;
 
+  if (opts.sections.sources) {
   drawPdfTruncatedText(
     doc,
-    '1. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù',
+    `${secNo.sources}. Kết quả tính toán Nguồn điện: MBA 22/0.4kV, Máy phát điện dự phòng & Tủ bù`,
     mx(MARGIN_X),
     my(y),
     mw(CONTENT_W),
@@ -1364,7 +1404,7 @@ async function renderProjectPdfVector(
       doc.addPage('a4', 'landscape');
       drawPdfTruncatedText(
         doc,
-        '1. Kết quả tính toán Nguồn điện (tiếp theo)',
+        `${secNo.sources}. Kết quả tính toán Nguồn điện (tiếp theo)`,
         mx(MARGIN_X),
         my(MARGIN_TOP),
         mw(CONTENT_W),
@@ -1580,8 +1620,54 @@ async function renderProjectPdfVector(
       { highlightBg: '#FEF2F2', bold: true, statusColor: '#B91C1C' }
     );
   }
+  } // hết mục Nguồn điện
 
-  // Mục 2: Tổng trở & Cân bằng pha
+  // Mục SPD: Chống sét lan truyền
+  if (opts.sections.spd) {
+    const spdRowH = 44;
+    if (y + 150 > PAGE_H - MARGIN_BOTTOM) {
+      doc.addPage('a4', 'landscape');
+      y = MARGIN_TOP;
+    } else if (opts.sections.sources) {
+      y += 40;
+    }
+    drawPdfTruncatedText(doc, spdSectionTitle(secNo.spd), mx(MARGIN_X), my(y), mw(CONTENT_W), {
+      bold: true,
+      sizePt: pt(22),
+      color: '#B91C1C',
+    });
+    y += 30;
+    drawPdfTruncatedText(doc, spdBasisText(project), mx(MARGIN_X), my(y), mw(CONTENT_W), {
+      sizePt: pt(15.5),
+      color: '#334155',
+    });
+    y += 16;
+    y = drawPdfTableHeaderRow(doc, SPD_COLS, y, spdRowH);
+    for (const r of spdRows) {
+      const cells = spdTableRow(r);
+      if (!cells) continue;
+      if (y + spdRowH > PAGE_H - MARGIN_BOTTOM) {
+        doc.addPage('a4', 'landscape');
+        drawPdfTruncatedText(
+          doc,
+          `${spdSectionTitle(secNo.spd)} (tiếp theo)`,
+          mx(MARGIN_X),
+          my(MARGIN_TOP),
+          mw(CONTENT_W),
+          { bold: true, sizePt: pt(20.5), color: '#B91C1C' }
+        );
+        y = drawPdfTableHeaderRow(doc, SPD_COLS, MARGIN_TOP + 24, spdRowH);
+      }
+      y = drawPdfTableDataRow(doc, SPD_COLS, cells.values, y, spdRowH, {
+        highlightBg: r.kind === 'MSB' ? '#FEF2F2' : undefined,
+        bold: r.kind === 'MSB',
+        statusColor: cells.color,
+      });
+    }
+  }
+
+  // Mục: Tổng trở & Cân bằng pha
+  if (opts.sections.phase) {
   const allMsbEntries = calc.substations.flatMap((s) =>
     s.msbs.map((m) => ({ sub: s, msb: m }))
   );
@@ -1597,7 +1683,7 @@ async function renderProjectPdfVector(
 
   drawPdfTruncatedText(
     doc,
-    '2. Tổng trở nguồn & Cân bằng 3 pha tại thanh cái MSB',
+    `${secNo.phase}. Tổng trở nguồn & Cân bằng 3 pha tại thanh cái MSB`,
     mx(MARGIN_X),
     my(y),
     mw(CONTENT_W),
@@ -1661,8 +1747,10 @@ async function renderProjectPdfVector(
   }
 
   y += phaseBoxH + 34;
+  } // hết mục Cân bằng pha
 
-  // Mục 3: Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+  // Mục: Bảng tổng hợp Phụ tải, Chọn cáp & Thiết bị đóng cắt
+  if (opts.sections.schedule) {
   const rowH = 44;
   if (y + 90 + rowH > PAGE_H - MARGIN_BOTTOM) {
     doc.addPage('a4', 'landscape');
@@ -1671,7 +1759,7 @@ async function renderProjectPdfVector(
 
   drawPdfTruncatedText(
     doc,
-    '3. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch',
+    `${secNo.schedule}. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch`,
     mx(MARGIN_X),
     my(y),
     mw(CONTENT_W),
@@ -1685,7 +1773,7 @@ async function renderProjectPdfVector(
       doc.addPage('a4', 'landscape');
       drawPdfTruncatedText(
         doc,
-        '3. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch (tiếp theo)',
+        `${secNo.schedule}. Bảng tổng hợp Phụ tải, Chọn cáp, Thiết bị đóng cắt, Sụt áp & Ngắn mạch (tiếp theo)`,
         mx(MARGIN_X),
         my(MARGIN_TOP),
         mw(CONTENT_W),
@@ -1694,70 +1782,28 @@ async function renderProjectPdfVector(
       y = drawPdfTableHeaderRow(doc, scheduleCols, MARGIN_TOP + 24, rowH);
     }
 
-    const isPanel = isPanelKind(row.kind);
-    const statusText =
-      row.status === 'PASS'
-        ? '● Đạt'
-        : row.status === 'WARNING'
-          ? '▲ Cảnh báo'
-          : '✖ Lỗi';
-    const statusColor =
-      row.status === 'PASS'
-        ? '#15803D'
-        : row.status === 'WARNING'
-          ? '#B45309'
-          : '#B91C1C';
-
-    const cableWithRaceway = `${row.cableLabel} · ${row.raceway.shortLabel}`;
-    const rowValues = isMultiScope
-      ? [
-          `${row.substationCode}·${row.msbCode}`,
-          row.code,
-          row.name,
-          row.installedKw.toFixed(1),
-          row.activePowerKw.toFixed(1),
-          row.designCurrentA.toFixed(1),
-          cableWithRaceway,
-          row.correctedAmpacityA.toFixed(0),
-          `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
-          `${row.cumulativeDropPercent.toFixed(2)}%`,
-          row.ik3MaxKa.toFixed(2),
-          `${row.maxProtectedLengthM}`,
-          statusText,
-        ]
-      : [
-          row.code,
-          row.name,
-          row.installedKw.toFixed(1),
-          row.activePowerKw.toFixed(1),
-          row.designCurrentA.toFixed(1),
-          cableWithRaceway,
-          row.correctedAmpacityA.toFixed(0),
-          `${row.breakerLabel} · ${row.breakerBrandLabel} ${row.equipmentSeries}`,
-          `${row.cumulativeDropPercent.toFixed(2)}%`,
-          row.ik3MaxKa.toFixed(2),
-          `${row.maxProtectedLengthM}`,
-          statusText,
-        ];
+    const { values: rowValues, statusColor, isPanel } = scheduleRowCells(row, scheduleDefs);
 
     y = drawPdfTableDataRow(doc, scheduleCols, rowValues, y, rowH, {
-      highlightBg: isPanel ? '#F8FAFC' : undefined,
+      highlightBg: isPanel ? '#F8FAFC' : row.fedByGenerator ? '#FFF7ED' : undefined,
       bold: isPanel,
       statusColor,
     });
   }
+  } // hết mục Bảng phụ tải
 
-  // Mục 4: Các trang Sơ đồ đơn tuyến Vector sắc nét tuyệt đối
+  // Mục: Các trang Sơ đồ đơn tuyến Vector
   const sldPlan = planSldPdfSheets(project, calc);
-  const totalSldSheets = sldPlan.sheets.length;
+  const totalSldSheets = opts.sections.sld ? sldPlan.sheets.length : 0;
 
-  for (const sheet of sldPlan.sheets) {
+  for (const sheet of opts.sections.sld ? sldPlan.sheets : []) {
     const rendered =
       sheet.kind === 'OVERVIEW'
-        ? buildOverviewSldSvg(project, calc, sheet, sldPlan)
-        : buildDetailSldSvg(project, calc, sheet);
+        ? buildOverviewSldSvg(project, calc, sheet, sldPlan, opts.layers)
+        : buildDetailSldSvg(project, calc, sheet, opts.layers);
 
-    doc.addPage('a4', 'landscape');
+    if (currentPageUsed) doc.addPage('a4', 'landscape');
+    currentPageUsed = true;
 
     const boxX = MARGIN_X;
     const boxY = MARGIN_TOP + 46;
@@ -1774,7 +1820,7 @@ async function renderProjectPdfVector(
 
     drawPdfTruncatedText(
       doc,
-      `4.${sheet.sheetNumber}. ${sheet.title} — ${project.name}`,
+      `${secNo.sld}.${sheet.sheetNumber}. ${sheet.title} — ${project.name}`,
       mx(MARGIN_X),
       my(MARGIN_TOP),
       mw(CONTENT_W - 240),
@@ -1842,14 +1888,25 @@ async function renderProjectPdfVector(
   }
 }
 
+export type PdfRenderMode = 'VECTOR' | 'RASTER_FALLBACK';
+
+export interface PdfBuildResult {
+  doc: jsPDF;
+  mode: PdfRenderMode;
+  /** Lý do phải chuyển sang ảnh PNG dự phòng (khi mode = RASTER_FALLBACK) */
+  fallbackReason?: string;
+}
+
 /**
- * Tạo đối tượng jsPDF chuẩn A4 Landscape chất lượng Vector (dùng chung cho Export & Kiểm thử)
+ * Tạo PDF A4 ngang dạng VECTOR (chữ chọn/tìm được, phóng to không vỡ nét).
+ * Chỉ khi bộ vẽ vector gặp lỗi mới dự phòng bằng ảnh PNG 300 DPI — kết quả báo rõ chế độ đã dùng.
  */
-export async function buildProjectPdfDoc(
+export async function buildProjectPdf(
   project: Project,
   calc: SystemCalculationResult,
-  sldSvgElement?: SVGSVGElement | null
-): Promise<jsPDF> {
+  sldSvgElement?: SVGSVGElement | null,
+  options?: PdfExportOptions
+): Promise<PdfBuildResult> {
   const doc = new jsPDF({
     orientation: 'landscape',
     unit: 'mm',
@@ -1859,12 +1916,12 @@ export async function buildProjectPdfDoc(
 
   try {
     await registerPdfFonts(doc);
-    await renderProjectPdfVector(doc, project, calc);
-    return doc;
+    await renderProjectPdfVector(doc, project, calc, options);
+    return { doc, mode: 'VECTOR' };
   } catch (err) {
-    // Dự phòng an toàn: xuất ảnh PNG không nén 300 DPI (tuyệt đối không dùng JPEG nén mờ)
+    // Dự phòng an toàn: xuất ảnh PNG 300 DPI (không dùng JPEG nén mờ)
     console.warn('Chuyển sang chế độ PDF PNG 300 DPI dự phòng:', err);
-    const pages = await buildPdfReportPages(project, calc, sldSvgElement);
+    const pages = await buildPdfReportPages(project, calc, sldSvgElement, options);
     const fallbackDoc = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',
@@ -1878,22 +1935,38 @@ export async function buildProjectPdfDoc(
       const imgData = pageCanvas.toDataURL('image/png');
       fallbackDoc.addImage(imgData, 'PNG', 0, 0, A4_W_MM, A4_H_MM, undefined, 'FAST');
     });
-    return fallbackDoc;
+    return {
+      doc: fallbackDoc,
+      mode: 'RASTER_FALLBACK',
+      fallbackReason: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
+/** Giữ tương thích: chỉ trả về jsPDF */
+export async function buildProjectPdfDoc(
+  project: Project,
+  calc: SystemCalculationResult,
+  sldSvgElement?: SVGSVGElement | null,
+  options?: PdfExportOptions
+): Promise<jsPDF> {
+  return (await buildProjectPdf(project, calc, sldSvgElement, options)).doc;
+}
+
 /**
- * Tạo và tải xuống file PDF (.pdf) chuẩn A4 Landscape sắc nét
+ * Tạo và tải xuống file PDF (.pdf) A4 ngang dạng vector
  */
 export async function exportProjectToPdf(
   project: Project,
   calc: SystemCalculationResult,
-  sldSvgElement?: SVGSVGElement | null
-): Promise<void> {
-  const doc = await buildProjectPdfDoc(project, calc, sldSvgElement);
+  sldSvgElement?: SVGSVGElement | null,
+  options?: PdfExportOptions
+): Promise<PdfBuildResult> {
+  const result = await buildProjectPdf(project, calc, sldSvgElement, options);
   const safeName = project.name
     .toLowerCase()
     .replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-|-$/g, '');
-  doc.save(`thuyet-minh-ha-the-${safeName || 'du-an'}.pdf`);
+  result.doc.save(`thuyet-minh-ha-the-${safeName || 'du-an'}.pdf`);
+  return result;
 }
