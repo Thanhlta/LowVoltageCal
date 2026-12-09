@@ -1552,6 +1552,11 @@ function computeGeneratorForMsb(params: {
   ik3SecondaryKa: number;
   normalSourceCurrentA: number;
   projectBreakerBrand: BreakerBrand;
+  voltagePhaseV: number;
+  substationId: string;
+  substationCode: string;
+  msbId: string;
+  msbCode: string;
 }): GeneratorCalculation {
   const {
     genConfig,
@@ -1563,6 +1568,11 @@ function computeGeneratorForMsb(params: {
     ik3SecondaryKa,
     normalSourceCurrentA,
     projectBreakerBrand,
+    voltagePhaseV,
+    substationId,
+    substationCode,
+    msbId,
+    msbCode,
   } = params;
 
   const aggregatePriority = (
@@ -1639,34 +1649,109 @@ function computeGeneratorForMsb(params: {
     unitBreakerIcuKa
   );
 
-  const pickGenFeederCable = (targetA: number, lenM: number): string => {
-    const kTemp = getTempFactorK1(35, 'XLPE', 'E');
-    const kGrp = getGroupingFactorK2(unitCount > 1 ? 2 : 1, 'E');
-    const kTot = kTemp * kGrp;
-    for (let runs = 1; runs <= 6; runs++) {
-      for (const row of CABLE_TABLE) {
-        if (runs > 1 && row.sectionMm2 < 150) continue;
-        const iz = row.iz0CuXlpe.E * kTot * runs;
-        const dropPct =
-          ((Math.sqrt(3) * targetA * lenM * (row.rCuXlpe * 0.8 + row.xOhmKm * 0.6)) /
-            (1000 * runs * uLine)) *
-          100;
-        if (iz >= targetA && dropPct <= 2.5) {
-          const prefix = runs > 1 ? `${runs}×(` : '';
-          const suffix = runs > 1 ? ')' : '';
-          const pe = pickStandardPeSection(row.sectionMm2);
-          const core = row.sectionMm2 >= 50 ? '3x' : '4x';
-          const neutral =
-            row.sectionMm2 >= 50 ? `+1x${pickStandardNeutralSection(row.sectionMm2)}` : '';
-          return `${prefix}Cu/XLPE ${core}${row.sectionMm2}${neutral}+1E${pe}mm²${suffix}`;
-        }
-      }
-    }
-    return `6×(Cu/XLPE 3x400+1x240mm²)`;
+  // ===== Cáp MPĐ → ATS/MSB (hoặc → tủ hòa) và tủ hòa → ATS: tính đầy đủ như một lộ cáp =====
+  // Chiều dài luôn lấy theo ô "Cáp L (m)" (cableLengthM)
+  const genCableLen = Math.max(3, genConfig.cableLengthM || genConfig.cable?.lengthM || 18);
+  const genCableInput: CableInput = {
+    material: 'Cu',
+    insulation: 'XLPE',
+    method: 'E',
+    ambientTempC: 35,
+    groupingCircuits: unitCount > 1 ? 2 : 1,
+    autoSelect: true,
+    manualSectionMm2: 240,
+    manualRuns: 1,
+    ...genConfig.cable,
+    lengthM: genCableLen,
+  };
+  const genDropLimit = Math.max(0.5, Math.min(5, genConfig.cableMaxDropPercent ?? 2.5));
+  // Tổng trở nguồn MPĐ theo X''d (IEC 60909: R_G ≈ 0.15·X''d với máy phát hạ thế)
+  const xUnitOhm = (xdPrime / 100) * ((uLine * uLine) / (chosenUnitKva * 1000));
+  const rUnitOhm = 0.15 * xUnitOhm;
+  const genPhiSin = Math.sqrt(1 - genPf * genPf);
+
+  const evalGenCable = (
+    suffix: 'unit' | 'sync',
+    sourceKva: number,
+    designCurrentA: number,
+    br: { inA: number; type: BreakerType; icuKa: number },
+    lengthM: number,
+    /** Số tổ máy cùng cấp ngắn mạch vào điểm sự cố (Ik3 max) */
+    parallelUnits: number
+  ): CalculatedNodeResult =>
+    evaluateSegment({
+      nodeId: `${msbId}-gen-${suffix}-cable`,
+      code: suffix === 'unit' ? 'MPĐ' : genConfig.syncPanelCode || 'SYNC-01',
+      name: suffix === 'unit' ? 'Cáp máy phát điện' : 'Cáp tủ hòa đồng bộ → ATS',
+      kind: 'MSB',
+      parentId: null,
+      level: 0,
+      substationId,
+      substationCode,
+      msbId,
+      msbCode,
+      isSinglePhase: false,
+      isLighting: false,
+      agg: {
+        installedKw: sourceKva * genPf,
+        activeKw: sourceKva * genPf,
+        reactiveKvar: sourceKva * genPhiSin,
+        apparentKva: sourceKva,
+        cosPhi: genPf,
+        safetyFactor: 1,
+        designCurrentA,
+        phaseCurrentsA: { L1: designCurrentA, L2: designCurrentA, L3: designCurrentA },
+      },
+      cable: suffix === 'unit' ? genCableInput : { ...genCableInput, autoSelect: true, lengthM },
+      breaker: {
+        autoSelect: false,
+        type: br.type,
+        curve: br.type === 'ACB' ? 'ELEC' : 'TM',
+        manualInA: br.inA,
+        manualIcuKa: br.icuKa,
+        poles: '4P',
+      },
+      upstreamImpedance: { rOhm: rUnitOhm / parallelUnits, xOhm: xUnitOhm / parallelUnits },
+      // Ik1 min: chỉ 1 tổ máy chạy (trường hợp bất lợi nhất), Z0 ≈ Z1
+      upstreamLoopImpedance: { rOhm: rUnitOhm, xOhm: xUnitOhm },
+      upstreamDropPercent: 0,
+      upstreamBreakerInA: null,
+      upstreamBreakerType: null,
+      upstreamBreakerCurve: null,
+      voltageLineV: uLine,
+      voltagePhaseV,
+      allowedDropPercent: genDropLimit,
+      projectBreakerBrand,
+    });
+
+  /**
+   * MPĐ có dòng ngắn mạch nhỏ (≈ Ir / X''d) nên CB nhiệt-từ thường không cắt tức thời được.
+   * Thay khuyến nghị chung (tăng tiết diện / RCD) bằng khuyến nghị đúng cho máy phát.
+   */
+  const adaptGenMagTrip = (res: CalculatedNodeResult, breakerInA: number): CalculatedNodeResult => {
+    const idx = res.issues.findIndex((i) => i.code === 'MAG_TRIP');
+    if (idx < 0) return res;
+    const maxIsdMultiple = Math.max(1.5, Math.floor(((res.ik1MinKa * 1000) / breakerInA) * 10) / 10);
+    const issues = [...res.issues];
+    issues[idx] = {
+      code: 'GEN_MAG_TRIP',
+      severity: 'WARNING',
+      message: `Dòng ngắn mạch MPĐ nhỏ: Ik1 min ${res.ik1MinKa.toFixed(2)}kA chưa đạt ngưỡng cắt tức thời của CB ${breakerInA}A.`,
+      recommendation: `Dùng CB máy phát có bộ cắt điện tử (LSI), chỉnh ngắn hạn Isd ≤ ${maxIsdMultiple}×In (thường 2–4×In, tsd 0.1–0.3s); hoặc chọn MPĐ kích từ PMG/AREP duy trì ~3×Ir khi ngắn mạch.`,
+    };
+    return { ...res, issues };
   };
 
-  const genCableLen = Math.max(3, genConfig.cableLengthM || 18);
-  const unitCableLabel = pickGenFeederCable(unitBreakerInA, genCableLen);
+  const unitCable = evalGenCable(
+    'unit',
+    chosenUnitKva,
+    ratedCurrentPerUnitA,
+    { inA: unitBreakerInA, type: unitBreakerType, icuKa: unitBreakerIcuKa },
+    genCableLen,
+    unitCount
+  );
+  const unitCableAdapted = adaptGenMagTrip(unitCable, unitBreakerInA);
+  const unitCableLabel = unitCable.cableLabel;
 
   const syncBreakerInA = pickStandardBreakerIn(totalRatedCurrentA * 1.1);
   const syncBreakerType: BreakerType = syncBreakerInA >= 630 ? 'ACB' : 'MCCB';
@@ -1677,10 +1762,18 @@ function computeGeneratorForMsb(params: {
     syncBreakerInA,
     syncBreakerIcuKa
   );
-  const syncCableLabel = requiresSyncPanel
-    ? pickGenFeederCable(syncBreakerInA, Math.max(5, Math.round(genCableLen * 0.7)))
-    : unitCableLabel;
-
+  const syncCable = requiresSyncPanel
+    ? evalGenCable(
+        'sync',
+        totalGenKva,
+        totalRatedCurrentA,
+        { inA: syncBreakerInA, type: syncBreakerType, icuKa: syncBreakerIcuKa },
+        Math.max(5, Math.round(genCableLen * 0.7)),
+        unitCount
+      )
+    : undefined;
+  const syncCableAdapted = syncCable ? adaptGenMagTrip(syncCable, syncBreakerInA) : undefined;
+  const syncCableLabel = syncCable ? syncCable.cableLabel : unitCableLabel;
   const atsTargetA = Math.max(normalSourceCurrentA, totalRatedCurrentA);
   const atsRatingA =
     ATS_RATINGS_A.find((r) => r >= atsTargetA) ||
@@ -1743,6 +1836,20 @@ function computeGeneratorForMsb(params: {
     }
   }
 
+  if (genConfig.enabled) {
+    const cableIssues = [
+      ...unitCableAdapted.issues.map((i) => ({ ...i, message: `Cáp MPĐ: ${i.message}` })),
+      ...(syncCableAdapted?.issues ?? []).map((i) => ({
+        ...i,
+        message: `Cáp tủ hòa ${genConfig.syncPanelCode || 'SYNC-01'}: ${i.message}`,
+      })),
+    ];
+    // Nút hành động của lộ cáp thường (đổi tiết diện / đường cong) không áp dụng cho cấu hình MPĐ
+    genIssues.push(
+      ...cableIssues.map((i) => ({ ...i, action: undefined, secondaryAction: undefined }))
+    );
+  }
+
   const genStatus = genConfig.enabled
     ? worstStatus(genIssues.map((i) => i.severity))
     : 'PASS';
@@ -1769,10 +1876,12 @@ function computeGeneratorForMsb(params: {
     unitBreakerLabel: `${unitBreakerType} 3P ${unitBreakerInA}A (${unitBreakerIcuKa}kA)`,
     unitBreakerModel: `${BREAKER_BRAND_SHORT[projectBreakerBrand]} ${unitBreakerModel}`,
     unitCableLabel,
+    unitCable: unitCableAdapted,
     syncBreakerInA,
     syncBreakerLabel: `${syncBreakerType} 3P ${syncBreakerInA}A (${syncBreakerIcuKa}kA)`,
     syncBreakerModel: `${BREAKER_BRAND_SHORT[projectBreakerBrand]} ${syncBreakerModel}`,
     syncCableLabel,
+    syncCable: syncCableAdapted,
     atsRatingA,
     atsLabel,
     recommendedUnitKva,
@@ -2048,6 +2157,11 @@ export function calculateSystem(project: Project): SystemCalculationResult {
           ? ratedCurrentA
           : Math.max(msbAfterAgg.designCurrentA, feederResult.selectedBreakerInA),
         projectBreakerBrand,
+        voltagePhaseV: uPhase,
+        substationId: sub.id,
+        substationCode: sub.code,
+        msbId: msbUnit.id,
+        msbCode: rootMsb.code,
       });
 
       // Cân bằng pha tại MSB

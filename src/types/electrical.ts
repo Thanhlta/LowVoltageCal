@@ -197,6 +197,13 @@ export interface GeneratorConfig {
   cableLengthM: number;
   /** Tự động chọn công suất máy phát theo phụ tải yêu cầu */
   autoSelect: boolean;
+  /**
+   * Cáp từ đầu cực MPĐ đến ATS/MSB (hoặc đến tủ hòa đồng bộ khi ≥ 2 tổ máy).
+   * Bỏ trống → Cu/XLPE trên thang cáp (E), 35°C, tự chọn tiết diện; chiều dài lấy từ cableLengthM.
+   */
+  cable?: CableInput;
+  /** Sụt áp cho phép trên cáp MPĐ (%) — mặc định 2.5% */
+  cableMaxDropPercent?: number;
 }
 
 /** Một tủ phân phối tổng MSB (kèm Tủ bù & Nguồn dự phòng MPĐ/ATS riêng nếu có) */
@@ -452,10 +459,14 @@ export interface GeneratorCalculation {
   unitBreakerLabel: string;
   unitBreakerModel: string;
   unitCableLabel: string;
+  /** Kết quả tính đầy đủ cáp mỗi tổ MPĐ (Iz, sụt áp, Ik, Smin, ống/thang cáp, cảnh báo) */
+  unitCable?: CalculatedNodeResult;
   syncBreakerInA: number;
   syncBreakerLabel: string;
   syncBreakerModel: string;
   syncCableLabel: string;
+  /** Kết quả tính cáp từ tủ hòa đồng bộ đến ATS/MSB (chỉ khi ≥ 2 tổ máy) */
+  syncCable?: CalculatedNodeResult;
   atsRatingA: number;
   atsLabel: string;
   recommendedUnitKva: number;

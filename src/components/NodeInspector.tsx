@@ -1428,6 +1428,22 @@ export function NodeInspector({
       }));
     };
 
+    /** Cấu hình cáp MPĐ hiện hành (giá trị mặc định khớp với bộ tính khi chưa cấu hình) */
+    const genCable: CableInput = {
+      material: 'Cu',
+      insulation: 'XLPE',
+      method: 'E',
+      ambientTempC: 35,
+      groupingCircuits: gen.unitCount > 1 ? 2 : 1,
+      autoSelect: true,
+      manualSectionMm2: genCalc.unitCable?.selectedSectionMm2 ?? 240,
+      manualRuns: genCalc.unitCable?.selectedRuns ?? 1,
+      ...gen.cable,
+      lengthM: gen.cableLengthM,
+    };
+    const updateGenCable = (patch: Partial<CableInput>) =>
+      updateThisGen((g) => ({ ...g, cable: { ...genCable, ...g.cable, ...patch } }));
+
     return (
       <aside className="no-print w-80 xl:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 h-full overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
@@ -1667,6 +1683,120 @@ export function NodeInspector({
                     />
                   </div>
                 </div>
+
+                {/* Cấu hình cáp MPĐ → ATS/MSB */}
+                <div className="mt-3 pt-3 border-t border-slate-200">
+                  <h4 className="text-[11px] font-semibold text-slate-700 mb-2">
+                    Cáp máy phát → {genCalc.requiresSyncPanel ? genCalc.syncPanelCode : 'ATS / MSB'}
+                  </h4>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Lõi</label>
+                      <select
+                        value={genCable.material}
+                        onChange={(e) => updateGenCable({ material: e.target.value as ConductorMaterial })}
+                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                      >
+                        <option value="Cu">Đồng (Cu)</option>
+                        <option value="Al">Nhôm (Al)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Cách điện</label>
+                      <select
+                        value={genCable.insulation}
+                        onChange={(e) => updateGenCable({ insulation: e.target.value as 'XLPE' | 'PVC' })}
+                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                      >
+                        <option value="XLPE">XLPE (90°C)</option>
+                        <option value="PVC">PVC (70°C)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Nhiệt độ (°C)</label>
+                      <input
+                        type="number"
+                        min={15}
+                        max={55}
+                        value={genCable.ambientTempC}
+                        onChange={(e) =>
+                          updateGenCable({ ambientTempC: Math.min(55, Math.max(15, Number(e.target.value) || 35)) })
+                        }
+                        className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Phương pháp lắp đặt</label>
+                      <select
+                        value={genCable.method}
+                        onChange={(e) => updateGenCable({ method: e.target.value as InstallationMethod })}
+                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                      >
+                        {(Object.keys(INSTALLATION_METHOD_LABELS) as InstallationMethod[]).map((m) => (
+                          <option key={m} value={m}>
+                            {INSTALLATION_METHOD_LABELS[m]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">ΔU cho phép (%)</label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={5}
+                        step={0.1}
+                        value={gen.cableMaxDropPercent ?? 2.5}
+                        onChange={(e) =>
+                          updateThisGen((g) => ({
+                            ...g,
+                            cableMaxDropPercent: Math.min(5, Math.max(0.5, Number(e.target.value) || 2.5)),
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <label className="col-span-3 flex items-center gap-2 text-[11px] text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={genCable.autoSelect}
+                        onChange={(e) => updateGenCable({ autoSelect: e.target.checked })}
+                      />
+                      Tự chọn tiết diện & số sợi song song
+                    </label>
+                    {!genCable.autoSelect && (
+                      <>
+                        <div className="col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Tiết diện (mm²)</label>
+                          <select
+                            value={genCable.manualSectionMm2}
+                            onChange={(e) => updateGenCable({ manualSectionMm2: Number(e.target.value) })}
+                            className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                          >
+                            {CABLE_TABLE.map((r) => (
+                              <option key={r.sectionMm2} value={r.sectionMm2}>
+                                {r.sectionMm2}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Số sợi/pha</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={8}
+                            value={genCable.manualRuns}
+                            onChange={(e) =>
+                              updateGenCable({ manualRuns: Math.min(8, Math.max(1, Math.round(Number(e.target.value) || 1))) })
+                            }
+                            className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs">
@@ -1703,6 +1833,16 @@ export function NodeInspector({
                     {genCalc.unitCableLabel}
                   </span>
                 </div>
+                {genCalc.unitCable && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Iz / ΔU / Ik1 min / Smin</span>
+                    <span className="font-mono tabular-nums font-medium">
+                      {genCalc.unitCable.correctedAmpacityA}A ≥ {genCalc.unitBreakerInA}A ·{' '}
+                      {genCalc.unitCable.segmentDropPercent}% · {genCalc.unitCable.ik1MinKa}kA ·{' '}
+                      {genCalc.unitCable.minThermalSectionMm2}mm²
+                    </span>
+                  </div>
+                )}
                 {genCalc.requiresSyncPanel && (
                   <>
                     <div className="flex justify-between">
