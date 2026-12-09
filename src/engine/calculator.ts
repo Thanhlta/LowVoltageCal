@@ -1764,13 +1764,14 @@ function computeGeneratorForMsb(params: {
     syncBreakerInA,
     syncBreakerIcuKa
   );
+  const syncCableLen = requiresSyncPanel ? Math.max(5, Math.round(genCableLen * 0.7)) : 0;
   const syncCable = requiresSyncPanel
     ? evalGenCable(
         'sync',
         totalGenKva,
         totalRatedCurrentA,
         { inA: syncBreakerInA, type: syncBreakerType, icuKa: syncBreakerIcuKa },
-        Math.max(5, Math.round(genCableLen * 0.7)),
+        syncCableLen,
         unitCount
       )
     : undefined;
@@ -1879,7 +1880,11 @@ function computeGeneratorForMsb(params: {
     unitBreakerModel: `${BREAKER_BRAND_SHORT[projectBreakerBrand]} ${unitBreakerModel}`,
     unitCableLabel,
     unitCable: unitCableAdapted,
+    unitCableLengthM: genCableLen,
     syncBreakerInA,
+    syncBreakerIcuKa,
+    syncBreakerType,
+    syncCableLengthM: syncCableLen,
     syncBreakerLabel: `${syncBreakerType} 3P ${syncBreakerInA}A (${syncBreakerIcuKa}kA)`,
     syncBreakerModel: `${BREAKER_BRAND_SHORT[projectBreakerBrand]} ${syncBreakerModel}`,
     syncCableLabel,

@@ -39,6 +39,23 @@ let L: PdfLayers = ALL_LAYERS_ON;
 /** Chèn nội dung khi lớp đang bật */
 const on = (layer: keyof PdfLayers, svg: string) => (L[layer] ? svg : '');
 
+/** Nhãn cáp MPĐ 2 dòng (tiết diện + L / Iz / ΔU), căn trái, theo lớp "cable" */
+function genCableLabelSvg(
+  x: number,
+  y: number,
+  label: string,
+  lengthM: number,
+  res: { correctedAmpacityA: number; segmentDropPercent: number; status: CheckStatus } | undefined
+): string {
+  if (!label) return '';
+  const detail = `L=${lengthM}m${res ? ` · Iz=${res.correctedAmpacityA}A · ΔU=${res.segmentDropPercent}%` : ''}`;
+  return on(
+    'cable',
+    `<text x="${x}" y="${y}" font-size="9.5" font-weight="600" fill="${res && res.status === 'FAIL' ? '#DC2626' : '#334155'}" font-family="${FONT_MONO}">${esc(label)}</text>
+     <text x="${x}" y="${y + 12}" font-size="8.8" fill="#64748B" font-family="${FONT_MONO}">${esc(detail)}</text>`
+  );
+}
+
 /** Dòng chữ ghép từ các phần theo lớp, ví dụ "P · Ib" + "Ik3 · ΔU" */
 function joinParts(parts: Array<[keyof PdfLayers, string]>): string {
   return parts
@@ -267,7 +284,8 @@ export function buildOverviewSldSvg(
       const capacitorX = msbBusRight - 88;
       const blockRightEdge = Math.max(
         msbBusRight + 20,
-        genEnabled ? syncCenterX + syncSpan / 2 + 125 : 0
+        // Chừa chỗ nhãn cáp MPĐ bên phải (giống sldLayout)
+        genEnabled ? syncCenterX + syncSpan / 2 + (genCount >= 2 ? 280 : 215) : 0
       );
       const msbWidth = blockRightEdge - msbCursorX;
 
@@ -457,6 +475,7 @@ export function buildOverviewSldSvg(
             </g>
             <line x1="${syncCenterX}" y1="${genCardY + 68}" x2="${syncCenterX}" y2="${genCardY + 86}" stroke="#B91C1C" stroke-width="2.5" />
             ${renderBreakerSvg(syncCenterX, genCardY + 104, genCalc.unitBreakerInA, genCalc.unitBreakerIcuKa, genCalc.unitBreakerType, genCalc.status)}
+            ${genCableLabelSvg(syncCenterX + 12, genCardY + 125, genCalc.unitCableLabel, genCalc.unitCableLengthM, genCalc.unitCable)}
             <polyline points="${syncCenterX},${genCardY + 122} ${syncCenterX},${atsTopY - 22} ${atsX + 65},${atsTopY - 22} ${atsX + 65},${atsTopY}" fill="none" stroke="#B91C1C" stroke-width="2.5" />
           `);
         } else {
@@ -480,7 +499,9 @@ export function buildOverviewSldSvg(
             <line x1="${syncCenterX - syncSpan / 2 - 48}" y1="${genSyncBusY}" x2="${syncCenterX + syncSpan / 2 + 48}" y2="${genSyncBusY}" stroke="#B91C1C" stroke-width="5" stroke-linecap="round" />
             <rect x="${syncCenterX - 130}" y="${genSyncBusY + 5}" width="260" height="20" rx="3" fill="#FFFFFF" stroke="#B91C1C" stroke-width="1" />
             <text x="${syncCenterX}" y="${genSyncBusY + 18}" text-anchor="middle" font-size="9" font-weight="700" fill="#B91C1C" font-family="${FONT_SANS}">TỦ HÒA ${esc(genCalc.syncPanelCode)} · ${genCalc.unitCount}×${genCalc.unitKva}=${genCalc.totalGenKva}kVA</text>
-            ${renderBreakerSvg(syncCenterX, genSyncCbY, genCalc.syncBreakerInA, genCalc.unitBreakerIcuKa, genCalc.syncBreakerInA >= 630 ? 'ACB' : 'MCCB', genCalc.status)}
+            ${genCableLabelSvg(syncCenterX + Math.max(syncSpan / 2 + 56, 142), genSyncBusY + 4, `Cáp mỗi tổ: ${genCalc.unitCableLabel}`, genCalc.unitCableLengthM, genCalc.unitCable)}
+            ${renderBreakerSvg(syncCenterX, genSyncCbY, genCalc.syncBreakerInA, genCalc.syncBreakerIcuKa, genCalc.syncBreakerType, genCalc.status)}
+            ${genCableLabelSvg(syncCenterX + 12, genSyncCbY + 21, genCalc.syncCableLabel, genCalc.syncCableLengthM, genCalc.syncCable)}
             <polyline points="${syncCenterX},${genSyncCbY + 18} ${syncCenterX},${atsTopY - 14} ${atsX + 65},${atsTopY - 14} ${atsX + 65},${atsTopY}" fill="none" stroke="#B91C1C" stroke-width="2.5" />
           `);
         }

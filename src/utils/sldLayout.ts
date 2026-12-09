@@ -174,7 +174,8 @@ export function computeSldLayout(
       const capacitorX = msbBusRight - 88;
       const blockRightEdge = Math.max(
         msbBusRight + 20,
-        genEnabled ? syncCenterX + syncSpan / 2 + 125 : 0
+        // Chừa chỗ nhãn cáp MPĐ bên phải (≈ 200px): sau CB tổ máy (1 tổ) hoặc sau thanh cái tủ hòa (≥ 2 tổ)
+        genEnabled ? syncCenterX + syncSpan / 2 + (genCount >= 2 ? 280 : 215) : 0
       );
       const msbWidth = blockRightEdge - msbCursorX;
 

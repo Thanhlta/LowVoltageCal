@@ -509,7 +509,13 @@ export interface GeneratorCalculation {
   unitCableLabel: string;
   /** Kết quả tính đầy đủ cáp mỗi tổ MPĐ (Iz, sụt áp, Ik, Smin, ống/thang cáp, cảnh báo) */
   unitCable?: CalculatedNodeResult;
+  /** Chiều dài cáp mỗi tổ MPĐ → ATS/MSB (hoặc → tủ hòa) (m) */
+  unitCableLengthM: number;
   syncBreakerInA: number;
+  syncBreakerIcuKa: number;
+  syncBreakerType: BreakerType;
+  /** Chiều dài cáp tủ hòa → ATS (m); = 0 khi chỉ có 1 tổ máy */
+  syncCableLengthM: number;
   syncBreakerLabel: string;
   syncBreakerModel: string;
   syncCableLabel: string;

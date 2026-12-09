@@ -126,3 +126,36 @@ describe('parseLoadMatrix — file mẫu 17 cột của phần mềm', () => {
     expect(r.rows.find((x) => x.code === 'F4.1')!.category).toBe('FIRE_PUMP');
   });
 });
+
+describe('parseLoadMatrix — cột "Tải ưu tiên (MPĐ)"', () => {
+  it('x / Có / 1 → priorityLoad trên tủ và phụ tải; trống / Không → không đánh dấu', () => {
+    const r = parseLoadMatrix([
+      [...HEADER, 'Tải ưu tiên (MPĐ)'],
+      ['', 'DB-01', 'Tủ ưu tiên', 'DB', 0, 'x'],
+      ['', 'F1.1', 'Tải 1', 'LOAD', 10, ''],
+      ['', 'DB-02', 'Tủ thường', 'DB', 0, 'Không'],
+      ['', 'F2.1', 'Đèn sự cố', 'LOAD', 2, 'Có'],
+      ['', 'F2.2', 'Ổ cắm', 'LOAD', 3, 0],
+      ['', 'F2.3', 'Quạt hút khói', 'LOAD', 11, 1],
+    ]);
+    const byCode = (code: string, nodes = r.childrenTree): DistributionNode | undefined => {
+      for (const n of nodes) {
+        if (n.code === code) return n;
+        const f = byCode(code, n.children);
+        if (f) return f;
+      }
+      return undefined;
+    };
+    expect(byCode('DB-01')!.priorityLoad).toBe(true);
+    expect(byCode('F1.1')!.priorityLoad).toBeUndefined();
+    expect(byCode('DB-02')!.priorityLoad).toBeUndefined();
+    expect(byCode('F2.1')!.priorityLoad).toBe(true);
+    expect(byCode('F2.2')!.priorityLoad).toBeUndefined();
+    expect(byCode('F2.3')!.priorityLoad).toBe(true);
+  });
+
+  it('file cũ không có cột ưu tiên → không đánh dấu nút nào', () => {
+    const r = parseLoadMatrix([HEADER, ['', 'DB-01', 'Tủ', 'DB', 0], ['', 'F1', 'Tải', 'LOAD', 5]]);
+    expect(r.rows.every((x) => !x.priorityLoad)).toBe(true);
+  });
+});

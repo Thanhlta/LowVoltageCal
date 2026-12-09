@@ -173,6 +173,43 @@ export function SldCanvas({
     );
   };
 
+  /** Nhãn cáp MPĐ (2 dòng): tiết diện + L / Iz / ΔU, căn trái (đặt bên phải đường cáp). */
+  const renderGenCableLabel = (
+    x: number,
+    y: number,
+    label: string,
+    lengthM: number,
+    res: { correctedAmpacityA: number; segmentDropPercent: number; status: CheckStatus } | undefined
+  ) => {
+    const anchor = 'start';
+    if (!layers.cable || !label) return null;
+    return (
+      <g>
+        <text
+          x={x}
+          y={y}
+          textAnchor={anchor}
+          fontSize={9.5}
+          fontWeight={600}
+          fill={res && res.status === 'FAIL' ? '#DC2626' : '#334155'}
+          fontFamily="JetBrains Mono, monospace"
+        >
+          {label}
+        </text>
+        <text
+          x={x}
+          y={y + 12}
+          textAnchor={anchor}
+          fontSize={8.8}
+          fill="#64748B"
+          fontFamily="JetBrains Mono, monospace"
+        >
+          L={lengthM}m{res ? ` · Iz=${res.correctedAmpacityA}A · ΔU=${res.segmentDropPercent}%` : ''}
+        </text>
+      </g>
+    );
+  };
+
   /** Ký hiệu nối đất PE tại đầu thanh cái tủ */
   const renderPeSymbol = (x: number, busY: number) => (
     <g stroke="#15803D" strokeWidth={1.6}>
@@ -888,6 +925,13 @@ export function SldCanvas({
                 genCalc.status
               )}
             </g>
+            {renderGenCableLabel(
+              syncCenterX + 12,
+              genCardY + 125,
+              genCalc.unitCableLabel,
+              genCalc.unitCableLengthM,
+              genCalc.unitCable
+            )}
             <polyline
               points={`${syncCenterX},${genCardY + 122} ${syncCenterX},${atsTopY - 22} ${atsX + 65},${atsTopY - 22} ${atsX + 65},${atsTopY}`}
               fill="none"
@@ -1055,6 +1099,21 @@ export function SldCanvas({
                 TỦ HÒA {genCalc.syncPanelCode} · {genCalc.unitCount}×{genCalc.unitKva}={genCalc.totalGenKva}kVA
               </text>
             </g>
+            {/* Cáp mỗi tổ MPĐ → tủ hòa (giống nhau cho mọi tổ): ghi 1 lần bên phải tủ hòa */}
+            {renderGenCableLabel(
+              syncCenterX + Math.max(syncSpan / 2 + 56, 142),
+              genSyncBusY + 4,
+              `Cáp mỗi tổ: ${genCalc.unitCableLabel}`,
+              genCalc.unitCableLengthM,
+              genCalc.unitCable
+            )}
+            {renderGenCableLabel(
+              syncCenterX + 12,
+              genSyncCbY + 21,
+              genCalc.syncCableLabel,
+              genCalc.syncCableLengthM,
+              genCalc.syncCable
+            )}
 
             <g
               data-sld-node="true"
@@ -1071,8 +1130,8 @@ export function SldCanvas({
                 syncCenterX,
                 genSyncCbY,
                 genCalc.syncBreakerInA,
-                genCalc.unitBreakerIcuKa,
-                genCalc.syncBreakerInA >= 630 ? 'ACB' : 'MCCB',
+                genCalc.syncBreakerIcuKa,
+                genCalc.syncBreakerType,
                 genSelected,
                 genCalc.status
               )}

@@ -81,6 +81,17 @@ describe('Cáp máy phát', () => {
     expect(g.syncCable).toBeDefined();
     expect(g.syncCable!.designCurrentA).toBeCloseTo(g.totalRatedCurrentA, 0);
     expect(g.syncCable!.correctedAmpacityA).toBeGreaterThanOrEqual(g.syncBreakerInA);
+    // Thông tin hiển thị trên SLD: chiều dài & CB tủ hòa lấy đúng từ kết quả tính
+    expect(g.syncCableLengthM).toBe(Math.max(5, Math.round(g.unitCableLengthM * 0.7)));
+    expect(g.syncBreakerLabel).toContain(`(${g.syncBreakerIcuKa}kA)`);
+    expect(g.syncBreakerLabel.startsWith(g.syncBreakerType)).toBe(true);
+  });
+
+  it('1 tổ máy: chiều dài cáp hiển thị = ô "Cáp L (m)", không có cáp tủ hòa', () => {
+    const g = genOf(project({ cableLengthM: 42 }));
+    expect(g.unitCableLengthM).toBe(42);
+    expect(g.syncCableLengthM).toBe(0);
+    expect(g.syncCable).toBeUndefined();
   });
 
   it('CB nhiệt-từ không cắt tức thời được với Ik MPĐ → khuyến nghị riêng cho MPĐ', () => {

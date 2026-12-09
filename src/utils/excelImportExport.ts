@@ -148,7 +148,22 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     example: '1.25',
     description: 'Hệ số dự phòng chọn CB: In ≥ Kat × Ib, không nhân vào Ib (1.0–2.5; mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ)',
   },
+  {
+    key: 'priorityLoad',
+    header: 'Tải ưu tiên (MPĐ)',
+    required: false,
+    example: 'x, Có hoặc để trống',
+    description: 'Đánh dấu tủ/phụ tải được máy phát cấp khi mất lưới (chế độ "Chỉ cấp tải ưu tiên"). Đánh dấu ở tủ DB → cả tủ được cấp. Nhóm FIRE_PUMP luôn ưu tiên',
+  },
 ];
+
+/** Ô "Tải ưu tiên": x / Có / Yes / 1 / ✓ → true */
+function parseYes(val: unknown): boolean {
+  const raw = String(val ?? '').trim();
+  if (raw === '✓' || raw === '✔') return true;
+  const s = normalizeStr(raw);
+  return ['x', 'co', 'c', 'yes', 'y', '1', 'true', 'uutien', 'v', 'ok'].includes(s);
+}
 
 export type ExcelRowKind = 'MSB' | 'MDB' | 'DB' | 'LOAD';
 
@@ -178,6 +193,8 @@ export interface ParsedExcelRow {
   lengthM: number;
   ambientTempC: number;
   groupingCircuits: number;
+  /** Cột "Tải ưu tiên (MPĐ)" được đánh dấu */
+  priorityLoad?: boolean;
   warning?: string;
 }
 
@@ -298,10 +315,11 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     { key: 'ambientTempC', width: 14 },
     { key: 'groupingCircuits', width: 14 },
     { key: 'safetyFactor', width: 16 },
+    { key: 'priorityLoad', width: 14 },
   ];
 
   // Row 1: Title Banner (TPL Red)
-  ws.mergeCells('A1:Q1');
+  ws.mergeCells('A1:R1');
   const titleCell = ws.getCell('A1');
   titleCell.value = 'BIỂU MẪU NHẬP DANH SÁCH PHỤ TẢI HẠ THẾ 22kV/0.4kV — TPL LOWVOLTAGECAL';
   titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -310,10 +328,10 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   ws.getRow(1).height = 30;
 
   // Row 2: Instructions Banner (Light Slate Gray)
-  ws.mergeCells('A2:Q2');
+  ws.mergeCells('A2:R2');
   const noteCell = ws.getCell('A2');
   noteCell.value =
-    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown).';
+    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát.';
   noteCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
   noteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -338,17 +356,17 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   });
 
   const sampleRows = [
-    ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.85, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2],
-    ['MDB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2],
-    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25],
-    ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25],
-    ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2],
-    ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25],
-    ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2],
-    ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2, 1.2],
-    ['DB-CS', 'F3.2', 'Ổ cắm máy tính (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3, 1.25],
-    ['DB-CS', 'F3.3', 'Chiếu sáng hành chính (Pha L2)', 'LOAD', 'LIGHTING', '1P_L2', 4.5, 0.9, 0.95, 1, 'Cu', 'PVC', 'B1', 35, 35, 3, 1.25],
-    ['MSB-01', 'F4.1', 'Bơm chữa cháy điện (Chạy trực tiếp MSB)', 'LOAD', 'FIRE_PUMP', '3P', 45, 1.0, 0.85, 0.92, 'Cu', 'XLPE', 'D', 48, 30, 1, 1.25],
+    ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.85, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2, ''],
+    ['MDB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2, ''],
+    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25, ''],
+    ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25, ''],
+    ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2, ''],
+    ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25, ''],
+    ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2, ''],
+    ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2, 1.2, 'x'],
+    ['DB-CS', 'F3.2', 'Ổ cắm máy tính (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3, 1.25, ''],
+    ['DB-CS', 'F3.3', 'Chiếu sáng hành chính (Pha L2)', 'LOAD', 'LIGHTING', '1P_L2', 4.5, 0.9, 0.95, 1, 'Cu', 'PVC', 'B1', 35, 35, 3, 1.25, 'x'],
+    ['MSB-01', 'F4.1', 'Bơm chữa cháy điện (Chạy trực tiếp MSB)', 'LOAD', 'FIRE_PUMP', '3P', 45, 1.0, 0.85, 0.92, 'Cu', 'XLPE', 'D', 48, 30, 1, 1.25, 'x'],
   ];
 
   sampleRows.forEach((vals, rowIdx) => {
@@ -372,7 +390,10 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
       };
       cell.border = THIN_BORDER;
 
-      if (colIdx >= 6 && colIdx <= 9) {
+      if (colIdx === 17) {
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        if (val) cell.font = { ...cell.font, bold: true, color: { argb: 'FFB91C1C' } };
+      } else if (colIdx >= 6 && colIdx <= 9) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
         cell.numFmt = colIdx === 6 ? '#,##0.0' : '0.00';
       } else if (colIdx === 16) {
@@ -420,6 +441,11 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
       type: 'list',
       allowBlank: true,
       formulae: ['"A1,B1,B2,C,D,E,F"'],
+    };
+    ws.getCell(r, 18).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"x,Có"'],
     };
   }
 
@@ -569,7 +595,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     'malo', 'matu', 'code', 'tentu', 'tenphutai', 'name', 'pdat', 'congsuat', 'power',
     'tucapnguon', 'tucha', 'parent', 'loai', 'kind', 'nhomtai', 'sopha', 'phase', 'cosphi',
     'hesoksd', 'hesokdt', 'hieusuat', 'chatlieu', 'cachdien', 'phuongphap', 'chieudai',
-    'nhietdo', 'somach', 'hesoantoan', 'kat',
+    'nhietdo', 'somach', 'hesoantoan', 'kat', 'uutien',
   ];
   const headerScore = (row: unknown[] | undefined): number => {
     const distinct = new Set(
@@ -765,6 +791,10 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
       )
     );
 
+    const priorityLoad = parseYes(
+      pickField(raw, ['Tải ưu tiên (MPĐ)', 'Tải ưu tiên', 'Ưu tiên', 'Priority', 'Cấp từ MPĐ'])
+    );
+
     let rowWarning: string | undefined;
     if (kind === 'LOAD' && ratedPowerKw <= 0) {
       rowWarning = 'Phụ tải có P đặt = 0 kW, tự gán mặc định 5 kW.';
@@ -792,6 +822,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
       lengthM,
       ambientTempC,
       groupingCircuits,
+      priorityLoad: priorityLoad || undefined,
       warning: rowWarning,
     });
   });
@@ -860,6 +891,7 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
       cable: cableOf(row),
       breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
       children: [],
+      ...(row.priorityLoad ? { priorityLoad: true } : {}),
     };
     nodeOfRow.set(row, node);
     if (!panelsByCode.has(key)) panelsByCode.set(key, { node, kind: row.kind });
@@ -985,6 +1017,7 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
         poles: row.phase === '3P' ? '3P' : '2P',
       },
       children: [],
+      ...(row.priorityLoad ? { priorityLoad: true } : {}),
     };
     attach(row, loadNode);
   });

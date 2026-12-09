@@ -595,7 +595,7 @@ function drawGeneratorIncomer(
   r.text(x + 12, 633, 12, cab.main, L.TEXT, { at: A.MiddleLeft });
   r.text(x + 12, 612, 12, cab.pe, L.TEXT, { at: A.MiddleLeft });
   const inA = gen.requiresSyncPanel ? gen.syncBreakerInA : gen.unitBreakerInA;
-  drawAcb(r, x, `ACB.${index}`, inA, gen.unitBreakerIcuKa);
+  drawAcb(r, x, `ACB.${index}`, inA, gen.requiresSyncPanel ? gen.syncBreakerIcuKa : gen.unitBreakerIcuKa);
   drawCt(r, x + 4, 281, 13);
   r.text(x + 54, 286, 12, '4xPCT', L.TEXT, { at: A.MiddleLeft });
   r.text(x + 54, 266, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });

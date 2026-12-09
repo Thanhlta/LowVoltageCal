@@ -282,7 +282,8 @@ function computeOverviewSheetGeometry(
       const capacitorX = msbBusRight - 88;
       const blockRightEdge = Math.max(
         msbBusRight + 25,
-        genEnabled ? syncCenterX + syncSpan / 2 + 125 : 0
+        // Chừa chỗ nhãn cáp MPĐ bên phải (giống sldLayout)
+        genEnabled ? syncCenterX + syncSpan / 2 + (genCount >= 2 ? 280 : 215) : 0
       );
       const msbWidth = blockRightEdge - msbCursorX;
 
@@ -1063,6 +1064,26 @@ export function buildSldDxfString(
       ? subLayout.sub.transformer.feederCable.lengthM
       : msbUnit.rootMsb.cable.lengthM;
 
+    /** Nhãn cáp MPĐ 2 dòng: tiết diện + L / Iz / ΔU */
+    const addGenCableLabel = (
+      x: number,
+      y: number,
+      label: string,
+      lengthM: number,
+      res: { correctedAmpacityA: number; segmentDropPercent: number } | undefined
+    ) => {
+      if (!label) return;
+      addLabel(x, y, 8.0, label, LAYER_CABLE, MTextAttachmentPoint.MiddleLeft);
+      addLabel(
+        x,
+        y + 12,
+        7.4,
+        `L=${lengthM}m${res ? ` | Iz=${res.correctedAmpacityA}A | ΔU=${res.segmentDropPercent}%` : ''}`,
+        LAYER_CABLE,
+        MTextAttachmentPoint.MiddleLeft
+      );
+    };
+
     if (!genCalc.enabled) {
       addLine(normalInX, startY, normalInX, feederCbY - 18, LAYER_CABLE, 2.5);
       addLabel(
@@ -1222,6 +1243,13 @@ export function buildSldDxfString(
         genCalc.unitBreakerType,
         genCalc.status
       );
+      addGenCableLabel(
+        syncCenterX + 12,
+        genCardY + 122,
+        genCalc.unitCableLabel,
+        genCalc.unitCableLengthM,
+        genCalc.unitCable
+      );
       addPolyline(
         [
           [syncCenterX, genCardY + 122],
@@ -1323,13 +1351,27 @@ export function buildSldDxfString(
         MTextAttachmentPoint.MiddleCenter
       );
 
+      addGenCableLabel(
+        syncCenterX + Math.max(syncSpan / 2 + 56, 142),
+        genSyncBusY + 1,
+        `Cáp mỗi tổ: ${genCalc.unitCableLabel}`,
+        genCalc.unitCableLengthM,
+        genCalc.unitCable
+      );
       drawBreakerSymbol(
         syncCenterX,
         genSyncCbY,
         genCalc.syncBreakerInA,
-        genCalc.unitBreakerIcuKa,
-        genCalc.syncBreakerInA >= 630 ? 'ACB' : 'MCCB',
+        genCalc.syncBreakerIcuKa,
+        genCalc.syncBreakerType,
         genCalc.status
+      );
+      addGenCableLabel(
+        syncCenterX + 12,
+        genSyncCbY + 18,
+        genCalc.syncCableLabel,
+        genCalc.syncCableLengthM,
+        genCalc.syncCable
       );
       addPolyline(
         [
