@@ -53,6 +53,40 @@ export type CadPrimitive =
       colorIndex?: number;
     };
 
+export interface CadRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type CadFieldKey =
+  | 'SHEET_TITLE'
+  | 'SHEET_NO'
+  | 'PROJECT'
+  | 'ITEM'
+  | 'OWNER'
+  | 'DATE'
+  | 'SCALE'
+  | 'DESIGNER';
+
+/** Ô tự điền nhận diện từ nhãn trong khung tên (khung không có Attribute) */
+export interface CadTemplateField {
+  key: CadFieldKey;
+  labelText: string;
+  /** Vị trí chữ giá trị (canh giữa theo chiều cao, canh trái) trong hệ tọa độ khung đã chuẩn hóa */
+  x: number;
+  y: number;
+  height: number;
+  maxWidth: number;
+  hAlign: 'LEFT';
+  enabled: boolean;
+  /** Ô đã có sẵn nội dung trong file mẫu (mặc định không điền đè) */
+  occupied: boolean;
+  /** Chỉ số các chữ có sẵn trong ô — ẩn đi khi bật điền đè */
+  occupiedBy?: number[];
+}
+
 export interface CadTitleBlockTemplate {
   id: string;
   fileName: string;
@@ -71,6 +105,16 @@ export interface CadTitleBlockTemplate {
   };
   primitives: CadPrimitive[];
   detectedTags: string[];
+  /** Viền ngoài khung (FULL_FRAME) */
+  frameRect?: CadRect;
+  /** Dải / góc khung tên */
+  titleBlockRect?: CadRect;
+  /** Vùng vẽ khả dụng cho sơ đồ */
+  drawingArea?: CadRect;
+  /** Ô nhãn tự điền */
+  fields?: CadTemplateField[];
+  /** Số dòng chữ VNI đã chuyển sang Unicode */
+  vniConvertedCount?: number;
   stats: {
     entityCount: number;
     blockCount: number;

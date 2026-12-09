@@ -14,6 +14,7 @@ import {
   CadTitleBlockTemplate,
 } from '../types/cadTemplate';
 import { parseCadTitleBlockFile } from '../utils/cadTitleBlockParser';
+import { CAD_FIELD_LABELS } from '../utils/cadTitleBlockAnalysis';
 
 interface CadTemplateModalProps {
   open: boolean;
@@ -179,9 +180,43 @@ export function CadTemplateModal({
       return null;
     });
 
+    // Lớp phủ: vùng vẽ (xanh), dải khung tên (cam), ô tự điền (vàng)
+    const rectEl = (
+      r: { x: number; y: number; w: number; h: number } | undefined,
+      color: string,
+      key: string
+    ) =>
+      r ? (
+        <rect
+          key={key}
+          x={r.x}
+          y={height - r.y - r.h}
+          width={r.w}
+          height={r.h}
+          fill={color}
+          fillOpacity={0.08}
+          stroke={color}
+          strokeWidth={strokeW * 1.5}
+          strokeDasharray={`${strokeW * 6} ${strokeW * 3}`}
+        />
+      ) : null;
+    const overlays = [
+      template.placementMode === 'FULL_FRAME' ? rectEl(template.drawingArea, '#34D399', 'ov-da') : null,
+      rectEl(template.titleBlockRect, '#FB923C', 'ov-tb'),
+      ...(template.fields ?? [])
+        .filter((fd) => fd.enabled)
+        .map((fd) =>
+          rectEl(
+            { x: fd.x, y: fd.y - fd.height * 0.7, w: fd.maxWidth, h: fd.height * 1.4 },
+            '#FACC15',
+            `ov-f-${fd.key}`
+          )
+        ),
+    ];
+
     return {
       viewBox: `${-padX} ${-padY} ${width + padX * 2} ${height + padY * 2}`,
-      elements,
+      elements: [...elements, ...overlays],
     };
   }, [template]);
 
@@ -418,6 +453,70 @@ export function CadTemplateModal({
                   </label>
                 </div>
 
+                <div className="text-[11px] text-slate-600 leading-relaxed space-y-0.5">
+                  {template.frameRect ? (
+                    <div>
+                      <span className="font-semibold text-emerald-700">✓ Nhận diện viền khung bản vẽ</span>{' '}
+                      {Math.round(template.frameRect.w)} × {Math.round(template.frameRect.h)}
+                      {template.drawingArea && (
+                        <>
+                          {' '}· vùng vẽ sơ đồ{' '}
+                          <span className="font-mono">
+                            {Math.round(template.drawingArea.w)} × {Math.round(template.drawingArea.h)}
+                          </span>{' '}
+                          (khung xanh — sơ đồ SLD được đặt gọn trong vùng này)
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div>Không thấy viền khung kín — coi file là góc khung tên.</div>
+                  )}
+                  {(template.vniConvertedCount ?? 0) > 0 && (
+                    <div>
+                      <span className="font-semibold text-emerald-700">✓ Chữ font VNI</span> đã chuyển sang
+                      Unicode ({template.vniConvertedCount} dòng) để hiển thị đúng dấu tiếng Việt.
+                    </div>
+                  )}
+                </div>
+
+                {(template.fields?.length ?? 0) > 0 && (
+                  <div className="pt-1">
+                    <div className="text-xs font-semibold text-slate-700 mb-1">
+                      Ô tự điền nhận diện theo nhãn khung tên (khung vàng trên hình):
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                      {template.fields!.map((fd) => (
+                        <label
+                          key={fd.key}
+                          className="inline-flex items-start gap-2 text-[11px] text-slate-700 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={fd.enabled}
+                            onChange={(e) =>
+                              updateTemplateField({
+                                fields: template.fields!.map((x) =>
+                                  x.key === fd.key ? { ...x, enabled: e.target.checked } : x
+                                ),
+                              })
+                            }
+                            className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-600"
+                          />
+                          <span>
+                            <span className="font-semibold">{CAD_FIELD_LABELS[fd.key]}</span>{' '}
+                            <span className="text-slate-400">— nhãn “{fd.labelText}”</span>
+                            {fd.occupied && (
+                              <span className="block text-amber-700">
+                                Ô đang có sẵn nội dung{fd.enabled ? ' — sẽ thay bằng giá trị tự điền' : ' — giữ nguyên'}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {template.detectedTags.length > 0 && (
                   <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
                     <span className="font-semibold">
@@ -454,7 +553,8 @@ export function CadTemplateModal({
               <code className="font-mono text-slate-800">{'{SHEET_NO}'}</code>,{' '}
               <code className="font-mono text-slate-800">{'{SHEET_TITLE}'}</code>,{' '}
               <code className="font-mono text-slate-800">{'{DATE}'}</code>, phần mềm
-              sẽ tự động điền đúng số tờ &amp; tên tủ DB cho từng bản vẽ.
+              sẽ tự động điền đúng số tờ &amp; tên tủ DB cho từng bản vẽ. Khung tên chỉ có nhãn cố định
+              (TÊN BẢN VẼ, DRAWING No, DỰ ÁN, DATE...) cũng được nhận diện để điền giá trị vào ô tương ứng.
             </div>
           </div>
         </div>

@@ -26,6 +26,7 @@ import {
   loadSavedCadTemplate,
   resolveCadTemplateText,
 } from './cadTitleBlockParser';
+import { resolveCadFieldValue } from './cadTitleBlockParser';
 import { measureSubtreeLeaves } from './sldLayout';
 import { SldPdfSheet, SldSheetPlan, planSldPdfSheets } from './sldPdfPagination';
 import { ensureProjectSubstations } from './treeHelpers';
@@ -573,8 +574,9 @@ export function buildSldDxfString(
   // Chuyển hệ tọa độ bản vẽ cục bộ (Y hướng xuống) -> AutoCAD Modelspace (Y hướng lên)
   const cx = (svgX: number) =>
     Number((activeSheetOffsetX + svgX).toFixed(2));
-  const cy = (svgY: number) =>
-    Number((activeFrameH - MARGIN - TOP_OFFSET - svgY).toFixed(2));
+  /** Mép trên vùng đặt sơ đồ của tờ đang vẽ (CAD Y hướng lên) */
+  let activeContentTopY = uniformFrameH - MARGIN - TOP_OFFSET;
+  const cy = (svgY: number) => Number((activeContentTopY - svgY).toFixed(2));
   const p3 = (svgX: number, svgY: number) => point3d(cx(svgX), cy(svgY), 0);
 
   const addLine = (
@@ -687,30 +689,57 @@ export function buildSldDxfString(
 
     addLabel(
       x + 12,
-      y - 5,
+      y - 9,
       8.5,
-      `${type} ${inA}A (${icuKa}kA)`,
+      `${type} ${inA}A`,
       LAYER_BREAKER,
       MTextAttachmentPoint.MiddleLeft,
       0,
       col
     );
-    if (modelHint) {
-      addLabel(
-        x + 12,
-        y + 7,
-        7.5,
-        modelHint,
-        LAYER_TEXT_POWER,
-        MTextAttachmentPoint.MiddleLeft,
-        0,
-        Colors.Red
-      );
-    }
+    addLabel(
+      x + 12,
+      y + 3,
+      7.5,
+      `${icuKa}kA${modelHint ? ` · ${modelHint}` : ''}`,
+      LAYER_TEXT_POWER,
+      MTextAttachmentPoint.MiddleLeft
+    );
+  };
+
+  /** Chữ viết dọc theo tuyến cáp (đọc từ dưới lên), canh giữa tại svgY */
+  const addVerticalLabel = (
+    svgX: number,
+    svgY: number,
+    height: number,
+    value: string,
+    layerName: string,
+    colorNumber?: number
+  ) => {
+    dxf.addMText(p3(svgX, svgY), height, value, {
+      layerName,
+      attachmentPoint: MTextAttachmentPoint.MiddleCenter,
+      drawingDirection: MTextDrawingDirection.LeftToRight,
+      rotation: 90,
+      colorNumber,
+    });
+  };
+
+  /** Ký hiệu nối đất PE tại đầu thanh cái tủ */
+  const drawPeSymbol = (x: number, busY: number) => {
+    addLine(x, busY, x, busY + 12, LAYER_EQUIPMENT, 0, Colors.Green);
+    addLine(x - 8, busY + 12, x + 8, busY + 12, LAYER_EQUIPMENT, 0, Colors.Green);
+    addLine(x - 5, busY + 16, x + 5, busY + 16, LAYER_EQUIPMENT, 0, Colors.Green);
+    addLine(x - 2, busY + 20, x + 2, busY + 20, LAYER_EQUIPMENT, 0, Colors.Green);
+    addLabel(x, busY + 29, 7.5, 'PE', LAYER_EQUIPMENT, MTextAttachmentPoint.MiddleCenter, 0, Colors.Green);
   };
 
   // Vẽ nhánh DB và Phụ tải đệ quy (dùng cho bản vẽ chi tiết)
-  const drawBranch = (branch: PositionedDetailBranch, genEnabledInMsb: boolean) => {
+  const drawBranch = (
+    branch: PositionedDetailBranch,
+    genEnabledInMsb: boolean,
+    feederNo?: number
+  ) => {
     const { node, x, parentBusY } = branch;
     const res = calc.nodesById[node.id];
     if (!res) return;
@@ -723,7 +752,13 @@ export function buildSldDxfString(
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
     const cableBottomY =
-      isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 170;
+      isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 200;
+    const upsOnFeeder = isSubPanelKind(node.kind) && !!res.ups?.enabled;
+    const cableTextX = upsOnFeeder ? x + 78 : x + 14;
+    const cableTextMidY = upsOnFeeder
+      ? (cableTopY + cableBottomY - 58) / 2
+      : (cableTopY + cableBottomY) / 2;
+    const brandShort = res.breakerBrandLabel.split(' ')[0];
 
     const hasChildren = branch.children.length > 0;
     const childMinX = hasChildren
@@ -732,6 +767,18 @@ export function buildSldDxfString(
     const childMaxX = hasChildren
       ? Math.max(...branch.children.map((c) => c.x)) + 40
       : x + 65;
+
+    // Số thứ tự lộ ra tại thanh cái
+    if (feederNo !== undefined) {
+      addLabel(
+        x - 7,
+        parentBusY + 12,
+        8.5,
+        String(feederNo),
+        LAYER_TEXT_POWER,
+        MTextAttachmentPoint.MiddleRight
+      );
+    }
 
     // Dây từ thanh cái xuống CB
     addLine(x, parentBusY, x, breakerY - 18, LAYER_CABLE, 1.6);
@@ -744,7 +791,7 @@ export function buildSldDxfString(
       res.selectedBreakerIcuKa,
       res.selectedBreakerType,
       res.status,
-      `${res.breakerBrandLabel} - ${res.equipmentSeries}`
+      brandShort
     );
 
     // Tuyến cáp xuống tủ / tải
@@ -757,34 +804,29 @@ export function buildSldDxfString(
       isSubPanelKind(node.kind) ? 2.2 : 1.5
     );
 
-    // Nhãn cáp, Iz & Ống/Thang cáp
-    const cableLabelShift = res.ups?.enabled ? -10 : 0;
-    addLabel(
-      x + 8,
-      cableTopY + 21 + cableLabelShift,
-      8.0,
-      res.cableLabel,
-      LAYER_CABLE,
-      MTextAttachmentPoint.MiddleLeft
+    // Nhãn cáp viết dọc theo tuyến: loại cáp / PE · L · Iz / ống-thang cáp
+    addVerticalLabel(cableTextX - 3, cableTextMidY, 8.0, res.cableLabel, LAYER_CABLE);
+    addVerticalLabel(
+      cableTextX + 9,
+      cableTextMidY,
+      7.6,
+      `PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A`,
+      LAYER_CABLE
     );
-    addLabel(
-      x + 8,
-      cableTopY + 33 + cableLabelShift,
-      8.0,
-      `L=${node.cable.lengthM}m | Iz=${res.correctedAmpacityA}A`,
-      LAYER_CABLE,
-      MTextAttachmentPoint.MiddleLeft
-    );
-    addLabel(
-      x + 8,
-      cableTopY + 45 + cableLabelShift,
-      7.4,
-      res.raceway.kind !== 'NONE'
-        ? `${res.raceway.sizeLabel} (${res.raceway.fillPercent}%)`
-        : res.raceway.sizeLabel,
-      LAYER_CABLE,
-      MTextAttachmentPoint.MiddleLeft
-    );
+    if (res.raceway.kind !== 'NONE') {
+      addVerticalLabel(
+        cableTextX + 20,
+        cableTextMidY,
+        7.2,
+        `${res.raceway.shortLabel} (${res.raceway.fillPercent}%)`,
+        LAYER_CABLE,
+        res.raceway.status === 'FAIL'
+          ? Colors.Red
+          : res.raceway.status === 'WARNING'
+            ? Colors.Yellow
+            : undefined
+      );
+    }
 
     // Bộ lưu điện UPS dự phòng (nếu tủ DB nhánh con có trang bị UPS)
     if (isSubPanelKind(node.kind) && res.ups?.enabled) {
@@ -891,6 +933,7 @@ export function buildSldDxfString(
         LAYER_BUSBAR,
         3.8
       );
+      drawPeSymbol(childMinX + 10, parentBusY + 250);
     } else {
       // Ký hiệu Động cơ (M) hoặc Phụ tải tam giác
       if (node.category === 'MOTOR' || node.category === 'FIRE_PUMP') {
@@ -911,9 +954,9 @@ export function buildSldDxfString(
       } else {
         addPolyline(
           [
-            [x - 10, cableBottomY + 4],
-            [x + 10, cableBottomY + 4],
-            [x, cableBottomY + 24],
+            [x - 12, cableBottomY],
+            [x + 12, cableBottomY],
+            [x, cableBottomY + 22],
           ],
           LAYER_EQUIPMENT,
           1.6,
@@ -978,9 +1021,9 @@ export function buildSldDxfString(
       );
     }
 
-    for (const child of branch.children) {
-      drawBranch(child, genEnabledInMsb);
-    }
+    branch.children.forEach((child, i) => {
+      drawBranch(child, genEnabledInMsb, i + 1);
+    });
   };
 
   // Vẽ nguồn dự phòng (MPĐ + Tủ hòa + ATS) cho từng tủ MSB trên bản vẽ Tổng quan
@@ -1349,7 +1392,29 @@ export function buildSldDxfString(
     const tx = (px: number) => Number((anchorX + px * scale).toFixed(2));
     const ty = (py: number) => Number((anchorY + py * scale).toFixed(2));
 
-    for (const prim of tpl.primitives) {
+    // Ô tự điền đang bật: ẩn chữ cũ trong ô (nếu điền đè) rồi ghi giá trị mới
+    const activeFields = (tpl.fields ?? []).filter((fd) => fd.enabled);
+    const hiddenIdx = new Set<number>();
+    for (const fd of activeFields) for (const i of fd.occupiedBy ?? []) hiddenIdx.add(i);
+    for (const fd of activeFields) {
+      const value = resolveCadFieldValue(fd.key, stampCtx);
+      if (!value) continue;
+      dxf.addMText(
+        point3d(tx(fd.x), ty(fd.y), 0),
+        Math.max(1.8, fd.height * scale),
+        value,
+        {
+          layerName: LAYER_CUSTOM_TB,
+          attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+          drawingDirection: MTextDrawingDirection.LeftToRight,
+          width: fd.maxWidth * scale,
+        }
+      );
+    }
+
+    for (let primIdx = 0; primIdx < tpl.primitives.length; primIdx++) {
+      const prim = tpl.primitives[primIdx];
+      if (hiddenIdx.has(primIdx)) continue;
       if (prim.kind === 'LINE') {
         dxf.addLine(
           point3d(tx(prim.x1), ty(prim.y1), 0),
@@ -1492,8 +1557,11 @@ export function buildSldDxfString(
       stampCustomCadTemplate(activeTemplate, offsetX, offsetY, tplScale, stampCtx);
 
       if (activeTemplate.stampSheetBadge) {
+        const da = activeTemplate.drawingArea;
+        const badgeX = da ? offsetX + da.x * tplScale + MARGIN * 0.5 : originX + MARGIN;
+        const badgeY = da ? offsetY + (da.y + da.h) * tplScale - 30 : frameH - 46;
         dxf.addMText(
-          point3d(originX + MARGIN, frameH - 46, 0),
+          point3d(badgeX, badgeY, 0),
           12.0,
           `[${sheetCode}/${totalCode}] ${sheet.title.toUpperCase()}`,
           {
@@ -1699,21 +1767,28 @@ export function buildSldDxfString(
     ) {
       const tplW = Math.max(1, activeTemplate.bounds.width);
       const tplH = Math.max(1, activeTemplate.bounds.height);
-      const reqW = Math.max(1500, Math.ceil(cs.contentWidth + MARGIN * 2));
-      const reqH = Math.max(
-        1060,
-        Math.ceil(cs.contentHeight + MARGIN + TOP_OFFSET + 235)
-      );
-      const scale = Math.max(reqW / tplW, reqH / tplH);
+      // Vùng vẽ khả dụng của khung (trừ viền & dải khung tên); không có thì dùng cả khung
+      const da = activeTemplate.drawingArea ?? { x: 0, y: 0, w: tplW, h: tplH };
+      const reqW = Math.ceil(cs.contentWidth + MARGIN * 2);
+      const reqH = Math.ceil(cs.contentHeight + MARGIN * 2 + TOP_OFFSET + 40);
+      const scale = Math.max(reqW / da.w, reqH / da.h, 1500 / tplW, 1060 / tplH);
       frameW = Math.ceil(tplW * scale);
       frameH = Math.ceil(tplH * scale);
+      // Đặt sơ đồ giữa vùng vẽ (gốc khung trùng gốc tờ vì tỷ lệ khung = tỷ lệ tờ)
+      const daLeft = currentSheetOriginX + da.x * scale;
+      const daTop = (da.y + da.h) * scale;
+      activeFrameH = frameH;
+      if (frameH > maxFrameHSeen) maxFrameHSeen = frameH;
+      activeSheetOffsetX = daLeft + Math.max(MARGIN, Math.round((da.w * scale - cs.contentWidth) / 2));
+      activeContentTopY = daTop - MARGIN - TOP_OFFSET;
+    } else {
+      activeFrameH = frameH;
+      if (frameH > maxFrameHSeen) maxFrameHSeen = frameH;
+      activeSheetOffsetX =
+        currentSheetOriginX +
+        Math.max(MARGIN, Math.round((frameW - cs.contentWidth) / 2));
+      activeContentTopY = frameH - MARGIN - TOP_OFFSET;
     }
-
-    activeFrameH = frameH;
-    if (frameH > maxFrameHSeen) maxFrameHSeen = frameH;
-    activeSheetOffsetX =
-      currentSheetOriginX +
-      Math.max(MARGIN, Math.round((frameW - cs.contentWidth) / 2));
 
     drawSheetFrameAndTitleBlock(cs.sheet, currentSheetOriginX, frameW, frameH);
 
@@ -2436,10 +2511,11 @@ export function buildSldDxfString(
         // Thanh cái tủ DB
         addLine(dbCenterX, dbCardTopY + 62, dbCenterX, dbBusY, LAYER_BUSBAR, 2.8);
         addLine(busLeft, dbBusY, busRight, dbBusY, LAYER_BUSBAR, 4.6);
+        drawPeSymbol(busLeft + 10, dbBusY);
 
         // Toàn bộ các lộ tải & tủ nhánh thuộc DB (trong slice hiện tại)
         for (const br of positionedBranches) {
-          drawBranch(br, msbCalc.generator.enabled);
+          drawBranch(br, msbCalc.generator.enabled, db.children.indexOf(br.node) + 1);
         }
 
         // Đường phân cách nét đứt khi dàn chung 2 tủ DB nhỏ (< 6 lộ) trên cùng 1 bản vẽ
@@ -2484,10 +2560,11 @@ export function buildSldDxfString(
       );
       addLine(busLeft + 170, 78, busLeft + 170, msbBusY, LAYER_BUSBAR, 3.0);
       addLine(busLeft, msbBusY, busRight, msbBusY, LAYER_BUSBAR, 4.8);
+      drawPeSymbol(busLeft + 10, msbBusY);
 
-      for (const br of branches) {
-        drawBranch(br, msbCalc.generator.enabled);
-      }
+      branches.forEach((br, i) => {
+        drawBranch(br, msbCalc.generator.enabled, i + 1);
+      });
     }
 
     currentSheetOriginX += frameW + SHEET_GAP;

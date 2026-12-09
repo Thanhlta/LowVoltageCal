@@ -1,10 +1,20 @@
 import { DwgDatabase, Dwg_File_Type, LibreDwg } from '@mlightcad/libredwg-web';
 import DxfParser from 'dxf-parser';
 import {
+  CadFieldKey,
   CadPlacementMode,
   CadPrimitive,
   CadTitleBlockTemplate,
 } from '../types/cadTemplate';
+import {
+  analyzeFrame,
+  cropToRect,
+  decodeVni,
+  detectLabelFields,
+  isVniFontName,
+  looksLikeVni,
+  shiftRect,
+} from './cadTitleBlockAnalysis';
 
 const STORAGE_KEY_CAD_TEMPLATE = 'hathecalc_cad_template_v1';
 const MAX_PRIMITIVES_LIMIT = 8000;
@@ -87,7 +97,8 @@ export function cleanAutoCadText(raw: string | undefined | null): string {
     .replace(/%%[cC]/g, 'Ø')
     .replace(/%%[dD]/g, '°')
     .replace(/%%[pP]/g, '±')
-    .replace(/\\[pP]/g, '\n')
+    .replace(/\\P/g, '\n')
+    .replace(/\\p[^;]*;/g, '')
     .replace(/\\~/g, ' ')
     .replace(/\\\{/g, '{')
     .replace(/\\\}/g, '}')
@@ -117,6 +128,27 @@ export function cleanAutoCadText(raw: string | undefined | null): string {
   );
 
   return txt.replace(/\r/g, '').trim();
+}
+
+/** Đếm số dòng chữ đã chuyển VNI → Unicode trong lần đọc hiện tại */
+let vniCounter = 0;
+
+/**
+ * Làm sạch chữ AutoCAD và chuyển VNI → Unicode khi font của chữ thuộc bộ VNI
+ * (hoặc khi không rõ font mà chuỗi có dạng mã VNI).
+ */
+function cleanCadTextWithFont(raw: string | undefined | null, fontIsVni: boolean | undefined): string {
+  const rawStr = String(raw ?? '');
+  const inlineVni = /\\f[^;|]*vni/i.test(rawStr) || /\\f[^;|]*\bV(HELV|TIME|ARI)/i.test(rawStr);
+  const clean = cleanAutoCadText(rawStr);
+  const shouldDecode =
+    fontIsVni === true || inlineVni || (fontIsVni === undefined && looksLikeVni(clean));
+  if (shouldDecode) {
+    const decoded = decodeVni(clean);
+    if (decoded !== clean) vniCounter++;
+    return decoded;
+  }
+  return clean;
 }
 
 function normalizeColorIndex(colorIndex: unknown): number | undefined {
@@ -159,6 +191,21 @@ function extractPrimitivesFromDwgDb(db: DwgDatabase): {
     });
   }
 
+  // Kiểu chữ → font VNI?
+  const styleVni = new Map<string, boolean>();
+  for (const st of (db.tables as any)?.STYLE?.entries ?? []) {
+    if (!st?.name) continue;
+    styleVni.set(
+      String(st.name).toUpperCase(),
+      isVniFontName(st.font) || isVniFontName(st.bigFont) || isVniFontName(st.name)
+    );
+  }
+  const fontVniOf = (ent: any): boolean | undefined => {
+    const name = ent?.styleName ?? ent?.text?.styleName;
+    if (!name) return undefined;
+    return styleVni.get(String(name).toUpperCase());
+  };
+
   const allEntities = Array.isArray(db.entities) ? db.entities : [];
   const modelEntities = allEntities.filter((e: any) => !e?.isInPaperSpace);
   const paperEntities = allEntities.filter((e: any) => Boolean(e?.isInPaperSpace));
@@ -195,7 +242,8 @@ function extractPrimitivesFromDwgDb(db: DwgDatabase): {
     }
 
     if (type === 'LWPOLYLINE' && Array.isArray(ent.vertices) && ent.vertices.length >= 2) {
-      const closed = (Number(ent.flag ?? 0) & 1) === 1;
+      // DWG lưu cờ kín của LWPOLYLINE ở bit 512 (DXF là bit 1)
+      const closed = (Number(ent.flag ?? 0) & (1 | 512)) !== 0;
       const pts = ent.vertices.map((v: any) => {
         const tp = applyMatrix(mat, v.x ?? 0, v.y ?? 0);
         return {
@@ -291,7 +339,7 @@ function extractPrimitivesFromDwgDb(db: DwgDatabase): {
     }
 
     if (type === 'TEXT') {
-      const clean = cleanAutoCadText(ent.text);
+      const clean = cleanCadTextWithFont(ent.text, fontVniOf(ent));
       if (!clean) return;
       const halign = Number(ent.halign ?? 0);
       const valign = Number(ent.valign ?? 0);
@@ -317,7 +365,7 @@ function extractPrimitivesFromDwgDb(db: DwgDatabase): {
     }
 
     if (type === 'MTEXT') {
-      const clean = cleanAutoCadText(ent.text);
+      const clean = cleanCadTextWithFont(ent.text, fontVniOf(ent));
       if (!clean) return;
       const rawPt = ent.insertionPoint;
       if (!rawPt) return;
@@ -400,7 +448,7 @@ function extractPrimitivesFromDwgDb(db: DwgDatabase): {
         for (const attr of ent.attribs) {
           if (!attr || attr.isVisible === false) continue;
           const tBase = attr.text;
-          const clean = cleanAutoCadText(tBase?.text ?? attr.mtext?.text);
+          const clean = cleanCadTextWithFont(tBase?.text ?? attr.mtext?.text, fontVniOf(tBase ?? attr));
           if (!clean) continue;
           const halign = Number(tBase?.halign ?? 0);
           const valign = Number(tBase?.valign ?? 0);
@@ -437,7 +485,7 @@ function extractPrimitivesFromDwgDb(db: DwgDatabase): {
     }
 
     if (type === 'ATTDEF') {
-      const clean = cleanAutoCadText(ent.text?.text ?? ent.defaultValue);
+      const clean = cleanCadTextWithFont(ent.text?.text ?? ent.defaultValue, fontVniOf(ent));
       if (!clean) return;
       const rawPt = ent.text?.startPoint ?? ent.alignmentPoint;
       if (!rawPt) return;
@@ -594,7 +642,7 @@ function extractPrimitivesFromDxfString(dxfText: string): {
     }
 
     if (type === 'TEXT') {
-      const clean = cleanAutoCadText(ent.text);
+      const clean = cleanCadTextWithFont(ent.text, undefined);
       if (!clean) return;
       const halign = Number(ent.halign ?? 0);
       const valign = Number(ent.valign ?? 0);
@@ -622,7 +670,7 @@ function extractPrimitivesFromDxfString(dxfText: string): {
     }
 
     if (type === 'MTEXT') {
-      const clean = cleanAutoCadText(ent.text);
+      const clean = cleanCadTextWithFont(ent.text, undefined);
       if (!clean) return;
       const rawPt = ent.position;
       if (!rawPt) return;
@@ -782,6 +830,38 @@ function normalizeBoundsAndDetectMode(
     };
   });
 
+  // Nhận diện viền khung bản vẽ: nếu có → cắt bỏ đối tượng ngoài khung, gốc tọa độ = góc khung
+  const rawAnalysis = analyzeFrame(shifted, width, height);
+  if (rawAnalysis.frameRect) {
+    const fr = rawAnalysis.frameRect;
+    const cropped = cropToRect(shifted, fr);
+    const frAnalysis = {
+      frameRect: shiftRect(fr, -fr.x, -fr.y),
+      titleBlockRect: shiftRect(rawAnalysis.titleBlockRect, -fr.x, -fr.y),
+      drawingArea: shiftRect(rawAnalysis.drawingArea, -fr.x, -fr.y),
+    };
+    const croppedTexts = cropped.filter(
+      (p): p is Extract<CadPrimitive, { kind: 'TEXT' }> => p.kind === 'TEXT'
+    );
+    return buildTemplate({
+      fileName,
+      sourceFormat,
+      blockCount,
+      placementMode: 'FULL_FRAME',
+      bounds: {
+        minX: minX + fr.x,
+        minY: minY + fr.y,
+        maxX: minX + fr.x + fr.w,
+        maxY: minY + fr.y + fr.h,
+        width: fr.w,
+        height: fr.h,
+      },
+      primitives: cropped,
+      textPrims: croppedTexts,
+      analysis: frAnalysis,
+    });
+  }
+
   // Tự động nhận diện chế độ: Khung bản vẽ trọn bộ (A4/A3/A2/A1) vs Chỉ góc khung tên
   const aspect = width / height;
   const textPrims = shifted.filter(
@@ -817,8 +897,30 @@ function normalizeBoundsAndDetectMode(
     placementMode = 'FULL_FRAME';
   }
 
+  return buildTemplate({
+    fileName,
+    sourceFormat,
+    blockCount,
+    placementMode,
+    bounds: { minX, minY, maxX, maxY, width, height },
+    primitives: shifted,
+    textPrims,
+    analysis: {},
+  });
+}
+
+function buildTemplate(args: {
+  fileName: string;
+  sourceFormat: 'DWG' | 'DXF';
+  blockCount: number;
+  placementMode: CadPlacementMode;
+  bounds: CadTitleBlockTemplate['bounds'];
+  primitives: CadPrimitive[];
+  textPrims: Array<Extract<CadPrimitive, { kind: 'TEXT' }>>;
+  analysis: Pick<CadTitleBlockTemplate, 'frameRect' | 'titleBlockRect' | 'drawingArea'>;
+}): CadTitleBlockTemplate {
   const tagSet = new Set<string>();
-  for (const t of textPrims) {
+  for (const t of args.textPrims) {
     if (t.attribTag) tagSet.add(t.attribTag.toUpperCase());
     const matches = t.text.match(/\{\{?([A-Za-z0-9_]+)\}?\}/g);
     if (matches) {
@@ -827,22 +929,26 @@ function normalizeBoundsAndDetectMode(
       }
     }
   }
+  const fields = detectLabelFields(args.primitives, args.analysis, args.bounds);
 
   return {
     id: `cad-tpl-${Date.now()}`,
-    fileName,
-    sourceFormat,
+    fileName: args.fileName,
+    sourceFormat: args.sourceFormat,
     uploadedAt: new Date().toISOString(),
-    placementMode,
+    placementMode: args.placementMode,
     enabled: true,
     stampSheetBadge: true,
-    bounds: { minX, minY, maxX, maxY, width, height },
-    primitives: shifted,
+    bounds: args.bounds,
+    primitives: args.primitives,
     detectedTags: Array.from(tagSet),
+    ...args.analysis,
+    fields,
+    vniConvertedCount: vniCounter,
     stats: {
-      entityCount: shifted.length,
-      blockCount,
-      textCount: textPrims.length,
+      entityCount: args.primitives.length,
+      blockCount: args.blockCount,
+      textCount: args.textPrims.length,
     },
   };
 }
@@ -863,6 +969,7 @@ export async function parseCadTitleBlockBuffer(
   fileName: string,
   wasmDir = '/wasm'
 ): Promise<CadTitleBlockTemplate> {
+  vniCounter = 0;
   const lower = fileName.toLowerCase();
   const isDxf = lower.endsWith('.dxf');
   const sourceFormat: 'DWG' | 'DXF' = isDxf ? 'DXF' : 'DWG';
@@ -989,6 +1096,30 @@ export function resolveCadTemplateText(
   }
 
   return out;
+}
+
+/** Giá trị điền vào ô nhãn khung tên (khung không dùng Attribute) */
+export function resolveCadFieldValue(key: CadFieldKey, ctx: CadTextStampContext): string {
+  switch (key) {
+    case 'SHEET_TITLE':
+      return ctx.sheetTitle.toUpperCase();
+    case 'SHEET_NO':
+      return `${ctx.sheetCode}/${ctx.totalCode}`;
+    case 'PROJECT':
+      return ctx.projectName.toUpperCase();
+    case 'ITEM':
+      return 'HỆ THỐNG ĐIỆN HẠ THẾ';
+    case 'OWNER':
+      return ctx.clientName && ctx.clientName !== '—' ? ctx.clientName.toUpperCase() : '';
+    case 'DATE':
+      return ctx.exportDate;
+    case 'SCALE':
+      return 'NTS';
+    case 'DESIGNER':
+      return ctx.engineer;
+    default:
+      return '';
+  }
 }
 
 export function loadSavedCadTemplate(): CadTitleBlockTemplate | null {
