@@ -16,6 +16,10 @@ import {
 } from '../types/electrical';
 import { ensureProjectSubstations } from './treeHelpers';
 
+/** Màu nền dòng được cấp từ máy phát trong bảng tính Excel */
+export const GEN_FED_PANEL_FILL = 'FFFED7AA';
+export const GEN_FED_LOAD_FILL = 'FFFFEDD5';
+
 export interface ExcelColumnSpec {
   key: string;
   header: string;
@@ -1755,8 +1759,9 @@ export async function exportProjectToXlsx(
     const r = ws2.getRow(7 + idx);
     r.height = 22;
     const isPanel = isPanelKind(row.kind);
-    const kindLabel =
-      NODE_KIND_LABEL[row.kind];
+    const kindLabel = row.fedByGenerator
+      ? `${NODE_KIND_LABEL[row.kind]} (MPĐ)`
+      : NODE_KIND_LABEL[row.kind];
     const statusLabel =
       row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
     const racewayText =
@@ -1798,7 +1803,16 @@ export async function exportProjectToXlsx(
       cell.border = THIN_BORDER;
 
       const isStatusCol = cIdx === 24;
-      let fillArgb = isPanel ? 'FFF1F5F9' : idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
+      // Tủ / phụ tải được cấp từ máy phát khi mất lưới → nền cam (tủ đậm hơn phụ tải)
+      let fillArgb = row.fedByGenerator
+        ? isPanel
+          ? GEN_FED_PANEL_FILL
+          : GEN_FED_LOAD_FILL
+        : isPanel
+          ? 'FFF1F5F9'
+          : idx % 2 === 1
+            ? 'FFF8FAFC'
+            : 'FFFFFFFF';
       let textArgb = 'FF0F172A';
 
       if (isStatusCol) {
@@ -1839,6 +1853,22 @@ export async function exportProjectToXlsx(
       }
     });
   });
+
+  // Chú thích màu dưới bảng
+  if (calc.orderedNodes.some((n) => n.fedByGenerator)) {
+    const legendRowIdx = 7 + calc.orderedNodes.length + 1;
+    const swatchPanel = ws2.getCell(legendRowIdx, 2);
+    swatchPanel.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GEN_FED_PANEL_FILL } };
+    swatchPanel.border = THIN_BORDER;
+    const swatchLoad = ws2.getCell(legendRowIdx + 1, 2);
+    swatchLoad.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GEN_FED_LOAD_FILL } };
+    swatchLoad.border = THIN_BORDER;
+    const t1 = ws2.getCell(legendRowIdx, 3);
+    t1.value = 'Tủ điện được cấp nguồn từ máy phát điện (MPĐ) khi mất điện lưới';
+    const t2 = ws2.getCell(legendRowIdx + 1, 3);
+    t2.value = 'Phụ tải được cấp nguồn từ máy phát điện (MPĐ) khi mất điện lưới';
+    [t1, t2].forEach((t) => (t.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF7C2D12' } }));
+  }
 
   const safeName = project.name
     .toLowerCase()

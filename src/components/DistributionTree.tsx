@@ -225,8 +225,7 @@ export function DistributionTree({
                   <span>{res.activePowerKw.toFixed(1)}kW</span>
                   <span aria-hidden="true">·</span>
                   <span>{res.designCurrentA.toFixed(0)}A</span>
-                  {(node.priorityLoad || node.category === 'FIRE_PUMP') &&
-                    genEnabledInMsb && (
+                  {res.fedByGenerator && node.kind !== 'MSB' && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="text-red-700 font-semibold">MPĐ</span>

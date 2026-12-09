@@ -332,6 +332,11 @@ export interface CalculatedNodeResult {
    * Nguồn: (2·Z1 + Z0)/3 (MBA Dyn: Z0 ≈ Z1); mỗi đoạn cáp: 1.15 × (R_pha + R_PE) ở nhiệt độ làm việc, X = 2·X_pha.
    */
   loopImpedance: { rOhm: number; xOhm: number; zOhm: number };
+  /**
+   * Được cấp điện từ máy phát khi mất lưới: MSB ở chế độ cấp toàn bộ tải,
+   * hoặc nút/tủ cha được đánh dấu ưu tiên (kể cả bơm PCCC) ở chế độ tải ưu tiên.
+   */
+  fedByGenerator?: boolean;
   /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
   upstreamIk3Ka: number;
   /** Ngắn mạch 3 pha tại cuối đoạn cáp / thanh cái nút này */

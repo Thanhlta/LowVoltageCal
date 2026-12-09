@@ -1784,6 +1784,34 @@ function computeGeneratorForMsb(params: {
 /**
  * Hàm tính toán toàn hệ thống điện hạ thế 22kV/0.4kV (Hỗ trợ nhiều Trạm BA & nhiều Tủ MSB)
  */
+/** Nút được ưu tiên cấp từ máy phát: tự đánh dấu "Phụ tải ưu tiên" hoặc là bơm PCCC */
+export function isPriorityNode(node: DistributionNode): boolean {
+  return node.priorityLoad === true || node.category === 'FIRE_PUMP';
+}
+
+/**
+ * Đánh dấu fedByGenerator cho từng nút của 1 MSB:
+ * - Máy phát tắt → không nút nào.
+ * - Chế độ cấp toàn bộ tải (ALL_LOADS) → MSB và mọi nút bên dưới.
+ * - Chế độ tải ưu tiên (PRIORITY_ONLY) → nút ưu tiên và toàn bộ nút con của nó
+ *   (một tủ được đánh dấu ưu tiên thì cả tủ chuyển sang nguồn máy phát qua ATS).
+ */
+export function markGeneratorFedNodes(
+  rootMsb: DistributionNode,
+  genConfig: GeneratorConfig | undefined,
+  nodesById: Record<string, CalculatedNodeResult>
+): void {
+  const enabled = !!genConfig?.enabled;
+  const allLoads = genConfig?.operationMode === 'ALL_LOADS';
+  const walk = (node: DistributionNode, inherited: boolean, isRoot: boolean) => {
+    const fed = enabled && (allLoads || inherited || (!isRoot && isPriorityNode(node)));
+    const res = nodesById[node.id];
+    if (res) res.fedByGenerator = fed;
+    for (const ch of node.children) walk(ch, fed && !isRoot, false);
+  };
+  walk(rootMsb, false, true);
+}
+
 export function calculateSystem(project: Project): SystemCalculationResult {
   const { settings } = project;
   const substations = getNormalizedSubstations(project);
@@ -2005,6 +2033,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         cableLengthM: 18,
         autoSelect: true,
       };
+
+      markGeneratorFedNodes(rootMsb, genConfig, msbNodesById);
 
       const genCalc = computeGeneratorForMsb({
         genConfig,
