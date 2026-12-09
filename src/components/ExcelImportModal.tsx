@@ -244,7 +244,7 @@ export function ExcelImportModal({
                           Đã đọc file: <span className="font-mono">{fileName}</span>
                         </div>
                         <div className="text-xs text-slate-600 font-mono tabular-nums mt-0.5">
-                          {parseResult.dbCount} tủ nhánh DB · {parseResult.loadCount}{' '}
+                          {parseResult.mdbCount > 0 ? `${parseResult.mdbCount} tủ MDB · ` : ''}{parseResult.dbCount} tủ nhánh DB · {parseResult.loadCount}{' '}
                           lộ phụ tải · Tổng công suất đặt:{' '}
                           <strong className="text-slate-900">
                             {parseResult.totalInstalledKw} kW
@@ -360,11 +360,22 @@ export function ExcelImportModal({
                           <tr
                             key={i}
                             className={
-                              r.kind === 'DB' ? 'bg-slate-50/70 font-medium' : ''
+                              r.kind !== 'LOAD' ? 'bg-slate-50/70 font-medium' : ''
                             }
                           >
-                            <td className="py-1.5 px-2.5 font-mono text-slate-500">
-                              {r.parentCode}
+                            <td
+                              className={`py-1.5 px-2.5 font-mono ${
+                                r.parentSource === 'inferred' ? 'text-amber-700' : 'text-slate-500'
+                              }`}
+                              title={
+                                r.parentSource === 'inferred'
+                                  ? 'Không ghi tủ cấp nguồn — tự gắn vào tủ gần nhất phía trên'
+                                  : r.parentSource === 'default'
+                                    ? 'Nối thẳng vào MSB'
+                                    : 'Theo cột Tủ cấp nguồn trong file'
+                              }
+                            >
+                              {r.parentSource === 'inferred' ? `↑ ${r.parentCode}` : r.parentCode}
                             </td>
                             <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-800">
                               {r.code}

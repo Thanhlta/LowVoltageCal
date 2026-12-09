@@ -1,4 +1,4 @@
-import { isPanelKind, NODE_KIND_LABEL } from './nodeKind';
+import { ALLOWED_CHILD_KINDS, isPanelKind, NODE_KIND_LABEL } from './nodeKind';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { DEFAULT_BREAKER, DEFAULT_CABLE } from '../data/presets';
@@ -29,8 +29,8 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     key: 'parentCode',
     header: 'Tủ cấp nguồn',
     required: false,
-    example: 'MSB-01 hoặc DB-SX',
-    description: 'Mã tủ cha cấp điện (mặc định nối thẳng vào MSB-01)',
+    example: 'MSB-01, MDB-01 hoặc DB-SX',
+    description: 'Mã tủ cha cấp điện. Để trống → gắn vào tủ gần nhất phía trên (phụ tải → DB/MDB, DB → MDB, MDB → MSB); ghi MSB → nối thẳng MSB',
   },
   {
     key: 'code',
@@ -50,8 +50,8 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     key: 'kind',
     header: 'Loại',
     required: false,
-    example: 'DB hoặc LOAD',
-    description: 'DB = Tủ phân phối nhánh; LOAD = Phụ tải (mặc định LOAD)',
+    example: 'MDB, DB hoặc LOAD',
+    description: 'MDB = Tủ phân phối chính; DB = Tủ phân phối nhánh; LOAD = Phụ tải. Để trống → nhận theo tiền tố mã (MDB-/DB-), P đặt = 0 → DB, còn lại LOAD',
   },
   {
     key: 'category',
@@ -146,12 +146,21 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
   },
 ];
 
+export type ExcelRowKind = 'MSB' | 'MDB' | 'DB' | 'LOAD';
+
 export interface ParsedExcelRow {
+  /** Số dòng trong sheet (đếm từ 1) */
   rowIndex: number;
+  /** Giá trị gốc cột "Tủ cấp nguồn" (có thể rỗng) */
+  parentCodeRaw: string;
+  /** Mã tủ cha sau khi dựng cây */
   parentCode: string;
+  /** explicit = ghi trong file · inferred = lấy tủ gần nhất phía trên · default = nối thẳng MSB */
+  parentSource: 'explicit' | 'inferred' | 'default';
   code: string;
   name: string;
-  kind: 'DB' | 'LOAD';
+  /** MSB = dòng khai báo tủ tổng (chỉ dùng làm mã gốc, không tạo nút) */
+  kind: ExcelRowKind;
   category: LoadCategory;
   phase: PhaseConfig;
   ratedPowerKw: number;
@@ -172,6 +181,7 @@ export interface ExcelParseResult {
   rows: ParsedExcelRow[];
   childrenTree: DistributionNode[];
   warnings: string[];
+  mdbCount: number;
   dbCount: number;
   loadCount: number;
   totalInstalledKw: number;
@@ -324,10 +334,11 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   });
 
   const sampleRows = [
-    ['MSB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2],
+    ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.85, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2],
+    ['MDB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2],
     ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25],
-    ['DB-SX1', 'F1.2', 'Máy nén khí trục vít 55kW', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25],
-    ['MSB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2],
+    ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25],
+    ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2],
     ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25],
     ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2],
     ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2, 1.2],
@@ -339,7 +350,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   sampleRows.forEach((vals, rowIdx) => {
     const r = ws.getRow(5 + rowIdx);
     r.height = 22;
-    const isDb = vals[3] === 'DB';
+    const isDb = vals[3] === 'DB' || vals[3] === 'MDB';
 
     vals.forEach((val, colIdx) => {
       const cell = r.getCell(colIdx + 1);
@@ -379,7 +390,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     ws.getCell(r, 4).dataValidation = {
       type: 'list',
       allowBlank: true,
-      formulae: ['"DB,LOAD"'],
+      formulae: ['"MDB,DB,LOAD"'],
     };
     ws.getCell(r, 5).dataValidation = {
       type: 'list',
@@ -473,6 +484,24 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
 }
 
 /**
+ * Điền giá trị ô gộp (merge) xuống mọi ô trong vùng gộp.
+ * SheetJS chỉ trả giá trị cho ô đầu vùng gộp, các ô còn lại rỗng → cột "Tủ cấp nguồn" gộp nhiều dòng sẽ bị mất.
+ */
+function fillMergedCells(sheet: XLSX.WorkSheet): void {
+  const merges = sheet['!merges'] || [];
+  for (const m of merges) {
+    const topLeft = sheet[XLSX.utils.encode_cell({ r: m.s.r, c: m.s.c })];
+    if (!topLeft) continue;
+    for (let r = m.s.r; r <= m.e.r; r++) {
+      for (let c = m.s.c; c <= m.e.c; c++) {
+        if (r === m.s.r && c === m.s.c) continue;
+        sheet[XLSX.utils.encode_cell({ r, c })] = { ...topLeft };
+      }
+    }
+  }
+}
+
+/**
  * Đọc file Excel (.xlsx, .xls, .csv) — tự động dò dòng tiêu đề trong 10 dòng đầu tiên
  */
 export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> {
@@ -483,11 +512,48 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
     throw new Error('File Excel không có sheet dữ liệu nào.');
   }
   const sheet = wb.Sheets[firstSheetName];
+  fillMergedCells(sheet);
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     defval: '',
   });
+  return parseLoadMatrix(matrix);
+}
 
+/**
+ * Nhận dạng loại dòng: theo cột "Loại", nếu trống thì theo tiền tố mã (MSB/MDB/DB/SMDB),
+ * nếu vẫn không rõ: P đặt = 0 → tủ DB, ngược lại → phụ tải.
+ */
+function detectRowKind(kindStr: string, codeNorm: string, ratedPowerKw: number): ExcelRowKind {
+  if (kindStr) {
+    if (kindStr === 'load' || kindStr.includes('phutai') || kindStr.includes('load')) return 'LOAD';
+    if (kindStr === 'msb' || kindStr.includes('tutong')) return 'MSB';
+    if (kindStr === 'mdb' || kindStr.includes('mdb') || kindStr.includes('phanphoichinh')) return 'MDB';
+    if (
+      kindStr === 'db' ||
+      kindStr.includes('db') ||
+      kindStr.includes('tu') ||
+      kindStr.includes('panel')
+    ) {
+      return 'DB';
+    }
+  }
+  if (codeNorm.startsWith('msb')) return 'MSB';
+  if (codeNorm.startsWith('mdb')) return 'MDB';
+  if (codeNorm.startsWith('smdb') || codeNorm.startsWith('db')) return 'DB';
+  return ratedPowerKw === 0 ? 'DB' : 'LOAD';
+}
+
+/**
+ * Phân tích ma trận ô (dòng × cột) của sheet đầu tiên và dựng cây MSB → MDB → DB → Phụ tải.
+ *
+ * Quy tắc gắn tủ cha:
+ * 1. Cột "Tủ cấp nguồn" có giá trị → gắn vào tủ có mã đó (tủ có thể khai báo ở dòng bất kỳ).
+ *    Ghi "MSB" / mã MSB → nối thẳng vào MSB.
+ * 2. Cột trống → gắn vào tủ gần nhất PHÍA TRÊN được phép chứa loại nút này
+ *    (phụ tải → DB/MDB, DB → MDB, MDB → MSB). Không có → nối thẳng MSB.
+ */
+export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
   if (matrix.length === 0) {
     throw new Error('Sheet đầu tiên không có dữ liệu.');
   }
@@ -509,7 +575,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
   }
 
   const headers = (matrix[headerRowIdx] || []).map((h) => String(h ?? '').trim());
-  const rawObjects: Record<string, unknown>[] = [];
+  const rawObjects: { obj: Record<string, unknown>; sheetRow: number }[] = [];
   for (let r = headerRowIdx + 1; r < matrix.length; r++) {
     const rowArr = matrix[r] || [];
     const hasContent = rowArr.some((c) => String(c ?? '').trim() !== '');
@@ -518,7 +584,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
     headers.forEach((h, cIdx) => {
       if (h) obj[h] = rowArr[cIdx] ?? '';
     });
-    rawObjects.push(obj);
+    rawObjects.push({ obj, sheetRow: r + 1 });
   }
 
   if (rawObjects.length === 0) {
@@ -549,7 +615,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
   const parsedRows: ParsedExcelRow[] = [];
   const warnings: string[] = [];
 
-  rawObjects.forEach((raw, idx) => {
+  rawObjects.forEach(({ obj: raw, sheetRow }, idx) => {
     const codeRaw = String(
       pickField(raw, ['Mã lộ / Mã tủ', 'Mã lộ', 'Mã tủ', 'Code', 'Ma lo'])
     ).trim();
@@ -560,7 +626,16 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
     if (!codeRaw && !nameRaw) return;
 
     const parentCodeRaw = String(
-      pickField(raw, ['Tủ cấp nguồn', 'Tủ cha', 'Parent', 'Tu cap nguon', 'Tu cha'])
+      pickField(raw, [
+        'Tủ cấp nguồn',
+        'Tủ cha',
+        'Parent',
+        'Tu cap nguon',
+        'Tu cha',
+        'Nguồn cấp',
+        'Thuộc tủ',
+        'Feeder',
+      ])
     ).trim();
 
     const kindStr = normalizeStr(
@@ -574,15 +649,8 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
       )
     );
 
-    let kind: 'DB' | 'LOAD' = 'LOAD';
-    if (
-      kindStr === 'db' ||
-      kindStr.includes('tu') ||
-      kindStr.includes('panel') ||
-      (kindStr === '' && ratedPowerKw === 0)
-    ) {
-      kind = 'DB';
-    }
+    const kind = detectRowKind(kindStr, normalizeStr(codeRaw), ratedPowerKw);
+    const isPanelRow = kind !== 'LOAD';
 
     const category = parseCategory(
       pickField(raw, ['Nhóm tải', 'Nhóm', 'Category', 'Nhom tai'])
@@ -595,7 +663,7 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
         0.1,
         parseNumber(
           pickField(raw, ['Hệ số Ksd/Kdt', 'Ksd', 'Kdt', 'Hệ số sử dụng', 'Demand']),
-          kind === 'DB' ? 0.85 : 0.8
+          isPanelRow ? 0.85 : 0.8
         )
       )
     );
@@ -683,12 +751,14 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
     let rowWarning: string | undefined;
     if (kind === 'LOAD' && ratedPowerKw <= 0) {
       rowWarning = 'Phụ tải có P đặt = 0 kW, tự gán mặc định 5 kW.';
-      warnings.push(`Dòng ${headerRowIdx + idx + 2} (${codeRaw || nameRaw}): ${rowWarning}`);
+      warnings.push(`Dòng ${sheetRow} (${codeRaw || nameRaw}): ${rowWarning}`);
     }
 
     parsedRows.push({
-      rowIndex: headerRowIdx + idx + 2,
-      parentCode: parentCodeRaw || 'MSB-01',
+      rowIndex: sheetRow,
+      parentCodeRaw,
+      parentCode: parentCodeRaw,
+      parentSource: parentCodeRaw ? 'explicit' : 'default',
       code: codeRaw || `L${idx + 1}`,
       name: nameRaw || `Mạch ${codeRaw || idx + 1}`,
       kind,
@@ -713,48 +783,173 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
     throw new Error('Không đọc được dòng phụ tải hợp lệ nào từ file.');
   }
 
-  const uidBase = Date.now().toString(36);
-  const dbNodesByCode = new Map<string, DistributionNode>();
-  const topLevelNodes: DistributionNode[] = [];
+  const built = buildTreeFromRows(parsedRows, warnings);
+  return {
+    rows: parsedRows,
+    childrenTree: built.topLevel,
+    warnings,
+    mdbCount: built.mdbCount,
+    dbCount: built.dbCount,
+    loadCount: built.loadCount,
+    totalInstalledKw: built.totalInstalledKw,
+  };
+}
 
-  parsedRows.forEach((row, idx) => {
-    if (row.kind === 'DB') {
-      const dbNode: DistributionNode = {
-        id: `excel-db-${uidBase}-${idx}`,
-        code: row.code,
-        name: row.name,
-        kind: 'DB',
-        phase: '3P',
-        ratedPowerKw: 0,
-        efficiency: 1,
-        demandFactor: row.demandFactor,
-        safetyFactor: row.safetyFactor ?? 1.2,
-        cosPhi: row.cosPhi,
-        cable: {
-          ...DEFAULT_CABLE,
-          material: row.material,
-          insulation: row.insulation,
-          method: row.method,
-          lengthM: row.lengthM,
-          ambientTempC: row.ambientTempC,
-          groupingCircuits: row.groupingCircuits,
-        },
-        breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
-        children: [],
-      };
-      dbNodesByCode.set(normalizeStr(row.code), dbNode);
-      topLevelNodes.push(dbNode);
+function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
+  const uidBase = Date.now().toString(36);
+
+  // Mã MSB (khai báo bằng dòng Loại = MSB hoặc mặc định) → nối thẳng thanh cái MSB
+  const rootAliases = new Set(['msb', 'msb01', 'msbt1']);
+  let rootCode = 'MSB-01';
+  rows.forEach((r) => {
+    if (r.kind === 'MSB') {
+      rootAliases.add(normalizeStr(r.code));
+      if (rootCode === 'MSB-01') rootCode = r.code;
     }
   });
+  const isRootCode = (norm: string) => rootAliases.has(norm) || norm.startsWith('msb');
 
+  const cableOf = (row: ParsedExcelRow) => ({
+    ...DEFAULT_CABLE,
+    material: row.material,
+    insulation: row.insulation,
+    method: row.method,
+    lengthM: row.lengthM,
+    ambientTempC: row.ambientTempC,
+    groupingCircuits: row.groupingCircuits,
+  });
+
+  // Bước 1: tạo mọi tủ MDB/DB trước để dòng phụ tải có thể tham chiếu tủ khai báo ở dưới
+  type PanelKind = 'MDB' | 'DB';
+  const panelsByCode = new Map<string, { node: DistributionNode; kind: PanelKind }>();
+  const nodeOfRow = new Map<ParsedExcelRow, DistributionNode>();
+  rows.forEach((row, idx) => {
+    if (row.kind !== 'MDB' && row.kind !== 'DB') return;
+    const key = normalizeStr(row.code);
+    if (panelsByCode.has(key)) {
+      warnings.push(`Dòng ${row.rowIndex}: mã tủ "${row.code}" bị trùng, các lộ sẽ gắn vào tủ khai báo đầu tiên.`);
+    }
+    const node: DistributionNode = {
+      id: `excel-${row.kind.toLowerCase()}-${uidBase}-${idx}`,
+      code: row.code,
+      name: row.name,
+      kind: row.kind,
+      phase: '3P',
+      ratedPowerKw: 0,
+      efficiency: 1,
+      demandFactor: row.demandFactor,
+      safetyFactor: row.safetyFactor ?? 1.2,
+      cosPhi: row.cosPhi,
+      cable: cableOf(row),
+      breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
+      children: [],
+    };
+    nodeOfRow.set(row, node);
+    if (!panelsByCode.has(key)) panelsByCode.set(key, { node, kind: row.kind });
+  });
+
+  const topLevel: DistributionNode[] = [];
+  const parentOf = new Map<DistributionNode, DistributionNode | null>();
+  const kindOfNode = new Map<DistributionNode, ExcelRowKind>();
+  panelsByCode.forEach((p) => kindOfNode.set(p.node, p.kind));
+
+  /** true nếu `candidate` là chính `child` hoặc nằm bên dưới `child` (tránh vòng lặp) */
+  const isSelfOrDescendant = (candidate: DistributionNode, child: DistributionNode) => {
+    let cur: DistributionNode | null | undefined = candidate;
+    while (cur) {
+      if (cur === child) return true;
+      cur = parentOf.get(cur);
+    }
+    return false;
+  };
+
+  const recentPanels: { node: DistributionNode; kind: PanelKind }[] = [];
   let loadCount = 0;
   let totalInstalledKw = 0;
 
-  parsedRows.forEach((row, idx) => {
-    if (row.kind !== 'LOAD') return;
+  const attach = (row: ParsedExcelRow, child: DistributionNode) => {
+    const childKind = row.kind as 'MDB' | 'DB' | 'LOAD';
+    const normParent = normalizeStr(row.parentCodeRaw);
+    let parent: DistributionNode | null = null;
+
+    if (normParent) {
+      row.parentSource = 'explicit';
+      if (!isRootCode(normParent)) {
+        let target = panelsByCode.get(normParent);
+        if (!target) {
+          // Tủ cha chưa khai báo → tự tạo DB nối thẳng MSB
+          const autoNode: DistributionNode = {
+            id: `excel-autodb-${uidBase}-${row.rowIndex}`,
+            code: row.parentCodeRaw,
+            name: `Tủ phân phối ${row.parentCodeRaw}`,
+            kind: 'DB',
+            phase: '3P',
+            ratedPowerKw: 0,
+            efficiency: 1,
+            demandFactor: 0.85,
+            cosPhi: 0.85,
+            cable: { ...DEFAULT_CABLE, lengthM: 35 },
+            breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
+            children: [],
+          };
+          target = { node: autoNode, kind: 'DB' };
+          panelsByCode.set(normParent, target);
+          kindOfNode.set(autoNode, 'DB');
+          parentOf.set(autoNode, null);
+          topLevel.push(autoNode);
+          warnings.push(
+            `Tự động khởi tạo tủ phân phối "${row.parentCodeRaw}" (nối thẳng MSB) vì không có dòng khai báo tủ này.`
+          );
+        }
+        if (isSelfOrDescendant(target.node, child)) {
+          warnings.push(
+            `Dòng ${row.rowIndex} (${row.code}): tủ cấp nguồn "${row.parentCodeRaw}" tạo vòng lặp, đã nối thẳng vào MSB.`
+          );
+        } else {
+          parent = target.node;
+          if (!ALLOWED_CHILD_KINDS[target.kind].includes(childKind)) {
+            warnings.push(
+              `Dòng ${row.rowIndex} (${row.code}): ${childKind} nằm dưới ${target.kind} "${target.node.code}" không đúng cấp MSB → MDB → DB → Phụ tải.`
+            );
+          }
+        }
+      }
+    } else {
+      // Không ghi tủ cấp nguồn → tủ gần nhất phía trên được phép chứa loại nút này
+      for (let i = recentPanels.length - 1; i >= 0; i--) {
+        const cand = recentPanels[i];
+        if (
+          ALLOWED_CHILD_KINDS[cand.kind].includes(childKind) &&
+          !isSelfOrDescendant(cand.node, child)
+        ) {
+          parent = cand.node;
+          break;
+        }
+      }
+      row.parentSource = parent ? 'inferred' : 'default';
+    }
+
+    parentOf.set(child, parent);
+    row.parentCode = parent ? parent.code : rootCode;
+    if (parent) parent.children.push(child);
+    else topLevel.push(child);
+  };
+
+  rows.forEach((row, idx) => {
+    if (row.kind === 'MSB') {
+      row.parentCode = '';
+      row.parentSource = 'default';
+      return;
+    }
+    if (row.kind === 'MDB' || row.kind === 'DB') {
+      const node = nodeOfRow.get(row)!;
+      attach(row, node);
+      recentPanels.push({ node, kind: row.kind });
+      return;
+    }
+
     loadCount++;
     totalInstalledKw += row.ratedPowerKw;
-
     const loadNode: DistributionNode = {
       id: `excel-load-${uidBase}-${idx}`,
       code: row.code,
@@ -767,60 +962,24 @@ export async function parseLoadExcelFile(file: File): Promise<ExcelParseResult> 
       demandFactor: row.demandFactor,
       safetyFactor: row.safetyFactor,
       cosPhi: row.cosPhi,
-      cable: {
-        ...DEFAULT_CABLE,
-        material: row.material,
-        insulation: row.insulation,
-        method: row.method,
-        lengthM: row.lengthM,
-        ambientTempC: row.ambientTempC,
-        groupingCircuits: row.groupingCircuits,
-      },
+      cable: cableOf(row),
       breaker: {
         ...DEFAULT_BREAKER,
         poles: row.phase === '3P' ? '3P' : '2P',
       },
       children: [],
     };
-
-    const normParent = normalizeStr(row.parentCode);
-    const isDirectMsb =
-      !normParent || normParent === 'msb' || normParent === 'msb01' || normParent === 'msbt1';
-
-    if (isDirectMsb) {
-      topLevelNodes.push(loadNode);
-    } else {
-      let targetDb = dbNodesByCode.get(normParent);
-      if (!targetDb) {
-        targetDb = {
-          id: `excel-autodb-${uidBase}-${idx}`,
-          code: row.parentCode,
-          name: `Tủ phân phối ${row.parentCode}`,
-          kind: 'DB',
-          phase: '3P',
-          ratedPowerKw: 0,
-          efficiency: 1,
-          demandFactor: 0.85,
-          cosPhi: 0.85,
-          cable: { ...DEFAULT_CABLE, lengthM: 35 },
-          breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
-          children: [],
-        };
-        dbNodesByCode.set(normParent, targetDb);
-        topLevelNodes.push(targetDb);
-        warnings.push(
-          `Tự động khởi tạo tủ phân phối "${row.parentCode}" vì chưa có dòng khai báo Loại = DB riêng.`
-        );
-      }
-      targetDb.children.push(loadNode);
-    }
+    attach(row, loadNode);
   });
 
+  let mdbCount = 0;
+  let dbCount = 0;
+  panelsByCode.forEach((p) => (p.kind === 'MDB' ? mdbCount++ : dbCount++));
+
   return {
-    rows: parsedRows,
-    childrenTree: topLevelNodes,
-    warnings,
-    dbCount: dbNodesByCode.size,
+    topLevel,
+    mdbCount,
+    dbCount,
     loadCount,
     totalInstalledKw: Number(totalInstalledKw.toFixed(2)),
   };
