@@ -562,19 +562,32 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     throw new Error('Sheet đầu tiên không có dữ liệu.');
   }
 
-  // Tự động tìm dòng tiêu đề (chứa "mã lộ" / "tên tủ" / "p đặt" / "code")
+  // Tự động tìm dòng tiêu đề: chấm điểm theo số Ô KHÁC NHAU khớp tên cột.
+  // (Không ghép cả dòng thành chuỗi: dòng hướng dẫn gộp ô A2:Q2 có chữ "Mã lộ, Tên tủ/tải, P đặt"
+  //  bị điền ra 17 ô giống hệt nhau → trước đây bị nhận nhầm là dòng tiêu đề.)
+  const HEADER_TOKENS = [
+    'malo', 'matu', 'code', 'tentu', 'tenphutai', 'name', 'pdat', 'congsuat', 'power',
+    'tucapnguon', 'tucha', 'parent', 'loai', 'kind', 'nhomtai', 'sopha', 'phase', 'cosphi',
+    'hesoksd', 'hesokdt', 'hieusuat', 'chatlieu', 'cachdien', 'phuongphap', 'chieudai',
+    'nhietdo', 'somach', 'hesoantoan', 'kat',
+  ];
+  const headerScore = (row: unknown[] | undefined): number => {
+    const distinct = new Set(
+      (row || []).map((cell) => normalizeStr(cell)).filter((s) => s !== '' && s.length <= 40)
+    );
+    let score = 0;
+    distinct.forEach((s) => {
+      if (HEADER_TOKENS.some((t) => s.includes(t))) score++;
+    });
+    return score;
+  };
   let headerRowIdx = 0;
-  for (let i = 0; i < Math.min(10, matrix.length); i++) {
-    const rowStr = (matrix[i] || []).map((cell) => normalizeStr(cell)).join('|');
-    if (
-      rowStr.includes('malo') ||
-      rowStr.includes('matu') ||
-      rowStr.includes('tentu') ||
-      rowStr.includes('tenphutai') ||
-      rowStr.includes('pdat')
-    ) {
+  let bestScore = 0;
+  for (let i = 0; i < Math.min(15, matrix.length); i++) {
+    const sc = headerScore(matrix[i]);
+    if (sc > bestScore) {
+      bestScore = sc;
       headerRowIdx = i;
-      break;
     }
   }
 

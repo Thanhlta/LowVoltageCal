@@ -94,3 +94,35 @@ describe('parseLoadMatrix — gắn tủ cha', () => {
     expect(r.rows.find((x) => x.code === 'DB-01')!.parentCode).toBe('MSB-T1');
   });
 });
+
+describe('parseLoadMatrix — file mẫu 17 cột của phần mềm', () => {
+  it('không nhận nhầm dòng hướng dẫn (ô gộp A2:Q2) là dòng tiêu đề', () => {
+    const H = [
+      'Tủ cấp nguồn', 'Mã lộ / Mã tủ', 'Tên tủ / Phụ tải', 'Loại', 'Nhóm tải', 'Số pha', 'P đặt (kW)',
+      'Hệ số Ksd/Kdt', 'cos phi', 'Hiệu suất η', 'Chất liệu cáp', 'Cách điện', 'Phương pháp đi dây',
+      'Chiều dài L (m)', 'Nhiệt độ (°C)', 'Số mạch chung', 'Hệ số an toàn (Kat)',
+    ];
+    const fill = (s: string) => Array(17).fill(s);
+    const r = parseLoadMatrix([
+      fill('BIỂU MẪU NHẬP DANH SÁCH PHỤ TẢI HẠ THẾ 22kV/0.4kV — TPL LOWVOLTAGECAL'),
+      fill('Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown).'),
+      Array(17).fill(''),
+      H,
+      ['MSB-01', 'MDB-01', 'Tủ phân phối chính', 'MDB', 'OTHER', '3P', 0, 0.85, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2],
+      ['MDB-01', 'DB-SX1', 'Tủ động lực 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2],
+      ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25],
+      ['', 'F1.2', 'Máy nén khí 55kW', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25],
+      ['MSB-01', 'DB-CS', 'Tủ chiếu sáng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2],
+      ['DB-CS', 'F3.2', 'Ổ cắm (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3, 1.25],
+      ['MSB-01', 'F4.1', 'Bơm chữa cháy', 'LOAD', 'FIRE_PUMP', '3P', 45, 1, 0.85, 0.92, 'Cu', 'XLPE', 'D', 48, 30, 1, 1.25],
+    ]);
+    expect(shape(r.childrenTree)).toBe('MDB-01[DB-SX1[F1.1,F1.2]],DB-CS[F3.2],F4.1');
+    const f11 = r.rows.find((x) => x.code === 'F1.1')!;
+    expect(f11.name).toBe('Dây chuyền ép nhựa');
+    expect(f11.ratedPowerKw).toBe(75);
+    expect(f11.cosPhi).toBe(0.82);
+    expect(f11.safetyFactor).toBe(1.25);
+    expect(r.rows.find((x) => x.code === 'F3.2')!.phase).toBe('1P_L1');
+    expect(r.rows.find((x) => x.code === 'F4.1')!.category).toBe('FIRE_PUMP');
+  });
+});
