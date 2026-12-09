@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Project, SystemCalculationResult } from '../types/electrical';
 import { buildPdfReportPages, exportProjectToPdf } from '../utils/pdfExport';
 import { planSldPdfSheets } from '../utils/sldPdfPagination';
+import { planTemplateSldSheets } from '../utils/cadSldTemplateExport';
 import {
   loadPdfExportOptions,
   PDF_LAYER_LABELS,
@@ -78,6 +79,8 @@ export function PdfPreviewModal({
     () => planSldPdfSheets(project, calc),
     [project, calc]
   );
+  // Số tờ sơ đồ kiểu CAD (đúng các tờ của bản vẽ CAD theo mẫu)
+  const cadSheetCount = useMemo(() => planTemplateSldSheets(project, calc).length, [project, calc]);
 
   useEffect(() => {
     if (!open) return;
@@ -100,7 +103,11 @@ export function PdfPreviewModal({
   if (!open) return null;
 
   const totalPages = pageDataUrls.length;
-  const sldSheetCount = options.sections.sld ? sldPlan.sheets.length : 0;
+  const sldSheetCount = options.sections.sld
+    ? options.sldStyle === 'CLASSIC'
+      ? sldPlan.sheets.length
+      : cadSheetCount
+    : 0;
   const sldStartPageIndex = Math.max(0, totalPages - sldSheetCount);
 
   const scrollToSldSheet = (sheetIdx: number) => {
@@ -206,6 +213,29 @@ export function PdfPreviewModal({
               </label>
             ))}
           </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-semibold text-slate-800 w-40 shrink-0">Kiểu sơ đồ đơn tuyến:</span>
+            {(
+              [
+                ['CAD', 'Như bản vẽ CAD (theo mẫu)'],
+                ['CLASSIC', 'Tổng quan + chi tiết (kiểu cũ)'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <label key={k} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                <input
+                  type="radio"
+                  name="pdf-sld-style"
+                  checked={options.sldStyle === k}
+                  onChange={() => updateOptions({ ...options, sldStyle: k })}
+                  className="border-slate-300 text-red-700"
+                />
+                <span>{lbl}</span>
+              </label>
+            ))}
+            {options.sldStyle === 'CAD' && (
+              <span className="text-[11px] text-slate-500">Lớp thông số không áp dụng cho sơ đồ kiểu CAD (vẽ đầy đủ như file CAD).</span>
+            )}
+          </div>
           {fallbackWarning && (
             <div className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
               {fallbackWarning}
@@ -214,7 +244,7 @@ export function PdfPreviewModal({
         </div>
 
         {/* Interactive SLD Sheet Organizer (Drag & Drop DB positions) */}
-        {options.sections.sld && (
+        {options.sections.sld && options.sldStyle === 'CLASSIC' && (
         <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">

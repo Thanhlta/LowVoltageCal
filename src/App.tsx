@@ -62,6 +62,7 @@ import {
   syncLegacyProjectFields,
   updateNodeInSubstations,
   updateSubstationById,
+  arrangePriorityBusFeeders,
 } from './utils/treeHelpers';
 
 const STORAGE_PROJECTS_KEY = 'hathecalc_projects_v1';
@@ -199,7 +200,8 @@ export default function App() {
       prevList.map((p) =>
         p.id === activeProject.id
           ? syncLegacyProjectFields({
-              ...updater(syncLegacyProjectFields(p)),
+              // Tách thanh cái ưu tiên: lộ ưu tiên tự dời về phân đoạn MPĐ
+              ...arrangePriorityBusFeeders(updater(syncLegacyProjectFields(p))),
               updatedAt: new Date().toISOString().slice(0, 10),
             })
           : p

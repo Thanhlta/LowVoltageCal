@@ -61,15 +61,15 @@ describe('Cấp tủ MDB', () => {
     for (let i = 1; i < ik.length; i++) expect(ik[i]).toBeLessThan(ik[i - 1]);
   });
 
-  it('sơ đồ: mỗi cấp thấp hơn cấp trên 250, khung vẽ đủ 3 cấp', () => {
+  it('sơ đồ: mỗi cấp thấp hơn cấp trên 270, khung vẽ đủ 3 cấp', () => {
     expect(measureSubtreeDepth(p.substations![0].msbs[0].rootMsb)).toBe(3);
     const lay = computeSldLayout(p, r);
     const mdbBranch = lay.subLayouts[0].msbs[0].topBranches[0];
     const dbBranch = mdbBranch.children[0];
     const loadBranch = dbBranch.children[0];
-    expect(mdbBranch.busY).toBe(lay.msbBusY + 250);
-    expect(dbBranch.busY).toBe(lay.msbBusY + 500);
-    expect(loadBranch.parentBusY).toBe(lay.msbBusY + 500);
-    expect(lay.canvasHeight).toBe(lay.msbBusY + 170 + 250 * 3);
+    expect(mdbBranch.busY).toBe(lay.msbBusY + 270);
+    expect(dbBranch.busY).toBe(lay.msbBusY + 540);
+    expect(loadBranch.parentBusY).toBe(lay.msbBusY + 540);
+    expect(lay.canvasHeight).toBe(lay.msbBusY + 170 + 270 * 3);
   });
 });

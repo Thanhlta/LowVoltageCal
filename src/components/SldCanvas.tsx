@@ -1,4 +1,6 @@
 import { isSubPanelKind } from '../utils/nodeKind';
+import { isPriorityNode } from '../engine/calculator';
+import { cableTextFill } from '../utils/priorityStyle';
 import { Download, FileUp, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import React, { useMemo, useRef, useState } from 'react';
 import {
@@ -250,7 +252,7 @@ export function SldCanvas({
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
-    const cableBottomY = isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 200;
+    const cableBottomY = isSubPanelKind(node.kind) ? parentBusY + 205 : parentBusY + 200;
     // Chữ cáp viết dọc theo tuyến (đọc từ dưới lên), đặt bên phải đường cáp
     const upsOnFeeder = isSubPanelKind(node.kind) && !!res.ups?.enabled;
     const cableTextX = upsOnFeeder ? x + 78 : x + 14;
@@ -321,10 +323,10 @@ export function SldCanvas({
               transform={`translate(${cableTextX}, ${cableTextMidY}) rotate(-90)`}
               fontFamily="JetBrains Mono, monospace"
             >
-              <text x={0} y={0} textAnchor="middle" fontSize={9.5} fill="#334155">
+              <text x={0} y={0} textAnchor="middle" fontSize={9.5} fill={cableTextFill(res, '#334155')}>
                 {res.cableLabel}
               </text>
-              <text x={0} y={12} textAnchor="middle" fontSize={9} fill="#64748B">
+              <text x={0} y={12} textAnchor="middle" fontSize={9} fill={cableTextFill(res, '#64748B')}>
                 PE {res.peSectionMm2} · L={node.cable.lengthM}m · Iz={res.correctedAmpacityA}A
               </text>
               {res.raceway.kind !== 'NONE' && (
@@ -516,20 +518,20 @@ export function SldCanvas({
                 x1={x}
                 y1={cableBottomY + 58}
                 x2={x}
-                y2={parentBusY + 250}
+                y2={parentBusY + 270}
                 stroke="#0F172A"
                 strokeWidth={2.5}
               />
               <line
                 x1={childMinX}
-                y1={parentBusY + 250}
+                y1={parentBusY + 270}
                 x2={childMaxX}
-                y2={parentBusY + 250}
+                y2={parentBusY + 270}
                 stroke="#0F172A"
                 strokeWidth={4}
                 strokeLinecap="round"
               />
-              {renderPeSymbol(childMinX + 10, parentBusY + 250)}
+              {renderPeSymbol(childMinX + 10, parentBusY + 270)}
             </g>
           ) : (
             <g transform={`translate(${x}, ${cableBottomY})`}>
@@ -1775,6 +1777,61 @@ export function SldCanvas({
                         {topBranches.map((branch, i) =>
                           renderBranch(branch, msbCalc.generator.enabled, i + 1)
                         )}
+
+                        {/* ACB liên lạc giữa phân đoạn không ưu tiên (trái) và phân đoạn ưu tiên (phải) */}
+                        {msbCalc.generator.enabled &&
+                          msbCalc.generator.busCoupler &&
+                          (() => {
+                            const bc = msbCalc.generator.busCoupler!;
+                            const firstPrio = topBranches.findIndex((b) => isPriorityNode(b.node));
+                            const y = layout.msbBusY;
+                            const xc =
+                              firstPrio < 0
+                                ? (topBranches[topBranches.length - 1]?.x ?? msbBusLeft) + 40
+                                : firstPrio === 0
+                                  ? topBranches[0].x - 40
+                                  : (topBranches[firstPrio - 1].x + topBranches[firstPrio].x) / 2;
+                            return (
+                              <g
+                                data-sld-node="true"
+                                className="cursor-pointer"
+                                onClick={() =>
+                                  onSelectTarget({ type: 'GENERATOR', substationId: sub.id, msbId: msbUnit.id })
+                                }
+                              >
+                                <rect x={xc - 17} y={y - 5} width={34} height={10} fill="#FFFFFF" />
+                                <circle cx={xc - 13} cy={y} r={3} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1.4} />
+                                <circle cx={xc + 13} cy={y} r={3} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1.4} />
+                                <path
+                                  d={`M ${xc - 13} ${y - 3} Q ${xc} ${y - 16} ${xc + 13} ${y - 3}`}
+                                  fill="none"
+                                  stroke="#0F172A"
+                                  strokeWidth={1.4}
+                                />
+                                <text
+                                  x={xc}
+                                  y={y - 30}
+                                  textAnchor="middle"
+                                  fontSize={9}
+                                  fontWeight={700}
+                                  fill="#B91C1C"
+                                  fontFamily="JetBrains Mono, monospace"
+                                >
+                                  ACB liên lạc {bc.breakerInA}A
+                                </text>
+                                <text
+                                  x={xc}
+                                  y={y - 19}
+                                  textAnchor="middle"
+                                  fontSize={8}
+                                  fill="#475569"
+                                  fontFamily="JetBrains Mono, monospace"
+                                >
+                                  ◄ không ưu tiên · ưu tiên ►
+                                </text>
+                              </g>
+                            );
+                          })()}
                       </g>
                     );
                   })}

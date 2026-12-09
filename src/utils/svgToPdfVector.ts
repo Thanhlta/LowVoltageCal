@@ -348,7 +348,14 @@ export function renderSvgToPdfVector(
           const sw = pxToMm(Number(node.attrs['stroke-width']) || 1);
           doc.setDrawColor(stroke);
           doc.setLineWidth(Math.max(0.08, sw));
-          doc.setLineDashPattern([], 0);
+          const dashAttr = node.attrs['stroke-dasharray'];
+          const dash = dashAttr
+            ? dashAttr
+                .split(/[\s,]+/)
+                .map((d) => pxToMm(Number(d) || 0))
+                .filter((d) => d > 0)
+            : [];
+          doc.setLineDashPattern(dash, 0);
         }
 
         doc.moveTo(mapX(pts[0][0]), mapY(pts[0][1]));
@@ -365,6 +372,7 @@ export function renderSvgToPdfVector(
         } else {
           doc.stroke();
         }
+        doc.setLineDashPattern([], 0);
         return;
       }
 
@@ -406,6 +414,17 @@ export function renderSvgToPdfVector(
             sizePt: pxToPt(seg.fontSizePx),
           });
           doc.setTextColor(seg.fill);
+          // Chữ xoay: transform="rotate(θ cx cy)" (θ theo chiều kim đồng hồ của SVG) — điểm neo là (x, y)
+          const rotM = /rotate\(\s*([+-]?[\d.]+)/.exec(node.attrs.transform ?? '');
+          const svgAngle = rotM ? Number(rotM[1]) || 0 : 0;
+          if (svgAngle) {
+            const angle = -svgAngle; // jsPDF: độ, ngược chiều kim đồng hồ
+            const w = doc.getTextWidth(seg.text);
+            const shift = anchor === 'middle' ? w / 2 : anchor === 'end' ? w : 0;
+            const rad = (angle * Math.PI) / 180;
+            doc.text(seg.text, baseX - shift * Math.cos(rad), baseY + shift * Math.sin(rad), { angle });
+            return;
+          }
           const align =
             anchor === 'middle'
               ? 'center'

@@ -13,6 +13,7 @@ import { BREAKER_BRAND_LABELS } from '../data/standards';
 import {
   CheckStatus,
   DistributionNode,
+  GeneratorConfig,
   MsbCalculationResult,
   MsbUnit,
   Project,
@@ -30,6 +31,7 @@ import { resolveCadFieldValue } from './cadTitleBlockParser';
 import { buildTemplateSldDxfString } from './cadSldTemplateExport';
 import { measureSubtreeLeaves } from './sldLayout';
 import { SldPdfSheet, SldSheetPlan, planSldPdfSheets } from './sldPdfPagination';
+import { isPriorityFed, PRIORITY_CABLE_ACI } from './priorityStyle';
 import { ensureProjectSubstations } from './treeHelpers';
 
 const LAYER_MV = 'SLD-MV-22KV';
@@ -94,7 +96,7 @@ function layoutDetailBranch(
   const leaves = Math.max(1, measureSubtreeLeaves(node));
   const span = leaves * leafUnitWidth;
   const centerX = startX + span / 2;
-  const nextBusY = parentBusY + 250;
+  const nextBusY = parentBusY + 270;
 
   const positionedChildren: PositionedDetailBranch[] = [];
   let cursorX = startX;
@@ -378,7 +380,7 @@ function computeDetailDbsSheetGeometry(
     1,
     ...blocks.map((b) => getNodeTreeDepth(b.visibleChildren))
   );
-  const contentHeight = dbBusY + maxTreeDepth * 250 + 105;
+  const contentHeight = dbBusY + maxTreeDepth * 270 + 105;
 
   let cursorX = 50;
   const computedBlocks: ComputedDetailDbBlock[] = [];
@@ -740,7 +742,8 @@ export function buildSldDxfString(
   const drawBranch = (
     branch: PositionedDetailBranch,
     genEnabledInMsb: boolean,
-    feederNo?: number
+    feederNo?: number,
+    gen?: GeneratorConfig
   ) => {
     const { node, x, parentBusY } = branch;
     const res = calc.nodesById[node.id];
@@ -754,7 +757,7 @@ export function buildSldDxfString(
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
     const cableBottomY =
-      isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 200;
+      isSubPanelKind(node.kind) ? parentBusY + 205 : parentBusY + 200;
     const upsOnFeeder = isSubPanelKind(node.kind) && !!res.ups?.enabled;
     const cableTextX = upsOnFeeder ? x + 78 : x + 14;
     const cableTextMidY = upsOnFeeder
@@ -807,7 +810,9 @@ export function buildSldDxfString(
     );
 
     // Nhãn cáp viết dọc theo tuyến: loại cáp / PE · L · Iz / ống-thang cáp
-    addVerticalLabel(cableTextX - 3, cableTextMidY, 8.0, res.cableLabel, LAYER_CABLE);
+    // Lộ thuộc nhánh tải ưu tiên (cấp từ MPĐ): chữ cáp màu đỏ
+    const cabColor = isPriorityFed(res, gen) ? PRIORITY_CABLE_ACI : undefined;
+    addVerticalLabel(cableTextX - 3, cableTextMidY, 8.0, res.cableLabel, LAYER_CABLE, cabColor);
     addVerticalLabel(
       cableTextX + 9,
       cableTextMidY,
@@ -926,16 +931,16 @@ export function buildSldDxfString(
       );
 
       // Thanh cái nhánh DB con
-      addLine(x, cableBottomY + 58, x, parentBusY + 250, LAYER_BUSBAR, 2.2);
+      addLine(x, cableBottomY + 58, x, parentBusY + 270, LAYER_BUSBAR, 2.2);
       addLine(
         childMinX,
-        parentBusY + 250,
+        parentBusY + 270,
         childMaxX,
-        parentBusY + 250,
+        parentBusY + 270,
         LAYER_BUSBAR,
         3.8
       );
-      drawPeSymbol(childMinX + 10, parentBusY + 250);
+      drawPeSymbol(childMinX + 10, parentBusY + 270);
     } else {
       // Ký hiệu Động cơ (M) hoặc Phụ tải tam giác
       if (node.category === 'MOTOR' || node.category === 'FIRE_PUMP') {
@@ -1024,7 +1029,7 @@ export function buildSldDxfString(
     }
 
     branch.children.forEach((child, i) => {
-      drawBranch(child, genEnabledInMsb, i + 1);
+      drawBranch(child, genEnabledInMsb, i + 1, gen);
     });
   };
 
@@ -2021,7 +2026,9 @@ export function buildSldDxfString(
                 7.8,
                 res.cableLabel,
                 LAYER_CABLE,
-                MTextAttachmentPoint.MiddleLeft
+                MTextAttachmentPoint.MiddleLeft,
+                0,
+                isPriorityFed(res, msbUnit.generator) ? PRIORITY_CABLE_ACI : undefined
               );
               addLabel(
                 sx + 8,
@@ -2301,7 +2308,9 @@ export function buildSldDxfString(
             8.0,
             res.cableLabel,
             LAYER_CABLE,
-            MTextAttachmentPoint.MiddleLeft
+            MTextAttachmentPoint.MiddleLeft,
+            0,
+            isPriorityFed(res, msbUnit.generator) ? PRIORITY_CABLE_ACI : undefined
           );
           addLabel(
             dbCenterX + 10,
@@ -2428,7 +2437,7 @@ export function buildSldDxfString(
 
         // Toàn bộ các lộ tải & tủ nhánh thuộc DB (trong slice hiện tại)
         for (const br of positionedBranches) {
-          drawBranch(br, msbCalc.generator.enabled, db.children.indexOf(br.node) + 1);
+          drawBranch(br, msbCalc.generator.enabled, db.children.indexOf(br.node) + 1, msbUnit.generator);
         }
 
         // Đường phân cách nét đứt khi dàn chung 2 tủ DB nhỏ (< 6 lộ) trên cùng 1 bản vẽ
@@ -2476,7 +2485,7 @@ export function buildSldDxfString(
       drawPeSymbol(busLeft + 10, msbBusY);
 
       branches.forEach((br, i) => {
-        drawBranch(br, msbCalc.generator.enabled, i + 1);
+        drawBranch(br, msbCalc.generator.enabled, i + 1, msbUnit.generator);
       });
     }
 

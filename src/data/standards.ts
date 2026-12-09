@@ -597,3 +597,6 @@ export function resolveEquipmentModel(
   }
 }
 
+
+/** Cỡ khung ACB thông dụng (A) — dòng chỉnh định In nhỏ hơn khung bằng bộ cắt điện tử */
+export const ACB_FRAME_RATINGS_A = [630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6300];

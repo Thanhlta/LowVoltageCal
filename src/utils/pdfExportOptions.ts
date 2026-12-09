@@ -31,9 +31,13 @@ export const PDF_LAYER_LABELS: Record<PdfLayerKey, string> = {
 
 export type PdfLayers = Record<PdfLayerKey, boolean>;
 
+/** Kiểu sơ đồ đơn tuyến trong PDF: CAD = đúng bản vẽ CAD theo mẫu; CLASSIC = tổng quan + chi tiết kiểu cũ */
+export type PdfSldStyle = 'CAD' | 'CLASSIC';
+
 export interface PdfExportOptions {
   sections: Record<PdfSectionKey, boolean>;
   layers: PdfLayers;
+  sldStyle: PdfSldStyle;
 }
 
 export const ALL_LAYERS_ON: PdfLayers = {
@@ -47,6 +51,7 @@ export const ALL_LAYERS_ON: PdfLayers = {
 export const DEFAULT_PDF_EXPORT_OPTIONS: PdfExportOptions = {
   sections: { sources: true, spd: true, phase: true, schedule: true, sld: true },
   layers: ALL_LAYERS_ON,
+  sldStyle: 'CAD',
 };
 
 const STORAGE_KEY = 'hathecalc_pdf_export_options_v2';
@@ -57,6 +62,7 @@ export function normalizePdfExportOptions(
   return {
     sections: { ...DEFAULT_PDF_EXPORT_OPTIONS.sections, ...(raw?.sections ?? {}) },
     layers: { ...DEFAULT_PDF_EXPORT_OPTIONS.layers, ...(raw?.layers ?? {}) },
+    sldStyle: raw?.sldStyle === 'CLASSIC' ? 'CLASSIC' : 'CAD',
   };
 }
 

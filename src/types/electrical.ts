@@ -250,6 +250,31 @@ export interface GeneratorConfig {
   lsiIsdMultiple?: number;
   /** Kích từ MPĐ: SHUNT (mặc định, dòng ngắn mạch suy giảm nhanh) hoặc PMG/AREP (duy trì ~3×Ir) */
   excitation?: 'SHUNT' | 'PMG_AREP';
+  /**
+   * Tách thanh cái MSB thành 2 phân đoạn nối bằng ACB liên lạc (bus coupler), theo bản vẽ mẫu:
+   * phân đoạn ƯU TIÊN có ACB MBA + ACB MPĐ + lộ được tích "Tải ưu tiên"; phân đoạn KHÔNG ưu tiên
+   * nối qua ACB liên lạc. Có lưới: ACB liên lạc đóng; mất lưới (MPĐ chạy) hoặc báo cháy: mở.
+   * Bật tùy chọn này thì MPĐ chạy chế độ tải ưu tiên.
+   */
+  priorityBusSplit?: boolean;
+}
+
+/** ACB liên lạc giữa phân đoạn không ưu tiên và phân đoạn ưu tiên của MSB */
+export interface PriorityBusCouplerCalculation {
+  /** Mã các lộ ra của MSB nằm ở phân đoạn ưu tiên */
+  priorityLineCodes: string[];
+  /** Ptt / Stt / Ib phân đoạn ưu tiên (đã nhân Kdt MSB) */
+  priorityKw: number;
+  priorityKva: number;
+  priorityCurrentA: number;
+  /** Ptt / Ib phân đoạn không ưu tiên (đã nhân Kdt MSB) — ACB liên lạc chọn theo Ib này */
+  nonPriorityKw: number;
+  nonPriorityCurrentA: number;
+  breakerInA: number;
+  breakerFrameA: number;
+  breakerIcuKa: number;
+  breakerModel: string;
+  label: string;
 }
 
 /** Một tủ phân phối tổng MSB (kèm Tủ bù & Nguồn dự phòng MPĐ/ATS riêng nếu có) */
@@ -400,6 +425,8 @@ export interface CalculatedNodeResult {
    * hoặc nút/tủ cha được đánh dấu ưu tiên (kể cả bơm PCCC) ở chế độ tải ưu tiên.
    */
   fedByGenerator?: boolean;
+  /** Thuộc nhánh tải ưu tiên (MPĐ chạy chế độ tải ưu tiên) — chữ cáp tô đỏ trên SLD/PDF/CAD */
+  priorityFed?: boolean;
   /** SPD chọn cho tủ (không có với phụ tải hoặc khi tắt tính SPD) */
   spd?: SpdResult;
   /** Lộ gắn cuộn cắt Shunt Trip — cắt khi có tín hiệu báo cháy (không chứa tải ưu tiên / PCCC) */
@@ -544,6 +571,8 @@ export interface GeneratorCalculation {
   interlockGenBreakerInA: number;
   interlockGenBreakerType: BreakerType;
   interlockGenBreakerIcuKa: number;
+  /** ACB liên lạc thanh cái ưu tiên (khi bật priorityBusSplit) */
+  busCoupler?: PriorityBusCouplerCalculation;
   recommendedUnitKva: number;
   status: CheckStatus;
   issues: CheckIssue[];

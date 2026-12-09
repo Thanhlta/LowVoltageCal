@@ -98,7 +98,7 @@ export function computeSldLayout(
       : 390;
   const secBusY = 230;
   /** Khoảng cách dọc giữa 2 cấp thanh cái (MSB → MDB → DB → phụ tải) */
-  const LEVEL_STEP_Y = 250;
+  const LEVEL_STEP_Y = 270; // +20 so với trước: chữ cáp tủ nhánh không bị ô tủ che
 
   const assignPositions = (
     node: DistributionNode,

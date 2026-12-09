@@ -4,8 +4,7 @@ import { BREAKER_BRAND_LABELS } from '../data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
 import { Project, SystemCalculationResult } from '../types/electrical';
 import { registerPdfFonts, setPdfFont } from './pdfFonts';
-import { planSldPdfSheets } from './sldPdfPagination';
-import { buildDetailSldSvg, buildOverviewSldSvg } from './sldPdfSheetRenderer';
+import { buildPdfSldPages } from './sldPdfPages';
 import { renderSvgToPdfVector } from './svgToPdfVector';
 import { ensureProjectSubstations } from './treeHelpers';
 import {
@@ -986,14 +985,12 @@ export async function buildPdfReportPages(
   if (hasTextSections) pages.push(canvas);
 
   // ================= LAST PAGES: SƠ ĐỒ ĐƠN TUYẾN THEO BẢN VẼ TỔNG QUAN & CHI TIẾT TỦ DB =================
-  const sldPlan = planSldPdfSheets(project, calc);
-  const totalSldSheets = opts.sections.sld ? sldPlan.sheets.length : 0;
+  // Kiểu CAD (mặc định): đúng các tờ bản vẽ CAD theo mẫu; kiểu cũ: tổng quan + chi tiết tủ DB
+  const sldPages = opts.sections.sld ? buildPdfSldPages(project, calc, opts) : [];
+  const totalSldSheets = sldPages.length;
 
-  for (const sheet of opts.sections.sld ? sldPlan.sheets : []) {
-    const rendered =
-      sheet.kind === 'OVERVIEW'
-        ? buildOverviewSldSvg(project, calc, sheet, sldPlan, opts.layers)
-        : buildDetailSldSvg(project, calc, sheet, opts.layers);
+  for (const sheet of sldPages) {
+    const rendered = sheet.rendered;
 
     const boxX = MARGIN_X;
     const boxY = MARGIN_TOP + 46;
@@ -1793,14 +1790,12 @@ async function renderProjectPdfVector(
   } // hết mục Bảng phụ tải
 
   // Mục: Các trang Sơ đồ đơn tuyến Vector
-  const sldPlan = planSldPdfSheets(project, calc);
-  const totalSldSheets = opts.sections.sld ? sldPlan.sheets.length : 0;
+  // Kiểu CAD (mặc định): đúng các tờ bản vẽ CAD theo mẫu; kiểu cũ: tổng quan + chi tiết tủ DB
+  const sldPages = opts.sections.sld ? buildPdfSldPages(project, calc, opts) : [];
+  const totalSldSheets = sldPages.length;
 
-  for (const sheet of opts.sections.sld ? sldPlan.sheets : []) {
-    const rendered =
-      sheet.kind === 'OVERVIEW'
-        ? buildOverviewSldSvg(project, calc, sheet, sldPlan, opts.layers)
-        : buildDetailSldSvg(project, calc, sheet, opts.layers);
+  for (const sheet of sldPages) {
+    const rendered = sheet.rendered;
 
     if (currentPageUsed) doc.addPage('a4', 'landscape');
     currentPageUsed = true;

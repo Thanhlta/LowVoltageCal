@@ -1533,10 +1533,60 @@ export function NodeInspector({
                     <option value="PRIORITY_ONLY">
                       Chỉ cấp tải ưu tiên & PCCC của {msbUnit.rootMsb.code}
                     </option>
-                    <option value="ALL_LOADS">
+                    <option value="ALL_LOADS" disabled={gen.priorityBusSplit === true}>
                       Cấp 100% toàn bộ phụ tải của {msbUnit.rootMsb.code}
                     </option>
                   </select>
+                </div>
+
+                {/* Tách thanh cái ưu tiên + ACB liên lạc (bus coupler) */}
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded space-y-2">
+                  <label className="flex items-start justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800">
+                        Tách thanh cái ưu tiên + ACB liên lạc
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Thanh cái {msbUnit.rootMsb.code} chia 2 phân đoạn: ưu tiên (ACB MBA + ACB MPĐ) và không ưu tiên
+                        (nối qua ACB liên lạc). Có lưới: ACB liên lạc đóng; mất lưới (MPĐ chạy) hoặc báo cháy: ACB liên
+                        lạc mở. Tủ tích "Phụ tải ưu tiên" tự chuyển sang phân đoạn ưu tiên.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={gen.priorityBusSplit === true}
+                      onChange={(e) =>
+                        updateThisGen((g) => ({
+                          ...g,
+                          priorityBusSplit: e.target.checked,
+                          ...(e.target.checked ? { operationMode: 'PRIORITY_ONLY' as GeneratorOperationMode } : {}),
+                        }))
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-600"
+                    />
+                  </label>
+                  {genCalc.busCoupler && (
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-700 pt-1.5 border-t border-slate-200">
+                      <span className="text-slate-500 font-sans">ACB liên lạc</span>
+                      <span className="text-right font-semibold">
+                        {genCalc.busCoupler.breakerFrameA}AF/{genCalc.busCoupler.breakerInA}AT · {genCalc.busCoupler.breakerIcuKa}kA
+                      </span>
+                      <span className="text-slate-500 font-sans">Phân đoạn ưu tiên</span>
+                      <span className="text-right">
+                        {genCalc.busCoupler.priorityKw} kW · {genCalc.busCoupler.priorityCurrentA} A
+                      </span>
+                      <span className="text-slate-500 font-sans">Phân đoạn không ưu tiên</span>
+                      <span className="text-right">
+                        {genCalc.busCoupler.nonPriorityKw} kW · {genCalc.busCoupler.nonPriorityCurrentA} A
+                      </span>
+                      <span className="text-slate-500 font-sans">Lộ ưu tiên</span>
+                      <span className="text-right truncate" title={genCalc.busCoupler.priorityLineCodes.join(', ')}>
+                        {genCalc.busCoupler.priorityLineCodes.length > 0
+                          ? genCalc.busCoupler.priorityLineCodes.join(', ')
+                          : '—'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">

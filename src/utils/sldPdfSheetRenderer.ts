@@ -14,6 +14,7 @@ import { SldPdfSheet, SldSheetPlan } from './sldPdfPagination';
 import { ensureProjectSubstations } from './treeHelpers';
 import { ALL_LAYERS_ON, PdfLayers } from './pdfExportOptions';
 import type { SpdResult } from '../types/electrical';
+import { cableTextFill } from './priorityStyle';
 
 export interface SldRenderedSvg {
   svgXml: string;
@@ -581,8 +582,8 @@ export function buildOverviewSldSvg(
             <line x1="${sx}" y1="${cbY + 18}" x2="${sx}" y2="${cardTopY}" stroke="${stroke}" stroke-width="2.5" />
             ${on('cable', `<g transform="translate(${sx + 8}, ${cbY + 34})">
               <rect x="-3" y="-10" width="166" height="26" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
-              <text x="0" y="0" font-size="9" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
-              <text x="0" y="12" font-size="8.8" fill="#64748B" font-family="${FONT_MONO}">L=${db.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
+              <text x="0" y="0" font-size="9" fill="${cableTextFill(res, '#334155')}" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
+              <text x="0" y="12" font-size="8.8" fill="${cableTextFill(res, '#64748B')}" font-family="${FONT_MONO}">L=${db.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
             </g>`)}
             <rect x="${sx - 82}" y="${cardTopY}" width="164" height="84" rx="4" fill="#FFFFFF" stroke="${isPriority ? '#DC2626' : '#CBD5E1'}" stroke-width="1.3" />
             <text x="${sx}" y="${cardTopY + 16}" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(db.code)} · ${esc(db.name.slice(0, 14))}</text>
@@ -657,7 +658,7 @@ function layoutDetailBranch(
   const leaves = Math.max(1, measureSubtreeLeaves(node));
   const span = leaves * leafUnitWidth;
   const centerX = startX + span / 2;
-  const nextBusY = parentBusY + 250;
+  const nextBusY = parentBusY + 270;
 
   const positionedChildren: PositionedDetailBranch[] = [];
   let cursorX = startX;
@@ -674,7 +675,7 @@ function layoutDetailBranch(
     node,
     x: centerX,
     parentBusY,
-    busY: node.kind === 'LOAD' ? parentBusY + 250 : nextBusY,
+    busY: node.kind === 'LOAD' ? parentBusY + 270 : nextBusY,
     children: positionedChildren,
   };
 }
@@ -698,7 +699,7 @@ function renderDetailBranchSvg(
   const breakerY = parentBusY + 46;
   const cableTopY = breakerY + 18;
   const cableBottomY =
-    isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 200;
+    isSubPanelKind(node.kind) ? parentBusY + 205 : parentBusY + 200;
   // Chữ cáp viết dọc theo tuyến (đọc từ dưới lên) bên phải đường cáp
   const upsOnFeeder = isSubPanelKind(node.kind) && !!res.ups?.enabled;
   const cableTextX = upsOnFeeder ? x + 78 : x + 14;
@@ -722,8 +723,8 @@ function renderDetailBranchSvg(
     ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, brandShort)}
     <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
     ${on('cable', `<g transform="translate(${cableTextX}, ${cableTextMidY}) rotate(-90)" font-family="${FONT_MONO}">
-      <text x="0" y="0" text-anchor="middle" font-size="9.5" fill="#334155">${esc(res.cableLabel)}</text>
-      <text x="0" y="12" text-anchor="middle" font-size="9" fill="#64748B">PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
+      <text x="0" y="0" text-anchor="middle" font-size="9.5" fill="${cableTextFill(res, '#334155')}">${esc(res.cableLabel)}</text>
+      <text x="0" y="12" text-anchor="middle" font-size="9" fill="${cableTextFill(res, '#64748B')}">PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
       ${res.raceway.kind !== 'NONE' ? `<text x="0" y="23" text-anchor="middle" font-size="8.5" fill="${res.raceway.status === 'FAIL' ? '#DC2626' : res.raceway.status === 'WARNING' ? '#B45309' : '#0F766E'}">${esc(res.raceway.shortLabel)} (${res.raceway.fillPercent}%)</text>` : ''}
     </g>`)}
   `);
@@ -753,9 +754,9 @@ function renderDetailBranchSvg(
       ${on("power", `<text x="${x}" y="${cableBottomY + 32}" text-anchor="middle" font-size="10" fill="#334155" font-family="${FONT_MONO}">${res.activePowerKw}kW · ${res.designCurrentA}A · cosφ ${res.cosPhi}</text>`)}
       ${on("ik", `<text x="${x}" y="${cableBottomY + 46}" text-anchor="middle" font-size="9.5" fill="#475569" font-family="${FONT_MONO}">Ik3=${res.ik3MaxKa}kA · ΔU=${res.cumulativeDropPercent}%</text>`)}
       ${L.spd && res.spd ? renderSpdBadgeSvg(x - 74, cableBottomY - 16, res.spd) : ""}
-      <line x1="${x}" y1="${cableBottomY + 58}" x2="${x}" y2="${parentBusY + 250}" stroke="#0F172A" stroke-width="2.5" />
-      <line x1="${childMinX}" y1="${parentBusY + 250}" x2="${childMaxX}" y2="${parentBusY + 250}" stroke="#0F172A" stroke-width="4" stroke-linecap="round" />
-      ${renderPeSvg(childMinX + 10, parentBusY + 250)}
+      <line x1="${x}" y1="${cableBottomY + 58}" x2="${x}" y2="${parentBusY + 270}" stroke="#0F172A" stroke-width="2.5" />
+      <line x1="${childMinX}" y1="${parentBusY + 270}" x2="${childMaxX}" y2="${parentBusY + 270}" stroke="#0F172A" stroke-width="4" stroke-linecap="round" />
+      ${renderPeSvg(childMinX + 10, parentBusY + 270)}
     `);
   } else {
     const isMotor = node.category === 'MOTOR' || node.category === 'FIRE_PUMP';
@@ -853,7 +854,7 @@ export function buildDetailSldSvg(
     ...blocks.map((b) => getTreeDepth(b.visibleChildren))
   );
   const dbBusY = 278;
-  const canvasHeight = dbBusY + maxTreeDepth * 250 + 100;
+  const canvasHeight = dbBusY + maxTreeDepth * 270 + 100;
 
   let cursorX = 50;
   const parts: string[] = [];
@@ -926,8 +927,8 @@ export function buildDetailSldSvg(
         <line x1="${dbCenterX}" y1="${cbY + 18}" x2="${dbCenterX}" y2="${dbCardTopY}" stroke="${dbStroke}" stroke-width="2.5" />
         ${on('cable', `<g transform="translate(${dbCenterX + 12}, ${cbY + 32})">
           <rect x="-4" y="-10" width="188" height="36" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
-          <text x="0" y="0" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
-          <text x="0" y="12" font-size="9" fill="#64748B" font-family="${FONT_MONO}">L=${db.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
+          <text x="0" y="0" font-size="9.5" fill="${cableTextFill(res, '#334155')}" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
+          <text x="0" y="12" font-size="9" fill="${cableTextFill(res, '#64748B')}" font-family="${FONT_MONO}">L=${db.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
           <text x="0" y="23" font-size="8.8" fill="#0F766E" font-family="${FONT_MONO}">${esc(res.raceway.shortLabel)}${res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}</text>
         </g>`)}
       `);

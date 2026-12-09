@@ -2,6 +2,7 @@ import { markFireShuntTrip } from './fireShuntTrip';
 import { clampPanelKdt } from './demandFactor';
 import { assessGenProtection } from './genProtection';
 import {
+  ACB_FRAME_RATINGS_A,
   ATS_RATINGS_A,
   BREAKER_BRAND_SHORT,
   BREAKER_ICU_KA,
@@ -37,6 +38,7 @@ import {
   CheckStatus,
   DistributionNode,
   GeneratorCalculation,
+  PriorityBusCouplerCalculation,
   GeneratorConfig,
   MsbCalculationResult,
   MsbUnit,
@@ -1616,6 +1618,34 @@ function computeGeneratorForMsb(params: {
     reqKw = prio.pKw;
     reqQ = prio.qKvar;
   }
+  // Tách thanh cái (theo bản vẽ mẫu SLD): phân đoạn ƯU TIÊN có ACB MBA + ACB MPĐ + các lộ được tích ưu tiên;
+  // phân đoạn KHÔNG ưu tiên nối qua ACB liên lạc. MPĐ cấp TOÀN BỘ phân đoạn ưu tiên.
+  const splitBus = genConfig.enabled && genConfig.priorityBusSplit === true;
+  const msbKdtForSplit = clampPanelKdt(rootMsb.demandFactor);
+  const priorityLines: DistributionNode[] = [];
+  let prioSecKw = 0;
+  let prioSecQ = 0;
+  let nonPrioSecKw = 0;
+  let nonPrioSecQ = 0;
+  if (splitBus) {
+    for (const ch of rootMsb.children) {
+      const a = aggMap[ch.id];
+      if (isPriorityNode(ch)) {
+        priorityLines.push(ch);
+        prioSecKw += a?.activeKw ?? 0;
+        prioSecQ += a?.reactiveKvar ?? 0;
+      } else {
+        nonPrioSecKw += a?.activeKw ?? 0;
+        nonPrioSecQ += a?.reactiveKvar ?? 0;
+      }
+    }
+    prioSecKw *= msbKdtForSplit;
+    prioSecQ *= msbKdtForSplit;
+    nonPrioSecKw *= msbKdtForSplit;
+    nonPrioSecQ *= msbKdtForSplit;
+    reqKw = prioSecKw;
+    reqQ = prioSecQ;
+  }
   const reqKva = Math.sqrt(reqKw * reqKw + reqQ * reqQ);
   const reqCosPhi = reqKva > 0.001 ? Math.min(0.999, reqKw / reqKva) : 0.85;
 
@@ -1818,7 +1848,59 @@ function computeGeneratorForMsb(params: {
       ? `Liên động ${gridSideType} ${atsRatingA}A ⇄ ${interlockGenBreakerType} ${interlockGenBreakerInA}A`
       : `${genConfig.atsInterlockType === 'ATS_3P' ? 'ATS 3P' : 'ATS 4P'} ${atsRatingA}A`;
 
+  // ACB liên lạc: có lưới → đóng, cấp phân đoạn KHÔNG ưu tiên từ phân đoạn ưu tiên (MBA);
+  // mất lưới (MPĐ chạy) hoặc báo cháy → mở (cuộn cắt ST). Chọn theo tải phân đoạn không ưu tiên.
+  let busCoupler: PriorityBusCouplerCalculation | undefined;
+  if (splitBus) {
+    const kva = Math.sqrt(prioSecKw * prioSecKw + prioSecQ * prioSecQ);
+    const nonKva = Math.sqrt(nonPrioSecKw * nonPrioSecKw + nonPrioSecQ * nonPrioSecQ);
+    const ibCoupler = (nonKva * 1000) / (Math.sqrt(3) * uLine);
+    const ib = (kva * 1000) / (Math.sqrt(3) * uLine);
+    const inA = pickStandardBreakerIn(ibCoupler, 1.1);
+    const frame = ACB_FRAME_RATINGS_A.find((f) => f >= inA) ?? inA;
+    const icu = pickStandardIcu(ik3SecondaryKa, 'ACB');
+    busCoupler = {
+      priorityLineCodes: priorityLines.map((n) => n.code),
+      priorityKw: Number(prioSecKw.toFixed(2)),
+      priorityKva: Number(kva.toFixed(2)),
+      priorityCurrentA: Number(ib.toFixed(1)),
+      nonPriorityKw: Number(nonPrioSecKw.toFixed(2)),
+      nonPriorityCurrentA: Number(ibCoupler.toFixed(1)),
+      breakerInA: inA,
+      breakerFrameA: frame,
+      breakerIcuKa: icu,
+      breakerModel: resolveEquipmentModel(projectBreakerBrand, 'ACB', inA, icu),
+      label: `ACB liên lạc ${frame}AF/${inA}AT`,
+    };
+  }
+
   const genIssues: CheckIssue[] = [];
+  if (splitBus) {
+    if (priorityLines.length === 0) {
+      genIssues.push({
+        code: 'GEN_SPLIT_EMPTY',
+        severity: 'WARNING',
+        message: 'Đã tách thanh cái ưu tiên nhưng chưa có lộ ra nào của MSB được tích "Tải ưu tiên".',
+        recommendation: 'Chọn các tủ cấp từ MSB cần chạy MPĐ và tích "Phụ tải ưu tiên" — tủ sẽ tự chuyển sang phân đoạn ưu tiên.',
+      });
+    }
+    const hidden = rootMsb.children.filter(
+      (ch) => !isPriorityNode(ch) && aggregatePriority(ch, false).pKw > 0.001
+    );
+    if (hidden.length > 0) {
+      genIssues.push({
+        code: 'GEN_SPLIT_HIDDEN_PRIORITY',
+        severity: 'WARNING',
+        message: `${hidden.length} lộ ở phân đoạn KHÔNG ưu tiên có phụ tải ưu tiên bên trong (${hidden
+          .slice(0, 4)
+          .map((n) => n.code)
+          .join(', ')}${hidden.length > 4 ? '…' : ''}): khi mất lưới các tải này không được cấp từ MPĐ.`,
+        recommendation:
+          'Tích "Phụ tải ưu tiên" cho cả tủ để chuyển sang phân đoạn ưu tiên, hoặc tách các tải ưu tiên sang một tủ riêng cấp từ phân đoạn ưu tiên.',
+        action: { label: `Chọn ${hidden[0].code}`, kind: 'SELECT_NODE', targetNodeId: hidden[0].id },
+      });
+    }
+  }
   if (genConfig.enabled) {
     if (genConfig.operationMode === 'PRIORITY_ONLY' && reqKva <= 0.1) {
       genIssues.push({
@@ -1924,6 +2006,7 @@ function computeGeneratorForMsb(params: {
     interlockGenBreakerInA,
     interlockGenBreakerType,
     interlockGenBreakerIcuKa,
+    busCoupler,
     atsLabel,
     recommendedUnitKva,
     status: genStatus,
@@ -1952,12 +2035,19 @@ export function markGeneratorFedNodes(
   nodesById: Record<string, CalculatedNodeResult>
 ): void {
   const enabled = !!genConfig?.enabled;
-  const allLoads = genConfig?.operationMode === 'ALL_LOADS';
-  const walk = (node: DistributionNode, inherited: boolean, isRoot: boolean) => {
-    const fed = enabled && (allLoads || inherited || (!isRoot && isPriorityNode(node)));
+  const split = genConfig?.priorityBusSplit === true;
+  const allLoads = !split && genConfig?.operationMode === 'ALL_LOADS';
+  // Tách thanh cái ưu tiên: chỉ lộ ra trực tiếp của MSB được tích ưu tiên (cả tủ) mới được MPĐ cấp
+  const walk = (node: DistributionNode, inherited: boolean, isRoot: boolean, depth = 0) => {
+    const fed =
+      enabled &&
+      (allLoads || inherited || (!isRoot && isPriorityNode(node) && (!split || depth === 1)));
     const res = nodesById[node.id];
-    if (res) res.fedByGenerator = fed;
-    for (const ch of node.children) walk(ch, fed && !isRoot, false);
+    if (res) {
+      res.fedByGenerator = fed;
+      res.priorityFed = fed && !allLoads && !isRoot;
+    }
+    for (const ch of node.children) walk(ch, fed && !isRoot, false, depth + 1);
   };
   walk(rootMsb, false, true);
 }

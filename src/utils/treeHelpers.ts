@@ -305,3 +305,30 @@ export function moveMsbChildStepInSubstations(
   }));
 }
 
+
+/**
+ * Tách thanh cái ưu tiên (generator.priorityBusSplit): sắp lộ ra của MSB — lộ KHÔNG ưu tiên trước
+ * (phân đoạn MBA), lộ ƯU TIÊN sau (phân đoạn MPĐ). Giữ nguyên thứ tự trong từng nhóm.
+ * Trả về đúng đối tượng cũ khi không có gì thay đổi.
+ */
+export function arrangePriorityBusFeeders(project: Project): Project {
+  const subs = project.substations;
+  if (!subs) return project;
+  let changed = false;
+  const nextSubs = subs.map((sub) => {
+    let subChanged = false;
+    const msbs = sub.msbs.map((m) => {
+      if (!m.generator?.enabled || !m.generator.priorityBusSplit) return m;
+      const kids = m.rootMsb.children;
+      const isPrio = (n: DistributionNode) => n.priorityLoad === true || n.category === 'FIRE_PUMP';
+      const ordered = [...kids.filter((n) => !isPrio(n)), ...kids.filter(isPrio)];
+      if (ordered.every((n, i) => n === kids[i])) return m;
+      subChanged = true;
+      return { ...m, rootMsb: { ...m.rootMsb, children: ordered } };
+    });
+    if (!subChanged) return sub;
+    changed = true;
+    return { ...sub, msbs };
+  });
+  return changed ? { ...project, substations: nextSubs } : project;
+}
