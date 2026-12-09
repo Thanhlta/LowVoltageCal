@@ -51,7 +51,12 @@ export const TPL_LAYERS = {
   EQUIP: 'Equipment',
   MV: 'ME-E.MV-Eqmt',
   TITLE: 'SLD-TITLEBLOCK',
+  /** Dây tín hiệu báo cháy → cuộn cắt Shunt Trip */
+  FIRE: 'FIRE-ALARM',
 } as const;
+
+/** Cao độ đường tín hiệu FIRE ALARM chung dưới các CB (theo bản vẽ mẫu) */
+const FIRE_ALARM_Y = -123;
 
 /** Bước cột lộ ra & kích thước theo bản vẽ mẫu (đơn vị bản vẽ) */
 const P = 137.5;
@@ -307,7 +312,6 @@ interface FeederColumn {
 interface SheetContext {
   showMeters: boolean;
   showBms: boolean;
-  shuntTripNonPriority: boolean;
 }
 
 function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetContext) {
@@ -339,8 +343,11 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   r.text(x - 6, -50, 15, `${type}-${breakerPoles(col.node, type)}`, L.TEXT, { at: A.MiddleRight, color: cbColor });
   r.text(x - 6, -79, 15, `${inA}A`, L.TEXT, { at: A.MiddleRight, color: cbColor });
   r.text(x - 6, -100, 15, `${icu}kA`, L.TEXT, { at: A.MiddleRight, color: cbColor });
-  if (ctx.shuntTripNonPriority && col.node && !col.node.priorityLoad && col.node.category !== 'FIRE_PUMP') {
-    r.text(x + 10, -58, 9, 'ST', L.TEXT, { at: A.MiddleLeft });
+  // Cuộn cắt Shunt Trip: cắt lộ không ưu tiên khi có tín hiệu FIRE ALARM
+  if (col.kind === 'NODE' && col.res?.fireShuntTrip) {
+    r.rect(x + 18, -63, x + 31, -53, L.THIETBI);
+    r.text(x + 24.5, -58, 7, 'ST', L.THIETBI, { at: A.MiddleCenter });
+    r.line(x + 24.5, -63, x + 24.5, FIRE_ALARM_Y, L.FIRE);
   }
 
   r.line(x, Y.cbBot - 3, x, Y.panelTop, L.DAY);
@@ -348,8 +355,8 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   // Biến dòng & đồng hồ đa năng
   if (ctx.showMeters && inA >= 63) {
     drawCt(r, x + 8, Y.ctMid);
-    r.text(x + 22, -150, 12, '3xMCT', L.TEXT, { at: A.MiddleLeft });
-    r.text(x + 22, -163, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
+    r.text(x + 36, -150, 12, '3xMCT', L.TEXT, { at: A.MiddleLeft });
+    r.text(x + 36, -163, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
     r.rect(x - 54, -201, x - 23, -174, L.THIETBI);
     r.text(x - 38.5, -187.5, 12, 'MM', L.TEXT, { at: A.MiddleCenter });
     r.line(x - 23, Y.ctMid, x, Y.ctMid, L.THIETBI);
@@ -816,7 +823,6 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
   const ctx: SheetContext = {
     showMeters: panel.kind === 'MSB' || panel.kind === 'MDB',
     showBms: panel.kind === 'MSB',
-    shuntTripNonPriority: isMsb && genEnabled,
   };
 
   return slices.map((slice, sIdx) => {
@@ -832,6 +838,27 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     drawTableHeader(r);
     slice.forEach((col, i) => drawFeederColumn(r, FIRST_COL_X + i * P, col, ctx));
     if (spd && res) drawSpdColumn(r, -95, res);
+
+    // Đường tín hiệu FIRE ALARM chung nối các cuộn cắt ST
+    const stXs = slice
+      .map((col, i) => (col.kind === 'NODE' && col.res?.fireShuntTrip ? FIRST_COL_X + i * P + 24.5 : null))
+      .filter((v): v is number => v !== null);
+    if (stXs.length > 0) {
+      const xDown = FIRST_COL_X - P / 2 - 10;
+      r.line(xDown, FIRE_ALARM_Y, Math.max(...stXs), FIRE_ALARM_Y, L.FIRE);
+      r.line(xDown, FIRE_ALARM_Y, xDown, -215, L.FIRE);
+      r.pline(
+        [
+          [xDown - 6, -215],
+          [xDown + 6, -215],
+          [xDown, -225],
+        ],
+        L.FIRE,
+        { closed: true }
+      );
+      r.text(xDown - 10, -232, 10, 'FIRE ALARM', L.TEXT, { at: A.MiddleRight });
+      r.text(xDown - 10, -246, 8, `ST: ${stXs.length} lộ cắt khi báo cháy`, L.TEXT, { at: A.MiddleRight });
+    }
 
     let busRight = lastColX + P * 0.75;
     const titleSuffix = slices.length > 1 ? ` (PHẦN ${sIdx + 1}/${slices.length})` : '';
@@ -973,6 +1000,7 @@ export function buildTemplateSldDxfString(
   dxf.addLayer(TPL_LAYERS.EQUIP, Colors.Red, 'Continuous');
   dxf.addLayer(TPL_LAYERS.MV, 150, 'Continuous');
   dxf.addLayer(TPL_LAYERS.TITLE, Colors.White, 'Continuous');
+  dxf.addLayer(TPL_LAYERS.FIRE, Colors.White, 'Continuous');
 
   const brandKey = project.settings.breakerBrand || 'SCHNEIDER';
   const exportDate = new Date().toLocaleDateString('vi-VN');

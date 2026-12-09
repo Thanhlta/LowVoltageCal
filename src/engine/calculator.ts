@@ -1,3 +1,4 @@
+import { markFireShuntTrip } from './fireShuntTrip';
 import {
   ATS_RATINGS_A,
   BREAKER_BRAND_SHORT,
@@ -2176,6 +2177,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
 
       markGeneratorFedNodes(rootMsb, genConfig, msbNodesById);
       assignSpdToPanels(rootMsb, msbNodesById, settings, uPhase);
+      markFireShuntTrip(rootMsb, msbNodesById);
 
       const genCalc = computeGeneratorForMsb({
         genConfig,

@@ -383,6 +383,8 @@ export interface CalculatedNodeResult {
   fedByGenerator?: boolean;
   /** SPD chọn cho tủ (không có với phụ tải hoặc khi tắt tính SPD) */
   spd?: SpdResult;
+  /** Lộ gắn cuộn cắt Shunt Trip — cắt khi có tín hiệu báo cháy (không chứa tải ưu tiên / PCCC) */
+  fireShuntTrip?: boolean;
   /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
   upstreamIk3Ka: number;
   /** Ngắn mạch 3 pha tại cuối đoạn cáp / thanh cái nút này */
