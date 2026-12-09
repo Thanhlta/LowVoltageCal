@@ -86,7 +86,10 @@ export interface DistributionNode {
   efficiency: number;
   /** Hệ số sử dụng Ksd (cho tải) hoặc hệ số đồng thời Kdt (cho tủ) */
   demandFactor: number;
-  /** Hệ số an toàn / khởi động (Safety / Starting factor, mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ & tải khác) */
+  /**
+   * Hệ số dự phòng chọn CB Kat: In ≥ Kat × Ib (mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ & tải khác).
+   * KHÔNG nhân vào Ib — Ib, sụt áp và dòng pha luôn là giá trị tính toán thực.
+   */
   safetyFactor?: number;
   /** Hệ số công suất cos phi */
   cosPhi: number;
@@ -296,9 +299,9 @@ export interface CalculatedNodeResult {
   reactivePowerKvar: number;
   apparentPowerKva: number;
   cosPhi: number;
-  /** Hệ số an toàn / khởi động áp dụng vào Ib */
+  /** Hệ số dự phòng chọn CB Kat (In ≥ Kat × Ib) */
   safetyFactor: number;
-  /** Dòng điện tính toán Ib (A) */
+  /** Dòng điện tính toán Ib (A) — dòng thực, không nhân Kat */
   designCurrentA: number;
   /** Dòng phân bổ trên từng pha L1, L2, L3 (A) */
   phaseCurrentsA: { L1: number; L2: number; L3: number };
@@ -319,7 +322,13 @@ export interface CalculatedNodeResult {
   breakerLabel: string;
   /** Trở kháng & Ngắn mạch (IEC 60909) */
   segmentImpedance: { rOhm: number; xOhm: number };
+  /** Tổng trở pha cộng dồn từ nguồn, R ở 20°C — dùng tính Ik3 max (IEC 60909) */
   totalImpedance: { rOhm: number; xOhm: number; zOhm: number };
+  /**
+   * Tổng trở vòng sự cố pha–PE cộng dồn từ nguồn, dùng tính Ik1 min.
+   * Nguồn: (2·Z1 + Z0)/3 (MBA Dyn: Z0 ≈ Z1); mỗi đoạn cáp: 1.15 × (R_pha + R_PE) ở nhiệt độ làm việc, X = 2·X_pha.
+   */
+  loopImpedance: { rOhm: number; xOhm: number; zOhm: number };
   /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
   upstreamIk3Ka: number;
   /** Ngắn mạch 3 pha tại cuối đoạn cáp / thanh cái nút này */

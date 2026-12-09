@@ -106,6 +106,25 @@ function pickDefaultBreakerType(inA: number, kind: 'MSB' | 'DB' | 'LOAD'): Break
 }
 
 /**
+ * Bội số ngưỡng cắt tức thời Im/In theo đường cong & loại CB.
+ * - 'max': cận trên dung sai = ngưỡng ĐẢM BẢO cắt (dùng kiểm tra Ik1 min / Lmax)
+ * - 'min': cận dưới dung sai = ngưỡng có thể bắt đầu cắt (dùng giới hạn chọn lọc dòng Is của CB cấp trên)
+ * MCB IEC 60898-1: B 3–5, C 5–10, D 10–20 · MCCB nhiệt-từ 10In ±20% · ACB/MCCB điện tử Isd 8In ±10%
+ */
+export function magTripMultiplier(
+  curve: BreakerCurve,
+  type: BreakerType,
+  bound: 'max' | 'min' = 'max'
+): number {
+  const hi = bound === 'max';
+  if (curve === 'B') return hi ? 5 : 3;
+  if (curve === 'C') return hi ? 10 : 5;
+  if (curve === 'D') return hi ? 20 : 10;
+  if (curve === 'ELEC' || type === 'ACB') return hi ? 8.8 : 7.2;
+  return hi ? 12 : 8; // TM
+}
+
+/**
  * Chọn tiết diện dây tiếp địa (PE / E) theo IEC 60364-5-54 Bảng 54.2:
  * - S <= 16mm²: S_PE = S
  * - 16 < S <= 35mm²: S_PE = 16mm²
@@ -187,12 +206,12 @@ function aggregateLoads(
     const reactiveKvar = activeKw * tanPhi;
     const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
 
+    // Kat chỉ dùng khi chọn CB (In ≥ Kat × Ib), không nhân vào Ib (IEC 60364-4-43: Ib ≤ In ≤ Iz)
     const sf = getNodeSafetyFactor(node);
     const is1P = node.phase !== '3P';
-    const baseCurrentA = is1P
+    const designCurrentA = is1P
       ? (apparentKva * 1000) / settings.voltagePhaseV
       : (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
-    const designCurrentA = baseCurrentA * sf;
 
     const phaseCurrentsA = { L1: 0, L2: 0, L3: 0 };
     if (node.phase === '3P') {
@@ -246,9 +265,7 @@ function aggregateLoads(
   const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
   const cosPhi = apparentKva > 0.001 ? Math.min(0.999, activeKw / apparentKva) : 0.9;
   const designCurrentA =
-    apparentKva > 0
-      ? ((apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV)) * sf
-      : 0;
+    apparentKva > 0 ? (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV) : 0;
 
   const res: AggregatedLoad = {
     installedKw: sumInstalled,
@@ -287,10 +304,16 @@ function evaluateSegment(params: {
   agg: AggregatedLoad;
   cable: CableInput;
   breaker: BreakerInput;
+  /** Tổng trở pha phía nguồn, R ở 20°C (cho Ik3 max) */
   upstreamImpedance: { rOhm: number; xOhm: number };
+  /** Tổng trở vòng sự cố pha–PE phía nguồn (cho Ik1 min) */
+  upstreamLoopImpedance: { rOhm: number; xOhm: number };
   upstreamDropPercent: number;
   upstreamBreakerInA: number | null;
   upstreamBreakerType: BreakerType | null;
+  upstreamBreakerCurve: BreakerCurve | null;
+  /** In tối thiểu của CB (vd. CB tổng MBA → MSB ≥ In MBA) */
+  minBreakerInA?: number;
   voltageLineV: number;
   voltagePhaseV: number;
   allowedDropPercent: number;
@@ -313,9 +336,12 @@ function evaluateSegment(params: {
     cable,
     breaker,
     upstreamImpedance,
+    upstreamLoopImpedance,
     upstreamDropPercent,
     upstreamBreakerInA,
     upstreamBreakerType,
+    upstreamBreakerCurve,
+    minBreakerInA,
     voltageLineV,
     voltagePhaseV,
     allowedDropPercent,
@@ -334,11 +360,17 @@ function evaluateSegment(params: {
   const upstreamIk3Ka = zUp > 0 ? (cMax * voltageLineV) / (Math.sqrt(3) * zUp * 1000) : 0;
 
   // Chọn CB (nếu tủ có UPS dự phòng thì dòng thiết kế đầu vào bao gồm tổn hao + dòng nạp ắc quy)
+  // Ib là dòng thực; Kat (agg.safetyFactor) chỉ là hệ số dự phòng khi chọn In: In ≥ Kat × Ib
   const ib = agg.designCurrentA;
+  const kat = agg.safetyFactor;
   const feederDesignCurrentA =
     upsCalc && upsCalc.enabled ? Math.max(ib, upsCalc.inputCurrentWithChargeA) : ib;
+  const minInA = minBreakerInA ?? 0;
+  /** In tối thiểu cần cho một dòng tải cho trước (đã gồm Kat và ràng buộc In MBA) */
+  const requiredBreakerIn = (currentA: number) =>
+    pickStandardBreakerIn(Math.max(currentA * kat, minInA));
   const selectedBreakerInA = breaker.autoSelect
-    ? pickStandardBreakerIn(feederDesignCurrentA, 1.12)
+    ? requiredBreakerIn(feederDesignCurrentA)
     : breaker.manualInA;
   const selectedBreakerType = breaker.autoSelect
     ? pickDefaultBreakerType(selectedBreakerInA, kind)
@@ -394,6 +426,11 @@ function evaluateSegment(params: {
   const cosPhi = agg.cosPhi;
   const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
 
+  // Tỷ số R(θ làm việc)/R(20°C): XLPE 90°C, PVC 70°C; α20 Cu 0.00393, Al 0.00403 /°C
+  const conductorAlpha = cable.material === 'Al' ? 0.00403 : 0.00393;
+  const conductorOperatingTempC = cable.insulation === 'PVC' ? 70 : 90;
+  const conductorTempRatio = 1 + conductorAlpha * (conductorOperatingTempC - 20);
+
   const computeCableMetrics = (sectionMm2: number, runs: number) => {
     const row =
       CABLE_TABLE.find((r) => r.sectionMm2 === sectionMm2) ||
@@ -408,8 +445,22 @@ function evaluateSegment(params: {
     const baseAmpacityA = elec.iz0;
     const correctedAmpacityA = Number((elec.iz0 * kTotal * runs).toFixed(1));
 
+    // R trong bảng tra ở nhiệt độ làm việc (XLPE 90°C / PVC 70°C) → dùng cho sụt áp & Ik1 min
     const rSeg = (elec.rOhmKm * cable.lengthM) / (1000 * runs);
     const xSeg = (elec.xOhmKm * cable.lengthM) / (1000 * runs);
+    // R quy về 20°C cho Ik3 max (IEC 60909-0 §5.4: Ik max dùng R ở 20°C)
+    const rSegCold = rSeg / conductorTempRatio;
+    // Dây PE đi kèm từng sợi cáp (tiết diện theo IEC 60364-5-54) → điện trở dây bảo vệ của đoạn
+    const peSection = pickStandardPeSection(row.sectionMm2);
+    const peRow = CABLE_TABLE.find((r) => r.sectionMm2 === peSection) || row;
+    const peElec = getCableRowElectrical(
+      peRow,
+      cable.material,
+      cable.insulation,
+      cable.method,
+      isSinglePhase
+    );
+    const rPeSeg = (peElec.rOhmKm * cable.lengthM) / (1000 * runs);
 
     const bFactor = isSinglePhase ? 2 : Math.sqrt(3);
     const uRef = isSinglePhase ? voltagePhaseV : voltageLineV;
@@ -427,6 +478,8 @@ function evaluateSegment(params: {
       correctedAmpacityA,
       rSeg,
       xSeg,
+      rSegCold,
+      rPeSeg,
       segmentDropPercent,
     };
   };
@@ -478,8 +531,8 @@ function evaluateSegment(params: {
     }
   }
 
-  // Tổng trở & ngắn mạch tại cuối đoạn cáp
-  const rTot = upstreamImpedance.rOhm + chosen.rSeg;
+  // Tổng trở pha (R 20°C) & ngắn mạch 3 pha cực đại tại cuối đoạn cáp
+  const rTot = upstreamImpedance.rOhm + chosen.rSegCold;
   const xTot = upstreamImpedance.xOhm + chosen.xSeg;
   const zTot = Math.sqrt(rTot * rTot + xTot * xTot);
 
@@ -488,9 +541,13 @@ function evaluateSegment(params: {
   const kappa = 1.02 + 0.98 * Math.exp(-3 * rxRatio);
   const ipkKa = kappa * Math.sqrt(2) * ik3MaxKa;
 
-  // Ngắn mạch 1 pha cực tiểu cuối tuyến
-  const rLoop = upstreamImpedance.rOhm + 2 * chosen.rSeg * 1.15;
-  const xLoop = upstreamImpedance.xOhm + 2 * chosen.xSeg;
+  // Ngắn mạch 1 pha (pha–PE) cực tiểu cuối tuyến, sơ đồ TN-S.
+  // Vòng sự cố = vòng phía nguồn (đã gồm cả dây pha + PE các đoạn cấp trên) + đoạn này.
+  // Hệ số 1.15 đưa R từ nhiệt độ làm việc lên nhiệt độ khi sự cố (≈1.5×R20, IEC 60909-0 Ik min).
+  const LOOP_HOT_FACTOR = 1.15;
+  const loopSegR = (c: { rSeg: number; rPeSeg: number }) => LOOP_HOT_FACTOR * (c.rSeg + c.rPeSeg);
+  const rLoop = upstreamLoopImpedance.rOhm + loopSegR(chosen);
+  const xLoop = upstreamLoopImpedance.xOhm + 2 * chosen.xSeg;
   const zLoop = Math.sqrt(rLoop * rLoop + xLoop * xLoop);
   const ik1MinKa = zLoop > 0 ? (cMin * voltagePhaseV) / (zLoop * 1000) : 0;
 
@@ -527,19 +584,19 @@ function evaluateSegment(params: {
   const issues: CheckIssue[] = [];
 
   if (ib > selectedBreakerInA) {
-    const recIn = pickStandardBreakerIn(ib, 1.12);
+    const recIn = requiredBreakerIn(ib);
     issues.push({
       code: 'CB_OVERLOAD',
       severity: 'FAIL',
       message: `Dòng tải Ib (${ib.toFixed(1)}A) vượt quá In CB (${selectedBreakerInA}A).`,
-      recommendation: `Nâng dòng định mức CB lên tối thiểu ${recIn}A (tải ${((ib / recIn) * 100).toFixed(1)}% ≤ 89%) hoặc bật "Tự chọn CB"; đồng thời đảm bảo cáp có Iz ≥ ${recIn}A.`,
+      recommendation: `Nâng dòng định mức CB lên tối thiểu ${recIn}A (In ≥ Kat×Ib = ${kat.toFixed(2)}×${ib.toFixed(1)}A) hoặc bật "Tự chọn CB"; đồng thời đảm bảo cáp có Iz ≥ ${recIn}A.`,
       action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
       secondaryAction: !breaker.autoSelect
         ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
         : undefined,
     });
   } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > selectedBreakerInA) {
-    const recIn = pickStandardBreakerIn(upsCalc.inputCurrentWithChargeA, 1.12);
+    const recIn = requiredBreakerIn(upsCalc.inputCurrentWithChargeA);
     issues.push({
       code: 'UPS_FEEDER_CB',
       severity: 'FAIL',
@@ -548,19 +605,34 @@ function evaluateSegment(params: {
       action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
     });
   } else if (ib > selectedBreakerInA * 0.9) {
-    const recIn = pickStandardBreakerIn(ib, 1.12);
+    const recIn = requiredBreakerIn(ib);
     if (recIn > selectedBreakerInA) {
       issues.push({
         code: 'CB_HIGH_LOAD',
         severity: 'WARNING',
         message: `CB đang mang tải sát định mức (${((ib / selectedBreakerInA) * 100).toFixed(1)}%: Ib=${ib.toFixed(1)}A vs In=${selectedBreakerInA}A), dễ nhảy nhiệt nhầm.`,
-        recommendation: `Nên nâng CB lên cấp ${recIn}A (tải ${((ib / recIn) * 100).toFixed(1)}% ≤ 89%) để đảm bảo dự phòng nhiệt và tuổi thọ tiếp điểm; kiểm tra cáp đạt Iz ≥ ${recIn}A.`,
+        recommendation: `Nên nâng CB lên cấp ${recIn}A (In ≥ Kat×Ib = ${kat.toFixed(2)}×${ib.toFixed(1)}A) để đảm bảo dự phòng nhiệt và tuổi thọ tiếp điểm; kiểm tra cáp đạt Iz ≥ ${recIn}A.`,
         action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
         secondaryAction: !breaker.autoSelect
           ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
           : undefined,
       });
     }
+  }
+
+  // CB tổng lộ MBA → MSB nhỏ hơn dòng định mức MBA (chỉ xảy ra khi chọn tay)
+  if (minInA > 0 && selectedBreakerInA < minInA) {
+    const recIn = pickStandardBreakerIn(minInA);
+    issues.push({
+      code: 'MAIN_CB_BELOW_TR',
+      severity: 'WARNING',
+      message: `CB tổng (${selectedBreakerInA}A) nhỏ hơn dòng định mức MBA In=${minInA.toFixed(0)}A — không khai thác hết công suất trạm.`,
+      recommendation: `Chọn CB tổng ≥ ${recIn}A theo In MBA; cáp/thanh dẫn MBA → MSB phải có Iz ≥ In CB.`,
+      action: { label: `Nâng CB tổng → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
+      secondaryAction: !breaker.autoSelect
+        ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
+        : undefined,
+    });
   }
 
   if (chosen.correctedAmpacityA < selectedBreakerInA) {
@@ -721,34 +793,42 @@ function evaluateSegment(params: {
   }
 
   // Kiểm tra cắt từ (magnetic trip) & Lmax (IEC 60364 / Ecodial)
-  const magMultiplier =
-    selectedBreakerCurve === 'B'
-      ? 5
-      : selectedBreakerCurve === 'C'
-        ? 10
-        : selectedBreakerCurve === 'D'
-          ? 14
-          : selectedBreakerType === 'ACB'
-            ? 8
-            : 10;
+  // Ngưỡng cắt tức thời ĐẢM BẢO cắt (cận trên dung sai):
+  // MCB IEC 60898-1: B 5In, C 10In, D 20In · MCCB nhiệt-từ 10In ±20% → 12In · ACB/điện tử Isd 8In ±10% → 8.8In
+  const magMultiplier = magTripMultiplier(selectedBreakerCurve, selectedBreakerType);
   const magThresholdA = selectedBreakerInA * magMultiplier;
   const magThresholdKa = magThresholdA / 1000;
-  const rho20 = cable.material === 'Cu' ? 0.0225 : 0.036;
-  const effectiveSection = chosen.sectionMm2 * chosen.runs;
-  const maxProtectedLengthM =
-    magThresholdA > 0
-      ? Math.round((0.8 * voltagePhaseV * effectiveSection) / (2 * rho20 * magThresholdA))
-      : 999;
 
-  if (ik1MinKa < magThresholdKa && kind === 'LOAD') {
+  // Lmax: chiều dài cáp lớn nhất để Ik1 min cuối tuyến còn ≥ ngưỡng cắt từ,
+  // tính trên chính vòng sự cố (gồm tổng trở phía nguồn): |Z_up + L·z'| = c_min·U0 / I_m
+  const lmaxFor = (c: { rSeg: number; rPeSeg: number; xSeg: number }): number => {
+    if (magThresholdA <= 0 || cable.lengthM <= 0) return 999;
+    const zLim = (cMin * voltagePhaseV) / magThresholdA;
+    const rPerM = loopSegR(c) / cable.lengthM;
+    const xPerM = (2 * c.xSeg) / cable.lengthM;
+    const ru = upstreamLoopImpedance.rOhm;
+    const xu = upstreamLoopImpedance.xOhm;
+    const a = rPerM * rPerM + xPerM * xPerM;
+    const b = 2 * (ru * rPerM + xu * xPerM);
+    const cc = ru * ru + xu * xu - zLim * zLim;
+    if (cc >= 0) return 0; // ngay tại thanh cái nguồn đã không đủ dòng cắt từ
+    if (a <= 0) return 999;
+    return Math.floor((-b + Math.sqrt(b * b - 4 * a * cc)) / (2 * a));
+  };
+  const maxProtectedLengthM = lmaxFor(chosen);
+
+  // Áp dụng cho mọi lộ (tải & tủ) — bảo vệ chống điện giật bằng cắt nguồn tự động, IEC 60364-4-41
+  if (ik1MinKa < magThresholdKa) {
     const canFixWithCurveB =
       selectedBreakerType === 'MCB' &&
       selectedBreakerCurve !== 'B' &&
       ik1MinKa >= (selectedBreakerInA * 5) / 1000;
-    const minSecForLen = Math.ceil(
-      (2 * rho20 * magThresholdA * cable.lengthM) / (0.8 * voltagePhaseV)
+    const nextSecRow = CABLE_TABLE.find(
+      (r) =>
+        r.sectionMm2 > chosen.sectionMm2 &&
+        lmaxFor(computeCableMetrics(r.sectionMm2, chosen.runs)) >= cable.lengthM
     );
-    const nextSecRow = CABLE_TABLE.find((r) => r.sectionMm2 * chosen.runs >= minSecForLen);
+    const minSecForLen = nextSecRow ? nextSecRow.sectionMm2 : CABLE_TABLE[CABLE_TABLE.length - 1].sectionMm2;
     const cableAction: CheckIssueAction | undefined =
       nextSecRow && nextSecRow.sectionMm2 > chosen.sectionMm2
         ? {
@@ -776,24 +856,35 @@ function evaluateSegment(params: {
   let selectivityStatus: 'FULL' | 'PARTIAL' | 'NONE' | 'ROOT' = 'ROOT';
   let selectivityLabel = 'Thiết bị tổng đầu nguồn';
   if (upstreamBreakerInA !== null && upstreamBreakerType !== null) {
+    // Chọn lọc theo dòng (IEC 60947-2 Phụ lục A):
+    // - Vùng quá tải: cần In_trên / In_dưới ≥ 1.6.
+    // - Vùng ngắn mạch: chọn lọc đến giới hạn Is ≈ ngưỡng cắt từ thấp nhất của CB cấp trên.
+    //   Nếu dòng ngắn mạch lớn nhất tại vị trí CB dưới (upstreamIk3Ka) ≤ Is → toàn phần; ngược lại → một phần.
+    // - ACB/CB điện tử cấp trên có trễ ngắn hạn (chọn lọc theo thời gian) → toàn phần khi đạt vùng quá tải.
+    // Đây là ước tính bảo thủ; chọn lọc năng lượng của MCCB hạn dòng thường tốt hơn — xác nhận bằng bảng chọn lọc của hãng.
     const ratio = upstreamBreakerInA / Math.max(1, selectedBreakerInA);
-    if (upstreamBreakerType === 'ACB' && ratio >= 1.6) {
+    const upCurve = upstreamBreakerCurve ?? (upstreamBreakerType === 'ACB' ? 'ELEC' : 'TM');
+    const isTimeSelective = upstreamBreakerType === 'ACB' || upCurve === 'ELEC';
+    const isKa = (upstreamBreakerInA * magTripMultiplier(upCurve, upstreamBreakerType, 'min')) / 1000;
+    const faultAtBranchKa = upstreamIk3Ka;
+    if (ratio >= 1.6 && (isTimeSelective || faultAtBranchKa <= isKa)) {
       selectivityStatus = 'FULL';
-      selectivityLabel = `Chọn lọc toàn phần (Tỷ số ${ratio.toFixed(1)}×)`;
-    } else if (ratio >= 2.5) {
-      selectivityStatus = 'FULL';
-      selectivityLabel = `Chọn lọc toàn phần (Tỷ số ${ratio.toFixed(1)}×)`;
+      selectivityLabel = isTimeSelective
+        ? `Chọn lọc toàn phần (thời gian, ${ratio.toFixed(1)}×)`
+        : `Chọn lọc toàn phần (Ik ${faultAtBranchKa.toFixed(1)}kA ≤ Is ${isKa.toFixed(1)}kA)`;
     } else if (ratio >= 1.6) {
       selectivityStatus = 'PARTIAL';
-      selectivityLabel = `Chọn lọc một phần (Tỷ số ${ratio.toFixed(1)}×)`;
+      selectivityLabel = `Chọn lọc một phần (đến Is≈${isKa.toFixed(1)}kA < Ik ${faultAtBranchKa.toFixed(1)}kA)`;
     } else {
       selectivityStatus = 'NONE';
       selectivityLabel = `Không chọn lọc (${upstreamBreakerInA}A / ${selectedBreakerInA}A)`;
-      const minCbForLoad = pickStandardBreakerIn(ib, 1.12);
+      const minCbForLoad = requiredBreakerIn(ib);
       const canLowerBranch =
         minCbForLoad < selectedBreakerInA && upstreamBreakerInA / minCbForLoad >= 1.6;
       const minUpPartial = pickStandardBreakerIn(selectedBreakerInA * 1.6);
-      const minUpFull = pickStandardBreakerIn(selectedBreakerInA * 2.5);
+      const minUpFull = pickStandardBreakerIn(
+        Math.max(selectedBreakerInA * 1.6, (faultAtBranchKa * 1000) / magTripMultiplier(upCurve, upstreamBreakerType, 'min'))
+      );
       const ratioPartial = (minUpPartial / Math.max(1, selectedBreakerInA)).toFixed(1);
 
       const recText = canLowerBranch
@@ -901,6 +992,11 @@ function evaluateSegment(params: {
       rOhm: Number(rTot.toFixed(5)),
       xOhm: Number(xTot.toFixed(5)),
       zOhm: Number(zTot.toFixed(5)),
+    },
+    loopImpedance: {
+      rOhm: rLoop,
+      xOhm: xLoop,
+      zOhm: Number(zLoop.toFixed(5)),
     },
     upstreamIk3Ka: Number(upstreamIk3Ka.toFixed(2)),
     ik3MaxKa: Number(ik3MaxKa.toFixed(2)),
@@ -1730,6 +1826,10 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     const xSec = xGrid + xTr;
     const zSec = Math.sqrt(rSec * rSec + xSec * xSec);
 
+    // Vòng sự cố 1 pha tại nguồn: Z_vòng = (2·Z1 + Z0)/3. MBA Dyn: Z0_MBA ≈ Z1_MBA, Z0 lưới bị chặn bởi cuộn tam giác
+    const rLoopSrc = rTr + (2 / 3) * rGrid;
+    const xLoopSrc = xTr + (2 / 3) * xGrid;
+
     const ik3SecondaryKa = (cMax * uLine) / (Math.sqrt(3) * zSec * 1000);
     const kappaSec = 1.02 + 0.98 * Math.exp(-3 * (rSec / Math.max(1e-6, xSec)));
     const ipkSecondaryKa = kappaSec * Math.sqrt(2) * ik3SecondaryKa;
@@ -1777,10 +1877,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         apparentKva: sAfter,
         cosPhi: cosAfterFinal,
         safetyFactor: msbSf,
-        designCurrentA:
-          sAfter > 0
-            ? ((sAfter * 1000) / (Math.sqrt(3) * uLine)) * msbSf
-            : 0,
+        designCurrentA: sAfter > 0 ? (sAfter * 1000) / (Math.sqrt(3) * uLine) : 0,
       };
 
       const feederCable = isSingleMsb ? tr.feederCable : rootMsb.cable;
@@ -1810,9 +1907,13 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         cable: feederCable,
         breaker: feederBreaker,
         upstreamImpedance: { rOhm: rSec, xOhm: xSec },
+        upstreamLoopImpedance: { rOhm: rLoopSrc, xOhm: xLoopSrc },
         upstreamDropPercent: 0,
         upstreamBreakerInA: null,
         upstreamBreakerType: null,
+        upstreamBreakerCurve: null,
+        // CB tổng lộ MBA → MSB (1 MSB / trạm) chọn theo dòng định mức MBA để khai thác hết công suất trạm
+        minBreakerInA: isSingleMsb ? ratedCurrentA : undefined,
         voltageLineV: uLine,
         voltagePhaseV: uPhase,
         allowedDropPercent: settings.maxDropPowerPercent,
@@ -1864,9 +1965,14 @@ export function calculateSystem(project: Project): SystemCalculationResult {
               rOhm: parentResult.totalImpedance.rOhm,
               xOhm: parentResult.totalImpedance.xOhm,
             },
+            upstreamLoopImpedance: {
+              rOhm: parentResult.loopImpedance.rOhm,
+              xOhm: parentResult.loopImpedance.xOhm,
+            },
             upstreamDropPercent: parentResult.cumulativeDropPercent,
             upstreamBreakerInA: parentResult.selectedBreakerInA,
             upstreamBreakerType: parentResult.selectedBreakerType,
+            upstreamBreakerCurve: parentResult.selectedBreakerCurve,
             voltageLineV: uLine,
             voltagePhaseV: uPhase,
             allowedDropPercent: allowedDrop,

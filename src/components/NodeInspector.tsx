@@ -1991,7 +1991,7 @@ export function NodeInspector({
                 </div>
                 <div className="flex items-end pb-1">
                   <p className="text-[10.5px] text-slate-500 leading-tight">
-                    Ib = (S_tt / U) × Kat (1.20–1.25 cho tải nhánh/1P).
+                    Chọn CB: In ≥ Kat × Ib (1.20–1.25 cho tải nhánh/1P). Ib = S_tt / U.
                   </p>
                 </div>
               </div>
@@ -2610,7 +2610,7 @@ export function NodeInspector({
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">Dòng thiết kế Ib (Kat={res.safetyFactor.toFixed(2)})</span>
+            <span className="text-slate-500">Dòng tính toán Ib (CB: In ≥ {res.safetyFactor.toFixed(2)}×Ib)</span>
             <span className="font-mono tabular-nums font-semibold text-slate-900">
               {res.designCurrentA} A
             </span>

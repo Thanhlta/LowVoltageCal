@@ -141,7 +141,7 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     header: 'Hệ số an toàn (Kat)',
     required: false,
     example: '1.25',
-    description: 'Safety/Starting factor nhân vào Ib (1.0–2.5; mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ)',
+    description: 'Hệ số dự phòng chọn CB: In ≥ Kat × Ib, không nhân vào Ib (1.0–2.5; mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ)',
   },
 ];
 
