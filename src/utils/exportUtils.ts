@@ -1,3 +1,4 @@
+import { NODE_KIND_LABEL } from './nodeKind';
 import { Project, SystemCalculationResult } from '../types/electrical';
 import { ensureProjectSubstations } from './treeHelpers';
 
@@ -162,7 +163,7 @@ export function exportProjectToCsv(
 
   for (const row of calc.orderedNodes) {
     const kindLabel =
-      row.kind === 'MSB' ? 'Tủ tổng' : row.kind === 'DB' ? 'Tủ nhánh' : 'Phụ tải';
+      NODE_KIND_LABEL[row.kind];
     const statusLabel =
       row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
     lines.push(

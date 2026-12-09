@@ -18,6 +18,7 @@ import {
   Project,
   SystemCalculationResult,
 } from '../types/electrical';
+import { ALLOWED_CHILD_KINDS, isPanelKind } from '../utils/nodeKind';
 import { ensureProjectSubstations } from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
 
@@ -40,7 +41,7 @@ interface DistributionTreeProps {
   onDeleteSubstation: (substationId: string) => void;
   onAddMsb: (substationId: string) => void;
   onDeleteMsb: (substationId: string, msbId: string) => void;
-  onAddDb: (msbId?: string) => void;
+  onAddPanel: (kind: 'MDB' | 'DB', parentId?: string, msbId?: string) => void;
   onAddLoad: (parentId: string) => void;
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -67,7 +68,7 @@ export function DistributionTree({
   onDeleteSubstation,
   onAddMsb,
   onDeleteMsb,
-  onAddDb,
+  onAddPanel,
   onAddLoad,
   onDuplicateNode,
   onDeleteNode,
@@ -105,7 +106,7 @@ export function DistributionTree({
       selection.type === 'NODE' && selection.nodeId === node.id;
     const isCollapsed = !!collapsedIds[node.id];
     const hasChildren = node.children.length > 0;
-    const isPanel = node.kind === 'MSB' || node.kind === 'DB';
+    const isPanel = isPanelKind(node.kind);
 
     const isDraggableTopChild = depth === 1 && !!onReorderMsbChild;
     const isDraggingThis = dragInfo?.nodeId === node.id;
@@ -212,7 +213,7 @@ export function DistributionTree({
               <div className="flex items-center gap-1.5">
                 <span
                   className={`font-mono text-[11px] font-semibold shrink-0 ${
-                    node.kind === 'MSB' ? 'text-red-700' : 'text-slate-500'
+                    node.kind === 'MSB' ? 'text-red-700' : node.kind === 'MDB' ? 'text-amber-700' : 'text-slate-500'
                   }`}
                 >
                   {node.code}
@@ -252,19 +253,26 @@ export function DistributionTree({
 
           {/* Actions on hover or selected */}
           <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-            {node.kind === 'MSB' && (
-              <button
-                type="button"
-                title="Thêm tủ phân phối DB vào MSB này"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAddDb(msbId);
-                }}
-                className="px-1 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded"
-              >
-                +DB
-              </button>
-            )}
+            {ALLOWED_CHILD_KINDS[node.kind]
+              .filter((k): k is 'MDB' | 'DB' => k === 'MDB' || k === 'DB')
+              .map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  title={
+                    k === 'MDB'
+                      ? `Thêm tủ phân phối chính MDB vào ${node.code}`
+                      : `Thêm tủ nhánh DB vào ${node.code}`
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAddPanel(k, node.id, msbId);
+                  }}
+                  className="px-1 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded"
+                >
+                  +{k}
+                </button>
+              ))}
             {isPanel && (
               <button
                 type="button"
@@ -424,7 +432,7 @@ export function DistributionTree({
           </button>
           <button
             type="button"
-            onClick={() => onAddDb()}
+            onClick={() => onAddPanel('DB')}
             title="Thêm tủ phân phối nhánh DB"
             className="inline-flex items-center gap-0.5 px-1.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap"
           >

@@ -59,6 +59,12 @@ export function measureSubtreeLeaves(node: DistributionNode): number {
   return node.children.reduce((sum, ch) => sum + measureSubtreeLeaves(ch), 0);
 }
 
+/** Số cấp bên dưới nút (MSB chỉ có phụ tải → 1; MSB→DB→tải → 2; MSB→MDB→DB→tải → 3) */
+export function measureSubtreeDepth(node: DistributionNode): number {
+  if (node.children.length === 0) return 0;
+  return 1 + Math.max(...node.children.map(measureSubtreeDepth));
+}
+
 export function computeSldLayout(
   project: Project,
   calc: SystemCalculationResult,
@@ -91,9 +97,8 @@ export function computeSldLayout(
       ? 500
       : 390;
   const secBusY = 230;
-  const dbBusY = msbBusY + 250;
-  const loadY = msbBusY + 500;
-  const directLoadY = msbBusY + 250;
+  /** Khoảng cách dọc giữa 2 cấp thanh cái (MSB → MDB → DB → phụ tải) */
+  const LEVEL_STEP_Y = 250;
 
   const assignPositions = (
     node: DistributionNode,
@@ -107,7 +112,7 @@ export function computeSldLayout(
 
     const positionedChildren: PositionedBranch[] = [];
     let cursorX = startX;
-    const nextBusY = depth === 1 ? dbBusY : loadY;
+    const nextBusY = parentBusY + LEVEL_STEP_Y;
 
     for (const ch of node.children) {
       const chLeaves = measureSubtreeLeaves(ch);
@@ -120,14 +125,14 @@ export function computeSldLayout(
       node,
       x: centerX,
       parentBusY,
-      busY: depth === 1 && node.kind === 'LOAD' ? directLoadY : nextBusY,
+      busY: nextBusY,
       children: positionedChildren,
     };
   };
 
   const subLayouts: SubstationLayout[] = [];
   let globalCursorX = 50;
-  let maxDepthHasSubChildren = false;
+  let maxTreeDepth = 1;
 
   for (const { sub, subCalc } of visiblePairs) {
     const subStartX = globalCursorX;
@@ -140,9 +145,7 @@ export function computeSldLayout(
       const msbCalc = subCalc.msbs[mIdx];
       const rootMsb = msbUnit.rootMsb;
 
-      if (rootMsb.children.some((c) => c.children.length > 0)) {
-        maxDepthHasSubChildren = true;
-      }
+      maxTreeDepth = Math.max(maxTreeDepth, measureSubtreeDepth(rootMsb));
 
       const totalLeaves = Math.max(
         msbCalc.generator.enabled ? 3 : 2,
@@ -229,7 +232,8 @@ export function computeSldLayout(
   }
 
   const canvasWidth = Math.max(1140, globalCursorX - subGap + 80);
-  const canvasHeight = maxDepthHasSubChildren ? msbBusY + 670 : msbBusY + 420;
+  // 1 cấp dưới MSB → +420, 2 cấp → +670, 3 cấp (có MDB) → +920
+  const canvasHeight = msbBusY + 170 + LEVEL_STEP_Y * maxTreeDepth;
 
   return {
     canvasWidth,

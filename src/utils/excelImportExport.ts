@@ -1,3 +1,4 @@
+import { isPanelKind, NODE_KIND_LABEL } from './nodeKind';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { DEFAULT_BREAKER, DEFAULT_CABLE } from '../data/presets';
@@ -1594,9 +1595,9 @@ export async function exportProjectToXlsx(
   calc.orderedNodes.forEach((row, idx) => {
     const r = ws2.getRow(7 + idx);
     r.height = 22;
-    const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+    const isPanel = isPanelKind(row.kind);
     const kindLabel =
-      row.kind === 'MSB' ? 'Tủ tổng' : row.kind === 'DB' ? 'Tủ nhánh' : 'Phụ tải';
+      NODE_KIND_LABEL[row.kind];
     const statusLabel =
       row.status === 'PASS' ? 'Đạt' : row.status === 'WARNING' ? 'Cảnh báo' : 'Không đạt';
     const racewayText =

@@ -73,11 +73,14 @@ export interface BreakerInput {
   poles: '3P' | '4P' | '1P' | '2P';
 }
 
+/** Cấp nút: MSB (tủ tổng) → MDB (tủ phân phối chính, tùy chọn) → DB (tủ nhánh) → LOAD (phụ tải) */
+export type NodeKind = 'MSB' | 'MDB' | 'DB' | 'LOAD';
+
 export interface DistributionNode {
   id: string;
   code: string;
   name: string;
-  kind: 'MSB' | 'DB' | 'LOAD';
+  kind: NodeKind;
   category?: LoadCategory;
   phase: PhaseConfig;
   /** Công suất đặt (kW) cho lộ tải */
@@ -285,7 +288,7 @@ export interface CalculatedNodeResult {
   nodeId: string;
   code: string;
   name: string;
-  kind: 'MSB' | 'DB' | 'LOAD';
+  kind: NodeKind;
   parentId: string | null;
   level: number;
   substationId: string;

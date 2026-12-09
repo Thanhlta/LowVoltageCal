@@ -1,3 +1,4 @@
+import { isSubPanelKind } from './nodeKind';
 import {
   CheckStatus,
   DistributionNode,
@@ -162,7 +163,7 @@ export function buildOverviewSldSvg(
     for (let mIdx = 0; mIdx < sub.msbs.length; mIdx++) {
       const msbUnit = sub.msbs[mIdx];
       const msbCalc = subCalc.msbs[mIdx];
-      const dbNodes = msbUnit.rootMsb.children.filter((c) => c.kind === 'DB');
+      const dbNodes = msbUnit.rootMsb.children.filter((c) => isSubPanelKind(c.kind));
       const directLoads = msbUnit.rootMsb.children.filter(
         (c) => c.kind === 'LOAD'
       );
@@ -599,7 +600,7 @@ function renderDetailBranchSvg(
   const breakerY = parentBusY + 46;
   const cableTopY = breakerY + 18;
   const cableBottomY =
-    node.kind === 'DB' ? parentBusY + 185 : parentBusY + 170;
+    isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 170;
 
   const hasChildren = branch.children.length > 0;
   const childMinX = hasChildren
@@ -614,7 +615,7 @@ function renderDetailBranchSvg(
   out.push(`
     <line x1="${x}" y1="${parentBusY}" x2="${x}" y2="${breakerY - 18}" stroke="${stroke}" stroke-width="2" />
     ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
-    <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${node.kind === 'DB' ? 2.5 : 1.75}" />
+    <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
     <g transform="translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 14 : 24)})">
       <rect x="-3" y="-10" width="176" height="37" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
       <text x="0" y="0" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
@@ -623,7 +624,7 @@ function renderDetailBranchSvg(
     </g>
   `);
 
-  if (node.kind === 'DB' && res.ups?.enabled) {
+  if (isSubPanelKind(node.kind) && res.ups?.enabled) {
     const upsStroke =
       res.ups.status === 'FAIL'
         ? '#DC2626'
@@ -642,7 +643,7 @@ function renderDetailBranchSvg(
     `);
   }
 
-  if (node.kind === 'DB') {
+  if (isSubPanelKind(node.kind)) {
     out.push(`
       <rect x="${x - 74}" y="${cableBottomY}" width="148" height="58" rx="4" fill="#FFFFFF" stroke="${isPriority ? '#DC2626' : '#CBD5E1'}" stroke-width="1.3" />
       <text x="${x}" y="${cableBottomY + 16}" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A" font-family="${FONT_SANS}">${esc(node.code)} · ${esc(node.name.slice(0, 16))}</text>

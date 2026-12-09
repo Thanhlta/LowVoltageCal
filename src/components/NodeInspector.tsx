@@ -69,6 +69,19 @@ interface NodeInspectorProps {
   onClose?: () => void;
 }
 
+/** Mã các tủ cha từ MSB xuống (không gồm chính nút), vd. ['MSB-01','MDB-01','DB-03'] */
+function findAncestorCodes(root: DistributionNode, targetId: string): string[] {
+  const walk = (n: DistributionNode, path: string[]): string[] | null => {
+    if (n.id === targetId) return path;
+    for (const c of n.children) {
+      const r = walk(c, [...path, n.code]);
+      if (r) return r;
+    }
+    return null;
+  };
+  return walk(root, []) ?? [root.code];
+}
+
 export function NodeInspector({
   project,
   calc,
@@ -1770,9 +1783,13 @@ export function NodeInspector({
           <p className="text-xs text-slate-500">
             {node.kind === 'MSB'
               ? `${substation.code} · Tủ phân phối tổng hạ thế`
-              : node.kind === 'DB'
-                ? `${substation.code} → ${msb.rootMsb.code} · Tủ phân phối nhánh`
-                : `${substation.code} → ${msb.rootMsb.code} · Lộ phụ tải`}
+              : `${[substation.code, ...findAncestorCodes(msb.rootMsb, node.id)].join(' → ')} · ${
+                  node.kind === 'MDB'
+                    ? 'Tủ phân phối chính'
+                    : node.kind === 'DB'
+                      ? 'Tủ phân phối nhánh'
+                      : 'Lộ phụ tải'
+                }`}
           </p>
         </div>
         {onClose && (

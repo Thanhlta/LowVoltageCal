@@ -1,3 +1,4 @@
+import { isSubPanelKind } from './nodeKind';
 import {
   DistributionNode,
   MsbCalculationResult,
@@ -86,7 +87,7 @@ function estimateOverviewSubstationWidth(
   for (let mIdx = 0; mIdx < sub.msbs.length; mIdx++) {
     const msb = sub.msbs[mIdx];
     const msbCalc = subCalc.msbs[mIdx];
-    const dbCount = msb.rootMsb.children.filter((c) => c.kind === 'DB').length;
+    const dbCount = msb.rootMsb.children.filter((c) => isSubPanelKind(c.kind)).length;
     const hasDirect = msb.rootMsb.children.some((c) => c.kind === 'LOAD');
     const stubCount = Math.max(2, dbCount + (hasDirect ? 1 : 0));
     const treeSpan = stubCount * 184;
@@ -215,7 +216,7 @@ export function planSldPdfSheets(
       const msbCalc = subCalc.msbs[mIdx];
       if (!msbCalc) continue;
 
-      const dbNodes = msbUnit.rootMsb.children.filter((c) => c.kind === 'DB');
+      const dbNodes = msbUnit.rootMsb.children.filter((c) => isSubPanelKind(c.kind));
       const directLoads = msbUnit.rootMsb.children.filter(
         (c) => c.kind === 'LOAD'
       );

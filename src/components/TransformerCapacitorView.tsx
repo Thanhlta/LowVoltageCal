@@ -1,3 +1,4 @@
+import { isPanelKind } from '../utils/nodeKind';
 import { useState } from 'react';
 import { DEFAULT_UPS_CONFIG } from '../data/presets';
 import {
@@ -821,7 +822,7 @@ export function TransformerCapacitorView({
           node: DistributionNode;
         }> = [];
         const collectPanels = (node: DistributionNode) => {
-          if (node.kind === 'MSB' || node.kind === 'DB') {
+          if (isPanelKind(node.kind)) {
             const res = calc.nodesById[node.id];
             if (res) panelNodes.push({ res, node });
             node.children.forEach(collectPanels);

@@ -1,3 +1,4 @@
+import { isSubPanelKind } from './nodeKind';
 import {
   Colors,
   DxfWriter,
@@ -244,7 +245,7 @@ function computeOverviewSheetGeometry(
     for (let mIdx = 0; mIdx < sub.msbs.length; mIdx++) {
       const msbUnit = sub.msbs[mIdx];
       const msbCalc = subCalc.msbs[mIdx];
-      const dbNodes = msbUnit.rootMsb.children.filter((c) => c.kind === 'DB');
+      const dbNodes = msbUnit.rootMsb.children.filter((c) => isSubPanelKind(c.kind));
       const directLoads = msbUnit.rootMsb.children.filter(
         (c) => c.kind === 'LOAD'
       );
@@ -722,7 +723,7 @@ export function buildSldDxfString(
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
     const cableBottomY =
-      node.kind === 'DB' ? parentBusY + 185 : parentBusY + 170;
+      isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 170;
 
     const hasChildren = branch.children.length > 0;
     const childMinX = hasChildren
@@ -753,7 +754,7 @@ export function buildSldDxfString(
       x,
       cableBottomY,
       LAYER_CABLE,
-      node.kind === 'DB' ? 2.2 : 1.5
+      isSubPanelKind(node.kind) ? 2.2 : 1.5
     );
 
     // Nhãn cáp, Iz & Ống/Thang cáp
@@ -786,7 +787,7 @@ export function buildSldDxfString(
     );
 
     // Bộ lưu điện UPS dự phòng (nếu tủ DB nhánh con có trang bị UPS)
-    if (node.kind === 'DB' && res.ups?.enabled) {
+    if (isSubPanelKind(node.kind) && res.ups?.enabled) {
       const u = res.ups;
       const uTop = cableBottomY - 58;
       const uBot = cableBottomY - 10;
@@ -844,7 +845,7 @@ export function buildSldDxfString(
       );
     }
 
-    if (node.kind === 'DB') {
+    if (isSubPanelKind(node.kind)) {
       // Hộp Tủ phân phối DB nhánh con
       addRect(
         x - 74,

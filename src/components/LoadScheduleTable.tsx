@@ -1,3 +1,4 @@
+import { isPanelKind } from '../utils/nodeKind';
 import { FileSpreadsheet, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Project, SystemCalculationResult } from '../types/electrical';
@@ -196,7 +197,7 @@ export function LoadScheduleTable({
               {rows.map((row) => {
                 const isSelected =
                   selection.type === 'NODE' && selection.nodeId === row.nodeId;
-                const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+                const isPanel = isPanelKind(row.kind);
                 return (
                   <tr
                     key={row.nodeId}

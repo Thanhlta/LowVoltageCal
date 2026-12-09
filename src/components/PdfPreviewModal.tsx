@@ -1,3 +1,4 @@
+import { isSubPanelKind } from '../utils/nodeKind';
 import {
   ArrowLeft,
   ArrowRight,
@@ -238,7 +239,7 @@ export function PdfPreviewModal({
                       const msbId = blk.msbUnit.id;
                       const dbId = blk.db.id;
                       const dbList = blk.msbUnit.rootMsb.children.filter(
-                        (c) => c.kind === 'DB'
+                        (c) => isSubPanelKind(c.kind)
                       );
                       const dbIdxInMsb = dbList.findIndex((c) => c.id === dbId);
                       const isDragging = dragDb?.dbId === dbId;

@@ -36,6 +36,7 @@ import {
   GeneratorConfig,
   MsbCalculationResult,
   MsbUnit,
+  NodeKind,
   Project,
   RacewayCalculationResult,
   ResolvedRacewayKind,
@@ -98,10 +99,10 @@ function pickStandardIcu(ik3Ka: number, breakerType: BreakerType): number {
   return BREAKER_ICU_KA[BREAKER_ICU_KA.length - 1];
 }
 
-function pickDefaultBreakerType(inA: number, kind: 'MSB' | 'DB' | 'LOAD'): BreakerType {
+function pickDefaultBreakerType(inA: number, kind: NodeKind): BreakerType {
   if (kind === 'MSB' && inA >= 630) return 'ACB';
   if (inA >= 800) return 'ACB';
-  if (inA > 63 || kind === 'DB' || kind === 'MSB') return 'MCCB';
+  if (inA > 63 || kind !== 'LOAD') return 'MCCB';
   return 'MCB';
 }
 
@@ -130,7 +131,7 @@ export function magTripMultiplier(
  * - 16 < S <= 35mm²: S_PE = 16mm²
  * - S > 35mm²: S_PE >= S/2 (làm tròn theo cấp cáp chuẩn)
  */
-function pickStandardPeSection(phaseSectionMm2: number): number {
+export function pickStandardPeSection(phaseSectionMm2: number): number {
   if (phaseSectionMm2 <= 16) return phaseSectionMm2;
   if (phaseSectionMm2 <= 35) return 16;
   const target = phaseSectionMm2 / 2;
@@ -138,7 +139,7 @@ function pickStandardPeSection(phaseSectionMm2: number): number {
   return found ? found.sectionMm2 : 240;
 }
 
-function pickStandardNeutralSection(phaseSectionMm2: number): number {
+export function pickStandardNeutralSection(phaseSectionMm2: number): number {
   if (phaseSectionMm2 < 50) return phaseSectionMm2;
   const target = phaseSectionMm2 / 2;
   const found = CABLE_TABLE.find((r) => r.sectionMm2 >= target);
@@ -292,7 +293,7 @@ function evaluateSegment(params: {
   nodeId: string;
   code: string;
   name: string;
-  kind: 'MSB' | 'DB' | 'LOAD';
+  kind: NodeKind;
   parentId: string | null;
   level: number;
   substationId: string;
@@ -509,7 +510,7 @@ function evaluateSegment(params: {
         chosen = computeCableMetrics(400, fixedRuns);
       }
     } else {
-      const maxRuns = kind === 'MSB' ? 8 : kind === 'DB' ? 4 : 2;
+      const maxRuns = kind === 'MSB' ? 8 : kind === 'MDB' ? 6 : kind === 'DB' ? 4 : 2;
       for (let runs = 1; runs <= maxRuns; runs++) {
         for (const row of CABLE_TABLE) {
           if (runs > 1 && row.sectionMm2 < 150) continue;

@@ -1,3 +1,4 @@
+import { isSubPanelKind } from '../utils/nodeKind';
 import { Download, FileUp, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import React, { useMemo, useRef, useState } from 'react';
 import {
@@ -188,7 +189,7 @@ export function SldCanvas({
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
-    const cableBottomY = node.kind === 'DB' ? parentBusY + 185 : parentBusY + 170;
+    const cableBottomY = isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 170;
 
     const hasChildren = branch.children.length > 0;
     const childMinX = hasChildren
@@ -231,7 +232,7 @@ export function SldCanvas({
             x2={x}
             y2={cableBottomY}
             stroke={stroke}
-            strokeWidth={node.kind === 'DB' ? 2.5 : 1.75}
+            strokeWidth={isSubPanelKind(node.kind) ? 2.5 : 1.75}
           />
 
           {layers.cable && (
@@ -282,7 +283,7 @@ export function SldCanvas({
             </g>
           )}
 
-          {node.kind === 'DB' && res.ups?.enabled && (
+          {isSubPanelKind(node.kind) && res.ups?.enabled && (
             <g>
               {/* Inline IEC Online UPS block + Bypass on feeder */}
               <rect
@@ -400,7 +401,7 @@ export function SldCanvas({
             </g>
           )}
 
-          {node.kind === 'DB' ? (
+          {isSubPanelKind(node.kind) ? (
             <g>
               <rect
                 x={x - 74}

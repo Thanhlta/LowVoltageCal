@@ -15,8 +15,8 @@ import { ThemeMode, TopBar, WorkspaceTab } from './components/TopBar';
 import { TransformerCapacitorView } from './components/TransformerCapacitorView';
 import {
   createBlankProject,
-  createNewDbNode,
   createNewLoadNode,
+  createNewPanelNode,
   createNewMsbUnit,
   createNewSubstation,
   DEFAULT_GENERATOR,
@@ -47,6 +47,7 @@ import {
   exportProjectToXlsx,
 } from './utils/excelImportExport';
 import { exportProjectJson, exportProjectToCsv } from './utils/exportUtils';
+import { loadCodePrefixForParent } from './utils/nodeKind';
 import { exportProjectToPdf } from './utils/pdfExport';
 import {
   addChildNodeInSubstations,
@@ -321,25 +322,31 @@ export default function App() {
     return { substation: substations[0], msb: substations[0].msbs[0] };
   };
 
-  const handleAddDb = (msbId?: string) => {
+  /**
+   * Thêm tủ MDB / DB. parentId bỏ trống → thêm vào MSB đang chọn.
+   * Số thứ tự = số tủ cùng loại trong MSB + 1 để tránh trùng mã.
+   */
+  const handleAddPanel = (kind: 'MDB' | 'DB', parentId?: string, msbId?: string) => {
     const { msb } = resolveTargetMsb(msbId);
-    const nextIndex = msb.rootMsb.children.length + 1;
-    const newDb = createNewDbNode(nextIndex);
+    const targetParentId = parentId || msb.rootMsb.id;
+    const countKind = (n: DistributionNode): number =>
+      (n.kind === kind ? 1 : 0) + n.children.reduce((s, c) => s + countKind(c), 0);
+    const newPanel = createNewPanelNode(kind, countKind(msb.rootMsb) + 1);
     handleUpdateProject((p) => ({
       ...p,
       substations: addChildNodeInSubstations(
         ensureProjectSubstations(p),
-        msb.rootMsb.id,
-        newDb
+        targetParentId,
+        newPanel
       ),
     }));
-    setSelection({ type: 'NODE', nodeId: newDb.id });
+    setSelection({ type: 'NODE', nodeId: newPanel.id });
     setInspectorOpen(true);
   };
 
   const handleAddLoad = (parentId: string) => {
     const parent = findNodeInSubstations(substations, parentId);
-    const prefix = parent?.kind === 'MSB' ? 'F0' : parent?.code.replace('DB-', 'F') || 'F';
+    const prefix = loadCodePrefixForParent(parent ?? undefined);
     const nextIdx = (parent?.children.length || 0) + 1;
     const newLoad = createNewLoadNode(prefix, nextIdx);
     handleUpdateProject((p) => ({
@@ -726,7 +733,7 @@ export default function App() {
           onDeleteSubstation={handleDeleteSubstation}
           onAddMsb={handleAddMsb}
           onDeleteMsb={handleDeleteMsb}
-          onAddDb={handleAddDb}
+          onAddPanel={handleAddPanel}
           onAddLoad={handleAddLoad}
           onDuplicateNode={handleDuplicateNode}
           onDeleteNode={handleDeleteNode}

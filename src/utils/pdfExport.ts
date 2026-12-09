@@ -1,3 +1,4 @@
+import { isPanelKind } from './nodeKind';
 import { jsPDF } from 'jspdf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
@@ -886,7 +887,7 @@ export async function buildPdfReportPages(
       y = drawTableHeaderRow(ctx, scheduleCols, MARGIN_TOP + 24, rowH);
     }
 
-    const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+    const isPanel = isPanelKind(row.kind);
     const statusText =
       row.status === 'PASS'
         ? '● Đạt'
@@ -1693,7 +1694,7 @@ async function renderProjectPdfVector(
       y = drawPdfTableHeaderRow(doc, scheduleCols, MARGIN_TOP + 24, rowH);
     }
 
-    const isPanel = row.kind === 'MSB' || row.kind === 'DB';
+    const isPanel = isPanelKind(row.kind);
     const statusText =
       row.status === 'PASS'
         ? '● Đạt'

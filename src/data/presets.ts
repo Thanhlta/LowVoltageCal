@@ -1271,12 +1271,19 @@ export function createBlankProject(): Project {
 }
 
 export function createNewDbNode(index: number): DistributionNode {
+  return createNewPanelNode('DB', index);
+}
+
+/** Tạo tủ MDB (tủ phân phối chính) hoặc DB (tủ nhánh) mới kèm 1 lộ phụ tải mẫu */
+export function createNewPanelNode(kind: 'MDB' | 'DB', index: number): DistributionNode {
   const uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const idx = String(index).padStart(2, '0');
+  const code = `${kind}-${idx}`;
   return {
-    id: `db-${uid}`,
-    code: `DB-0${index}`,
-    name: `Tủ phân phối DB-0${index}`,
-    kind: 'DB',
+    id: `${kind.toLowerCase()}-${uid}`,
+    code,
+    name: kind === 'MDB' ? `Tủ phân phối chính ${code}` : `Tủ phân phối ${code}`,
+    kind,
     phase: '3P',
     ratedPowerKw: 0,
     efficiency: 1,
@@ -1288,7 +1295,7 @@ export function createNewDbNode(index: number): DistributionNode {
     children: [
       {
         id: `load-${uid}`,
-        code: `F${index}.1`,
+        code: `F${idx}.1`,
         name: 'Lộ phụ tải mới',
         kind: 'LOAD',
         category: 'MOTOR',
