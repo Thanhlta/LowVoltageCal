@@ -43,6 +43,7 @@ import {
   RacewayType,
   ResolvedRacewayKind,
   SpdMode,
+  FireShuntTripMode,
   SystemCalculationResult,
   UpsConfig,
   UpsPhaseMode,
@@ -2219,6 +2220,46 @@ export function NodeInspector({
                 className="rounded border-slate-300 text-red-700 focus:ring-red-600"
               />
             </label>
+          )}
+
+          {node.kind !== 'MSB' && project.settings.fireShuntTripEnabled !== false && (
+            <div
+              className={`p-2.5 border rounded space-y-1 ${
+                res.fireShuntTrip ? 'bg-red-50/60 border-red-200' : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  Shunt Trip (ST) theo báo cháy
+                </div>
+                <select
+                  value={node.fireShuntTripMode ?? 'AUTO'}
+                  onChange={(e) =>
+                    onUpdateNode(node.id, (n) => ({
+                      ...n,
+                      fireShuntTripMode: e.target.value as FireShuntTripMode,
+                    }))
+                  }
+                  className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                >
+                  <option value="AUTO">Tự động</option>
+                  <option value="ON">Có ST</option>
+                  <option value="OFF">Không ST</option>
+                </select>
+              </div>
+              <div className="text-[11px] font-semibold">
+                {res.fireShuntTrip === true ? (
+                  <span className="text-red-700">● Gắn cuộn cắt ST — cắt lộ khi có tín hiệu FIRE ALARM</span>
+                ) : res.fireShuntTrip === false ? (
+                  <span className="text-emerald-700">● Không gắn ST — duy trì cấp điện khi báo cháy</span>
+                ) : (
+                  <span className="text-slate-500">● Đã bị cắt từ lộ cấp trên (lộ cha có ST)</span>
+                )}
+              </div>
+              {res.fireShuntTripReason && (
+                <div className="text-[11px] text-slate-500">{res.fireShuntTripReason}</div>
+              )}
+            </div>
           )}
 
           {node.kind !== 'LOAD' && project.settings.spdEnabled !== false && (

@@ -2177,7 +2177,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
 
       markGeneratorFedNodes(rootMsb, genConfig, msbNodesById);
       assignSpdToPanels(rootMsb, msbNodesById, settings, uPhase);
-      markFireShuntTrip(rootMsb, msbNodesById);
+      markFireShuntTrip(rootMsb, msbNodesById, settings);
 
       const genCalc = computeGeneratorForMsb({
         genConfig,

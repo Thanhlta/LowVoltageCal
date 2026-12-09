@@ -1,4 +1,4 @@
-import type { CalculatedNodeResult, DistributionNode } from '../types/electrical';
+import type { CalculatedNodeResult, DistributionNode, Project } from '../types/electrical';
 
 /**
  * Tải phải duy trì cấp điện khi có tín hiệu báo cháy: bơm chữa cháy và các tải được đánh dấu ưu tiên
@@ -14,32 +14,89 @@ export function branchHasFireEssential(node: DistributionNode): boolean {
   return node.children.some(branchHasFireEssential);
 }
 
+export interface FireShuntTripDecision {
+  shuntTrip: boolean;
+  /** Lý do hiển thị cho người dùng */
+  reason: string;
+  /** Ép "Có ST" trên lộ đang cấp tải PCCC / ưu tiên */
+  conflict: boolean;
+}
+
 /**
- * Xác định các lộ ra gắn cuộn cắt Shunt Trip (ST) tác động theo tín hiệu FIRE ALARM:
- * - Lộ không chứa tải phải duy trì khi cháy → gắn ST (cắt cả lộ).
- * - Lộ có chứa tải ưu tiên → không gắn ST; xét tiếp các lộ con bên trong tủ đó.
+ * Quyết định gắn cuộn cắt Shunt Trip (ST) tác động theo tín hiệu FIRE ALARM cho từng lộ ra:
+ * - AUTO: lộ không chứa tải phải duy trì khi cháy → gắn ST (cắt cả lộ); lộ có tải ưu tiên → không gắn,
+ *   xét tiếp các lộ con bên trong tủ đó.
+ * - ON / OFF: người thiết kế chọn cứng (ON trên lộ có tải PCCC/ưu tiên → cảnh báo).
  * - Lộ con của một lộ đã gắn ST không cần gắn thêm (đã bị cắt từ cấp trên).
  */
-export function computeFireShuntTripIds(rootMsb: DistributionNode): Set<string> {
-  const ids = new Set<string>();
+export function computeFireShuntTrip(
+  rootMsb: DistributionNode,
+  enabled = true
+): Map<string, FireShuntTripDecision> {
+  const out = new Map<string, FireShuntTripDecision>();
+  if (!enabled) return out;
   const visit = (panel: DistributionNode) => {
     for (const ch of panel.children) {
-      if (branchHasFireEssential(ch)) visit(ch);
-      else ids.add(ch.id);
+      const mode = ch.fireShuntTripMode ?? 'AUTO';
+      const essential = branchHasFireEssential(ch);
+      let st: boolean;
+      let reason: string;
+      if (mode === 'ON') {
+        st = true;
+        reason = essential
+          ? 'Chọn gắn ST nhưng lộ đang cấp tải PCCC / tải ưu tiên — sẽ bị cắt khi báo cháy'
+          : 'Chọn gắn ST (cắt khi có tín hiệu báo cháy)';
+      } else if (mode === 'OFF') {
+        st = false;
+        reason = 'Chọn không gắn ST — lộ duy trì cấp điện khi báo cháy';
+      } else if (essential) {
+        st = false;
+        reason = isFireEssentialLoad(ch)
+          ? 'Tải PCCC / ưu tiên — duy trì cấp điện khi báo cháy'
+          : 'Tủ có tải PCCC / ưu tiên — không cắt cả tủ; xét ST cho từng lộ bên trong';
+      } else {
+        st = true;
+        reason = 'Tự động: lộ không có tải ưu tiên → cắt bằng Shunt Trip khi báo cháy';
+      }
+      out.set(ch.id, { shuntTrip: st, reason, conflict: mode === 'ON' && essential });
+      if (!st) visit(ch);
     }
   };
   visit(rootMsb);
+  return out;
+}
+
+/** Tương thích: tập id các lộ gắn ST */
+export function computeFireShuntTripIds(rootMsb: DistributionNode): Set<string> {
+  const ids = new Set<string>();
+  computeFireShuntTrip(rootMsb).forEach((d, id) => d.shuntTrip && ids.add(id));
   return ids;
 }
 
-/** Ghi cờ fireShuntTrip vào kết quả tính của các nút */
+/** Ghi kết quả chọn ST vào kết quả tính của các nút (kèm cảnh báo khi ép ST lên tải ưu tiên) */
 export function markFireShuntTrip(
   rootMsb: DistributionNode,
-  nodesById: Record<string, CalculatedNodeResult>
+  nodesById: Record<string, CalculatedNodeResult>,
+  settings?: Project['settings']
 ): void {
-  const ids = computeFireShuntTripIds(rootMsb);
+  const decisions = computeFireShuntTrip(rootMsb, settings?.fireShuntTripEnabled !== false);
   for (const [id, res] of Object.entries(nodesById)) {
-    if (ids.has(id)) res.fireShuntTrip = true;
-    else delete res.fireShuntTrip;
+    const d = decisions.get(id);
+    if (!d) {
+      delete res.fireShuntTrip;
+      delete res.fireShuntTripReason;
+      continue;
+    }
+    res.fireShuntTrip = d.shuntTrip;
+    res.fireShuntTripReason = d.reason;
+    if (d.conflict) {
+      res.issues.push({
+        code: 'FIRE_SHUNT_TRIP_ON_ESSENTIAL',
+        severity: 'WARNING',
+        message: 'Lộ cấp tải PCCC / tải ưu tiên đang gắn Shunt Trip — sẽ bị cắt khi có báo cháy.',
+        recommendation: 'Chọn "Tự động" hoặc "Không gắn ST" cho lộ này.',
+      });
+      if (res.status === 'PASS') res.status = 'WARNING';
+    }
   }
 }

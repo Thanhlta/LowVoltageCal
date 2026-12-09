@@ -76,6 +76,7 @@ export function ProjectInfoModal({
   );
   const [spdEnabled, setSpdEnabled] = useState(project.settings.spdEnabled !== false);
   const [hasExternalLps, setHasExternalLps] = useState(!!project.settings.hasExternalLps);
+  const [fireShuntTripEnabled, setFireShuntTripEnabled] = useState(project.settings.fireShuntTripEnabled !== false);
   const [lpsClass, setLpsClass] = useState<LpsClass>(project.settings.lpsClass ?? 'III');
   const logoInputRef = useRef<HTMLInputElement>(null);
 
@@ -94,6 +95,7 @@ export function ProjectInfoModal({
     setMaxDropLight(project.settings.maxDropLightingPercent);
     setSpdEnabled(project.settings.spdEnabled !== false);
     setHasExternalLps(!!project.settings.hasExternalLps);
+    setFireShuntTripEnabled(project.settings.fireShuntTripEnabled !== false);
     setLpsClass(project.settings.lpsClass ?? 'III');
   }, [open, project]);
 
@@ -129,6 +131,7 @@ export function ProjectInfoModal({
         maxDropLightingPercent: Math.max(1, Math.min(10, Number(maxDropLight) || 3)),
         spdEnabled,
         hasExternalLps,
+        fireShuntTripEnabled,
         lpsClass,
       },
     });
@@ -369,6 +372,21 @@ export function ProjectInfoModal({
                 onChange={(e) => setMaxDropLight(Number(e.target.value))}
                 className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
               />
+            </div>
+            <div className="col-span-full border border-slate-200 rounded p-3 space-y-1">
+              <div className="font-semibold text-slate-700">Cắt tải khi có báo cháy (Shunt Trip)</div>
+              <label className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={fireShuntTripEnabled}
+                  onChange={(e) => setFireShuntTripEnabled(e.target.checked)}
+                />
+                Tính chọn cuộn cắt Shunt Trip (ST) cho các lộ không ưu tiên — tác động theo tín hiệu FIRE ALARM
+              </label>
+              <div className="text-[11px] text-slate-500">
+                Tự động: lộ không chứa bơm PCCC / tải ưu tiên gắn ST; tủ có tải ưu tiên thì xét từng lộ bên trong.
+                Có thể chọn cứng Có / Không cho từng lộ trong bảng thông số.
+              </div>
             </div>
             <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">
               <div className="font-semibold text-slate-700">Chống sét lan truyền (SPD)</div>

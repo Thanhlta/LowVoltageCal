@@ -6,6 +6,8 @@ export type LoadCategory =
   | 'FIRE_PUMP'
   | 'OTHER';
 
+export type FireShuntTripMode = 'AUTO' | 'ON' | 'OFF';
+
 export type PhaseConfig = '3P' | '1P_L1' | '1P_L2' | '1P_L3';
 
 export type ConductorMaterial = 'Cu' | 'Al';
@@ -127,6 +129,8 @@ export interface DistributionNode {
   cosPhi: number;
   /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
   priorityLoad?: boolean;
+  /** Cuộn cắt Shunt Trip theo báo cháy cho lộ này: AUTO (mặc định) / ON / OFF */
+  fireShuntTripMode?: FireShuntTripMode;
   /** Chống sét lan truyền tại tủ (chỉ áp dụng cho tủ, mặc định AUTO) */
   spdMode?: SpdMode;
   /** Cấu hình thanh cái tổng (dành cho tủ MSB) */
@@ -267,6 +271,8 @@ export interface ProjectSettings {
   hasExternalLps?: boolean;
   /** Cấp bảo vệ chống sét LPL theo IEC 62305 (mặc định III) */
   lpsClass?: LpsClass;
+  /** Tính chọn cuộn cắt Shunt Trip theo tín hiệu báo cháy (mặc định bật) */
+  fireShuntTripEnabled?: boolean;
 }
 
 export interface Project {
@@ -385,6 +391,7 @@ export interface CalculatedNodeResult {
   spd?: SpdResult;
   /** Lộ gắn cuộn cắt Shunt Trip — cắt khi có tín hiệu báo cháy (không chứa tải ưu tiên / PCCC) */
   fireShuntTrip?: boolean;
+  fireShuntTripReason?: string;
   /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
   upstreamIk3Ka: number;
   /** Ngắn mạch 3 pha tại cuối đoạn cáp / thanh cái nút này */
