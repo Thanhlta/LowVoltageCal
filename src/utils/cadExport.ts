@@ -27,6 +27,7 @@ import {
   resolveCadTemplateText,
 } from './cadTitleBlockParser';
 import { resolveCadFieldValue } from './cadTitleBlockParser';
+import { buildTemplateSldDxfString } from './cadSldTemplateExport';
 import { measureSubtreeLeaves } from './sldLayout';
 import { SldPdfSheet, SldSheetPlan, planSldPdfSheets } from './sldPdfPagination';
 import { ensureProjectSubstations } from './treeHelpers';
@@ -1388,137 +1389,7 @@ export function buildSldDxfString(
     anchorY: number,
     scale: number,
     stampCtx: CadTextStampContext
-  ) => {
-    const tx = (px: number) => Number((anchorX + px * scale).toFixed(2));
-    const ty = (py: number) => Number((anchorY + py * scale).toFixed(2));
-
-    // Ô tự điền đang bật: ẩn chữ cũ trong ô (nếu điền đè) rồi ghi giá trị mới
-    const activeFields = (tpl.fields ?? []).filter((fd) => fd.enabled);
-    const hiddenIdx = new Set<number>();
-    for (const fd of activeFields) for (const i of fd.occupiedBy ?? []) hiddenIdx.add(i);
-    for (const fd of activeFields) {
-      const value = resolveCadFieldValue(fd.key, stampCtx);
-      if (!value) continue;
-      dxf.addMText(
-        point3d(tx(fd.x), ty(fd.y), 0),
-        Math.max(1.8, fd.height * scale),
-        value,
-        {
-          layerName: LAYER_CUSTOM_TB,
-          attachmentPoint: MTextAttachmentPoint.MiddleLeft,
-          drawingDirection: MTextDrawingDirection.LeftToRight,
-          width: fd.maxWidth * scale,
-        }
-      );
-    }
-
-    for (let primIdx = 0; primIdx < tpl.primitives.length; primIdx++) {
-      const prim = tpl.primitives[primIdx];
-      if (hiddenIdx.has(primIdx)) continue;
-      if (prim.kind === 'LINE') {
-        dxf.addLine(
-          point3d(tx(prim.x1), ty(prim.y1), 0),
-          point3d(tx(prim.x2), ty(prim.y2), 0),
-          {
-            layerName: LAYER_CUSTOM_TB,
-            colorNumber: prim.colorIndex,
-            lineType: prim.lineType,
-          }
-        );
-      } else if (prim.kind === 'POLYLINE' && prim.points.length >= 2) {
-        dxf.addLWPolyline(
-          prim.points.map((pt) => ({
-            point: point2d(tx(pt.x), ty(pt.y)),
-            bulge: pt.bulge,
-          })),
-          {
-            layerName: LAYER_CUSTOM_TB,
-            constantWidth: prim.constantWidth
-              ? Math.max(0.2, prim.constantWidth * scale)
-              : undefined,
-            flags: prim.closed
-              ? LWPolylineFlags.Closed
-              : LWPolylineFlags.None,
-            colorNumber: prim.colorIndex,
-            lineType: prim.lineType,
-          }
-        );
-      } else if (prim.kind === 'SOLID' && prim.points.length >= 3) {
-        dxf.addLWPolyline(
-          prim.points.map((pt) => ({ point: point2d(tx(pt.x), ty(pt.y)) })),
-          {
-            layerName: LAYER_CUSTOM_TB,
-            flags: LWPolylineFlags.Closed,
-            colorNumber: prim.colorIndex,
-          }
-        );
-      } else if (prim.kind === 'CIRCLE') {
-        dxf.addCircle(
-          point3d(tx(prim.cx), ty(prim.cy), 0),
-          Math.max(0.1, prim.r * scale),
-          {
-            layerName: LAYER_CUSTOM_TB,
-            colorNumber: prim.colorIndex,
-          }
-        );
-      } else if (prim.kind === 'ARC') {
-        dxf.addArc(
-          point3d(tx(prim.cx), ty(prim.cy), 0),
-          Math.max(0.1, prim.r * scale),
-          prim.startDeg,
-          prim.endDeg,
-          {
-            layerName: LAYER_CUSTOM_TB,
-            colorNumber: prim.colorIndex,
-          }
-        );
-      } else if (prim.kind === 'TEXT') {
-        const resolved = resolveCadTemplateText(
-          prim.text,
-          prim.attribTag,
-          stampCtx
-        );
-        if (!resolved) continue;
-        let attachment = MTextAttachmentPoint.BottomLeft;
-        if (prim.vAlign === 'TOP') {
-          attachment =
-            prim.hAlign === 'CENTER'
-              ? MTextAttachmentPoint.TopCenter
-              : prim.hAlign === 'RIGHT'
-                ? MTextAttachmentPoint.TopRight
-                : MTextAttachmentPoint.TopLeft;
-        } else if (prim.vAlign === 'MIDDLE') {
-          attachment =
-            prim.hAlign === 'CENTER'
-              ? MTextAttachmentPoint.MiddleCenter
-              : prim.hAlign === 'RIGHT'
-                ? MTextAttachmentPoint.MiddleRight
-                : MTextAttachmentPoint.MiddleLeft;
-        } else {
-          attachment =
-            prim.hAlign === 'CENTER'
-              ? MTextAttachmentPoint.BottomCenter
-              : prim.hAlign === 'RIGHT'
-                ? MTextAttachmentPoint.BottomRight
-                : MTextAttachmentPoint.BottomLeft;
-        }
-
-        dxf.addMText(
-          point3d(tx(prim.x), ty(prim.y), 0),
-          Math.max(1.8, prim.height * scale),
-          resolved,
-          {
-            layerName: LAYER_CUSTOM_TB,
-            attachmentPoint: attachment,
-            drawingDirection: MTextDrawingDirection.LeftToRight,
-            width: prim.maxWidth ? prim.maxWidth * scale : 0,
-            rotation: prim.rotationDeg || 0,
-            colorNumber: prim.colorIndex,
-          }
-        );
-      }
-    }
-  };
+  ) => stampCadTemplateInto(dxf, tpl, anchorX, anchorY, scale, stampCtx);
 
   const drawSheetFrameAndTitleBlock = (
     sheet: SldPdfSheet,
@@ -2588,7 +2459,8 @@ export function exportSldToDxf(
   filterSubstationId = 'ALL',
   cadTemplate?: CadTitleBlockTemplate | null
 ) {
-  const dxfContent = buildSldDxfString(
+  // Bố cục theo bản vẽ mẫu SINGLE LINE DIAGRAM (thanh cái ngang, cột lộ ra, bảng thông số)
+  const dxfContent = buildTemplateSldDxfString(
     project,
     calc,
     filterSubstationId,
@@ -2599,3 +2471,143 @@ export function exportSldToDxf(
     .toLowerCase();
   downloadDxfContent(`${safeName}-sld.dxf`, dxfContent);
 }
+
+/** Đóng khung tên / khung bản vẽ AutoCAD đã nạp vào bản vẽ DXF (tọa độ gốc + tỷ lệ) */
+export function stampCadTemplateInto(
+  dxf: DxfWriter,
+  tpl: CadTitleBlockTemplate,
+  anchorX: number,
+  anchorY: number,
+  scale: number,
+  stampCtx: CadTextStampContext
+): void {
+    const tx = (px: number) => Number((anchorX + px * scale).toFixed(2));
+    const ty = (py: number) => Number((anchorY + py * scale).toFixed(2));
+
+    // Ô tự điền đang bật: ẩn chữ cũ trong ô (nếu điền đè) rồi ghi giá trị mới
+    const activeFields = (tpl.fields ?? []).filter((fd) => fd.enabled);
+    const hiddenIdx = new Set<number>();
+    for (const fd of activeFields) for (const i of fd.occupiedBy ?? []) hiddenIdx.add(i);
+    for (const fd of activeFields) {
+      const value = resolveCadFieldValue(fd.key, stampCtx);
+      if (!value) continue;
+      dxf.addMText(
+        point3d(tx(fd.x), ty(fd.y), 0),
+        Math.max(1.8, fd.height * scale),
+        value,
+        {
+          layerName: LAYER_CUSTOM_TB,
+          attachmentPoint: MTextAttachmentPoint.MiddleLeft,
+          drawingDirection: MTextDrawingDirection.LeftToRight,
+          width: fd.maxWidth * scale,
+        }
+      );
+    }
+
+    for (let primIdx = 0; primIdx < tpl.primitives.length; primIdx++) {
+      const prim = tpl.primitives[primIdx];
+      if (hiddenIdx.has(primIdx)) continue;
+      if (prim.kind === 'LINE') {
+        dxf.addLine(
+          point3d(tx(prim.x1), ty(prim.y1), 0),
+          point3d(tx(prim.x2), ty(prim.y2), 0),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            colorNumber: prim.colorIndex,
+            lineType: prim.lineType,
+          }
+        );
+      } else if (prim.kind === 'POLYLINE' && prim.points.length >= 2) {
+        dxf.addLWPolyline(
+          prim.points.map((pt) => ({
+            point: point2d(tx(pt.x), ty(pt.y)),
+            bulge: pt.bulge,
+          })),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            constantWidth: prim.constantWidth
+              ? Math.max(0.2, prim.constantWidth * scale)
+              : undefined,
+            flags: prim.closed
+              ? LWPolylineFlags.Closed
+              : LWPolylineFlags.None,
+            colorNumber: prim.colorIndex,
+            lineType: prim.lineType,
+          }
+        );
+      } else if (prim.kind === 'SOLID' && prim.points.length >= 3) {
+        dxf.addLWPolyline(
+          prim.points.map((pt) => ({ point: point2d(tx(pt.x), ty(pt.y)) })),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            flags: LWPolylineFlags.Closed,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      } else if (prim.kind === 'CIRCLE') {
+        dxf.addCircle(
+          point3d(tx(prim.cx), ty(prim.cy), 0),
+          Math.max(0.1, prim.r * scale),
+          {
+            layerName: LAYER_CUSTOM_TB,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      } else if (prim.kind === 'ARC') {
+        dxf.addArc(
+          point3d(tx(prim.cx), ty(prim.cy), 0),
+          Math.max(0.1, prim.r * scale),
+          prim.startDeg,
+          prim.endDeg,
+          {
+            layerName: LAYER_CUSTOM_TB,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      } else if (prim.kind === 'TEXT') {
+        const resolved = resolveCadTemplateText(
+          prim.text,
+          prim.attribTag,
+          stampCtx
+        );
+        if (!resolved) continue;
+        let attachment = MTextAttachmentPoint.BottomLeft;
+        if (prim.vAlign === 'TOP') {
+          attachment =
+            prim.hAlign === 'CENTER'
+              ? MTextAttachmentPoint.TopCenter
+              : prim.hAlign === 'RIGHT'
+                ? MTextAttachmentPoint.TopRight
+                : MTextAttachmentPoint.TopLeft;
+        } else if (prim.vAlign === 'MIDDLE') {
+          attachment =
+            prim.hAlign === 'CENTER'
+              ? MTextAttachmentPoint.MiddleCenter
+              : prim.hAlign === 'RIGHT'
+                ? MTextAttachmentPoint.MiddleRight
+                : MTextAttachmentPoint.MiddleLeft;
+        } else {
+          attachment =
+            prim.hAlign === 'CENTER'
+              ? MTextAttachmentPoint.BottomCenter
+              : prim.hAlign === 'RIGHT'
+                ? MTextAttachmentPoint.BottomRight
+                : MTextAttachmentPoint.BottomLeft;
+        }
+
+        dxf.addMText(
+          point3d(tx(prim.x), ty(prim.y), 0),
+          Math.max(1.8, prim.height * scale),
+          resolved,
+          {
+            layerName: LAYER_CUSTOM_TB,
+            attachmentPoint: attachment,
+            drawingDirection: MTextDrawingDirection.LeftToRight,
+            width: prim.maxWidth ? prim.maxWidth * scale : 0,
+            rotation: prim.rotationDeg || 0,
+            colorNumber: prim.colorIndex,
+          }
+        );
+      }
+    }
+  }
