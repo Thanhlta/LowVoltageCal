@@ -75,6 +75,20 @@ function renderSpdFeederSvg(x: number, busY: number, spd: SpdResult): string {
   `;
 }
 
+/** Ký hiệu nối đất PE tại đầu thanh cái tủ */
+function renderPeSvg(x: number, busY: number): string {
+  const g = '#15803D';
+  return `
+    <g stroke="${g}" stroke-width="1.6">
+      <line x1="${x}" y1="${busY}" x2="${x}" y2="${busY + 12}" />
+      <line x1="${x - 8}" y1="${busY + 12}" x2="${x + 8}" y2="${busY + 12}" />
+      <line x1="${x - 5}" y1="${busY + 16}" x2="${x + 5}" y2="${busY + 16}" />
+      <line x1="${x - 2}" y1="${busY + 20}" x2="${x + 2}" y2="${busY + 20}" />
+    </g>
+    <text x="${x}" y="${busY + 32}" text-anchor="middle" font-size="9" font-weight="600" fill="${g}" font-family="${FONT_MONO}">PE</text>
+  `;
+}
+
 /** Nhãn SPD gọn cho tủ con lồng trong nhánh (không đủ chỗ vẽ ngăn SPD riêng) */
 function renderSpdBadgeSvg(x: number, y: number, spd: SpdResult): string {
   const t = spd.type === 'T1+T2' ? 'T1+2' : spd.type;
@@ -121,12 +135,8 @@ function renderBreakerSvg(
       ${on(
         'breaker',
         `<g transform="translate(${x + 12}, ${y - 6})">
-        <text x="0" y="0" font-size="10" font-weight="600" fill="#0F172A" font-family="${FONT_MONO}">${esc(type)} ${inA}A (${icuKa}kA)</text>
-        ${
-          modelHint
-            ? `<text x="0" y="12" font-size="8.8" fill="#B91C1C" font-family="${FONT_SANS}">${esc(modelHint)}</text>`
-            : ''
-        }
+        <text x="0" y="0" font-size="10" font-weight="600" fill="#0F172A" font-family="${FONT_MONO}">${esc(type)} ${inA}A</text>
+        <text x="0" y="12" font-size="8.8" fill="#64748B" font-family="${FONT_SANS}">${icuKa}kA${modelHint ? ` · ${esc(modelHint)}` : ''}</text>
       </g>`
       )}
     </g>
@@ -651,7 +661,8 @@ function layoutDetailBranch(
 function renderDetailBranchSvg(
   branch: PositionedDetailBranch,
   calc: SystemCalculationResult,
-  genEnabledInMsb: boolean
+  genEnabledInMsb: boolean,
+  feederNo?: number
 ): string {
   const { node, x, parentBusY } = branch;
   const res = calc.nodesById[node.id];
@@ -666,8 +677,14 @@ function renderDetailBranchSvg(
   const breakerY = parentBusY + 46;
   const cableTopY = breakerY + 18;
   const cableBottomY =
-    isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 170;
-
+    isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 200;
+  // Chữ cáp viết dọc theo tuyến (đọc từ dưới lên) bên phải đường cáp
+  const upsOnFeeder = isSubPanelKind(node.kind) && !!res.ups?.enabled;
+  const cableTextX = upsOnFeeder ? x + 78 : x + 14;
+  const cableTextMidY = upsOnFeeder
+    ? (cableTopY + cableBottomY - 58) / 2
+    : (cableTopY + cableBottomY) / 2;
+  const brandShort = res.breakerBrandLabel.split(' ')[0];
   const hasChildren = branch.children.length > 0;
   const childMinX = hasChildren
     ? Math.min(...branch.children.map((c) => c.x)) - 40
@@ -679,17 +696,16 @@ function renderDetailBranchSvg(
   const out: string[] = [];
 
   out.push(`
+    ${feederNo !== undefined ? `<text x="${x - 7}" y="${parentBusY + 16}" text-anchor="end" font-size="10" font-weight="600" fill="#475569" font-family="${FONT_MONO}">${feederNo}</text>` : ''}
     <line x1="${x}" y1="${parentBusY}" x2="${x}" y2="${breakerY - 18}" stroke="${stroke}" stroke-width="2" />
-    ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
+    ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, brandShort)}
     <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
-    ${on('cable', `<g transform="translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 14 : 24)})">
-      <rect x="-3" y="-10" width="176" height="37" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
-      <text x="0" y="0" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(res.cableLabel)}</text>
-      <text x="0" y="12" font-size="9.5" fill="#64748B" font-family="${FONT_MONO}">L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
-      <text x="0" y="23" font-size="9" fill="${res.raceway.status === 'FAIL' ? '#DC2626' : res.raceway.status === 'WARNING' ? '#B45309' : '#0F766E'}" font-family="${FONT_MONO}">${esc(res.raceway.shortLabel)}${res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}</text>
+    ${on('cable', `<g transform="translate(${cableTextX}, ${cableTextMidY}) rotate(-90)" font-family="${FONT_MONO}">
+      <text x="0" y="0" text-anchor="middle" font-size="9.5" fill="#334155">${esc(res.cableLabel)}</text>
+      <text x="0" y="12" text-anchor="middle" font-size="9" fill="#64748B">PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
+      ${res.raceway.kind !== 'NONE' ? `<text x="0" y="23" text-anchor="middle" font-size="8.5" fill="${res.raceway.status === 'FAIL' ? '#DC2626' : res.raceway.status === 'WARNING' ? '#B45309' : '#0F766E'}">${esc(res.raceway.shortLabel)} (${res.raceway.fillPercent}%)</text>` : ''}
     </g>`)}
   `);
-
   if (isSubPanelKind(node.kind) && res.ups?.enabled) {
     const upsStroke =
       res.ups.status === 'FAIL'
@@ -718,12 +734,13 @@ function renderDetailBranchSvg(
       ${L.spd && res.spd ? renderSpdBadgeSvg(x - 74, cableBottomY - 16, res.spd) : ""}
       <line x1="${x}" y1="${cableBottomY + 58}" x2="${x}" y2="${parentBusY + 250}" stroke="#0F172A" stroke-width="2.5" />
       <line x1="${childMinX}" y1="${parentBusY + 250}" x2="${childMaxX}" y2="${parentBusY + 250}" stroke="#0F172A" stroke-width="4" stroke-linecap="round" />
+      ${renderPeSvg(childMinX + 10, parentBusY + 250)}
     `);
   } else {
     const isMotor = node.category === 'MOTOR' || node.category === 'FIRE_PUMP';
     const symbol = isMotor
       ? `<circle cx="0" cy="16" r="14" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.8" /><text x="0" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="${stroke}" font-family="${FONT_MONO}">M</text>`
-      : `<polygon points="-10,4 10,4 0,24" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.8" />`;
+      : `<polygon points="-12,0 12,0 0,22" fill="#FFFFFF" stroke="${stroke}" stroke-width="1.8" />`;
 
     const phaseLabel =
       node.phase === '3P' ? '3P' : node.phase.replace('1P_', '');
@@ -744,9 +761,9 @@ function renderDetailBranchSvg(
     `);
   }
 
-  for (const ch of branch.children) {
-    out.push(renderDetailBranchSvg(ch, calc, genEnabledInMsb));
-  }
+  branch.children.forEach((ch, i) => {
+    out.push(renderDetailBranchSvg(ch, calc, genEnabledInMsb, i + 1));
+  });
 
   return out.join('');
 }
@@ -794,9 +811,10 @@ export function buildDetailSldSvg(
       <line x1="${busLeft + 160}" y1="82" x2="${busLeft + 160}" y2="${msbBusY}" stroke="#0F172A" stroke-width="3" />
       <line x1="${busLeft}" y1="${msbBusY}" x2="${busRight}" y2="${msbBusY}" stroke="#0F172A" stroke-width="5" stroke-linecap="round" />
     `);
-    for (const b of branches) {
-      parts.push(renderDetailBranchSvg(b, calc, msbCalc.generator.enabled));
-    }
+    parts.push(renderPeSvg(busLeft + 10, msbBusY));
+    branches.forEach((b, i) => {
+      parts.push(renderDetailBranchSvg(b, calc, msbCalc.generator.enabled, i + 1));
+    });
 
     const svgXml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvasWidth} ${canvasHeight}" width="${canvasWidth}" height="${canvasHeight}" style="background:#FFFFFF">${parts.join('')}</svg>`;
     return { svgXml, width: canvasWidth, height: canvasHeight };
@@ -917,9 +935,13 @@ export function buildDetailSldSvg(
       `);
     }
 
-    for (const br of positionedBranches) {
-      parts.push(renderDetailBranchSvg(br, calc, msbCalc.generator.enabled));
-    }
+    parts.push(renderPeSvg(busLeft + 10, dbBusY));
+    // Số lộ tiếp nối khi tủ chia nhiều trang
+    positionedBranches.forEach((br) => {
+      parts.push(
+        renderDetailBranchSvg(br, calc, msbCalc.generator.enabled, db.children.indexOf(br.node) + 1)
+      );
+    });
     if (dbSpd) {
       parts.push(renderSpdFeederSvg(spdX, dbBusY, dbSpd));
     }

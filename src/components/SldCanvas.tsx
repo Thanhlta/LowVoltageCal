@@ -156,27 +156,51 @@ export function SldCanvas({
               fill="#0F172A"
               fontFamily="JetBrains Mono, monospace"
             >
-              {type} {inA}A ({icuKa}kA)
+              {type} {inA}A
             </text>
-            {modelHint && (
-              <text
-                x={0}
-                y={12}
-                fontSize={8.8}
-                fill="#B91C1C"
-                fontFamily="Plus Jakarta Sans, sans-serif"
-              >
-                {modelHint}
-              </text>
-            )}
+            <text
+              x={0}
+              y={12}
+              fontSize={8.8}
+              fill="#64748B"
+              fontFamily="Plus Jakarta Sans, sans-serif"
+            >
+              {icuKa}kA{modelHint ? ` · ${modelHint}` : ''}
+            </text>
           </g>
         )}
       </g>
     );
   };
 
+  /** Ký hiệu nối đất PE tại đầu thanh cái tủ */
+  const renderPeSymbol = (x: number, busY: number) => (
+    <g stroke="#15803D" strokeWidth={1.6}>
+      <line x1={x} y1={busY} x2={x} y2={busY + 12} />
+      <line x1={x - 8} y1={busY + 12} x2={x + 8} y2={busY + 12} />
+      <line x1={x - 5} y1={busY + 16} x2={x + 5} y2={busY + 16} />
+      <line x1={x - 2} y1={busY + 20} x2={x + 2} y2={busY + 20} />
+      <text
+        x={x}
+        y={busY + 32}
+        textAnchor="middle"
+        fontSize={9}
+        fontWeight={600}
+        fill="#15803D"
+        stroke="none"
+        fontFamily="JetBrains Mono, monospace"
+      >
+        PE
+      </text>
+    </g>
+  );
+
   /** Vẽ nhánh DB hoặc Phụ tải đệ quy */
-  const renderBranch = (branch: PositionedBranch, genEnabledInMsb: boolean) => {
+  const renderBranch = (
+    branch: PositionedBranch,
+    genEnabledInMsb: boolean,
+    feederNo?: number
+  ) => {
     const { node, x, parentBusY } = branch;
     const res = calc.nodesById[node.id];
     if (!res) return null;
@@ -189,7 +213,14 @@ export function SldCanvas({
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
-    const cableBottomY = isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 170;
+    const cableBottomY = isSubPanelKind(node.kind) ? parentBusY + 185 : parentBusY + 200;
+    // Chữ cáp viết dọc theo tuyến (đọc từ dưới lên), đặt bên phải đường cáp
+    const upsOnFeeder = isSubPanelKind(node.kind) && !!res.ups?.enabled;
+    const cableTextX = upsOnFeeder ? x + 78 : x + 14;
+    const cableTextMidY = upsOnFeeder
+      ? (cableTopY + cableBottomY - 58) / 2
+      : (cableTopY + cableBottomY) / 2;
+    const brandShort = res.breakerBrandLabel.split(' ')[0];
 
     const hasChildren = branch.children.length > 0;
     const childMinX = hasChildren
@@ -201,6 +232,19 @@ export function SldCanvas({
 
     return (
       <g key={node.id}>
+        {feederNo !== undefined && (
+          <text
+            x={x - 7}
+            y={parentBusY + 16}
+            textAnchor="end"
+            fontSize={10}
+            fontWeight={600}
+            fill="#475569"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            {feederNo}
+          </text>
+        )}
         <line
           x1={x}
           y1={parentBusY}
@@ -223,7 +267,7 @@ export function SldCanvas({
             res.selectedBreakerType,
             isSelected,
             res.status,
-            `${res.breakerBrandLabel} · ${res.equipmentSeries}`
+            brandShort
           )}
 
           <line
@@ -236,53 +280,35 @@ export function SldCanvas({
           />
 
           {layers.cable && (
-            <g transform={`translate(${x + 8}, ${cableTopY + (res.ups?.enabled ? 14 : 24)})`}>
-              <rect
-                x={-3}
-                y={-10}
-                width={176}
-                height={37}
-                rx={2}
-                fill="#FFFFFF"
-                fillOpacity={0.92}
-              />
-              <text
-                x={0}
-                y={0}
-                fontSize={9.5}
-                fill="#334155"
-                fontFamily="JetBrains Mono, monospace"
-              >
+            <g
+              transform={`translate(${cableTextX}, ${cableTextMidY}) rotate(-90)`}
+              fontFamily="JetBrains Mono, monospace"
+            >
+              <text x={0} y={0} textAnchor="middle" fontSize={9.5} fill="#334155">
                 {res.cableLabel}
               </text>
-              <text
-                x={0}
-                y={12}
-                fontSize={9.5}
-                fill="#64748B"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                L={node.cable.lengthM}m · Iz={res.correctedAmpacityA}A
+              <text x={0} y={12} textAnchor="middle" fontSize={9} fill="#64748B">
+                PE {res.peSectionMm2} · L={node.cable.lengthM}m · Iz={res.correctedAmpacityA}A
               </text>
-              <text
-                x={0}
-                y={23}
-                fontSize={9}
-                fill={
-                  res.raceway.status === 'FAIL'
-                    ? '#DC2626'
-                    : res.raceway.status === 'WARNING'
-                      ? '#B45309'
-                      : '#0F766E'
-                }
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {res.raceway.shortLabel}
-                {res.raceway.kind !== 'NONE' ? ` (${res.raceway.fillPercent}%)` : ''}
-              </text>
+              {res.raceway.kind !== 'NONE' && (
+                <text
+                  x={0}
+                  y={23}
+                  textAnchor="middle"
+                  fontSize={8.5}
+                  fill={
+                    res.raceway.status === 'FAIL'
+                      ? '#DC2626'
+                      : res.raceway.status === 'WARNING'
+                        ? '#B45309'
+                        : '#0F766E'
+                  }
+                >
+                  {res.raceway.shortLabel} ({res.raceway.fillPercent}%)
+                </text>
+              )}
             </g>
           )}
-
           {isSubPanelKind(node.kind) && res.ups?.enabled && (
             <g>
               {/* Inline IEC Online UPS block + Bypass on feeder */}
@@ -466,6 +492,7 @@ export function SldCanvas({
                 strokeWidth={4}
                 strokeLinecap="round"
               />
+              {renderPeSymbol(childMinX + 10, parentBusY + 250)}
             </g>
           ) : (
             <g transform={`translate(${x}, ${cableBottomY})`}>
@@ -494,7 +521,7 @@ export function SldCanvas({
               ) : (
                 <g>
                   <polygon
-                    points="-10,4 10,4 0,24"
+                    points="-12,0 12,0 0,22"
                     fill={isSelected ? '#FEF2F2' : '#FFFFFF'}
                     stroke={stroke}
                     strokeWidth={1.8}
@@ -583,7 +610,7 @@ export function SldCanvas({
           )}
         </g>
 
-        {branch.children.map((ch) => renderBranch(ch, genEnabledInMsb))}
+        {branch.children.map((ch, i) => renderBranch(ch, genEnabledInMsb, i + 1))}
       </g>
     );
   };
@@ -1685,8 +1712,9 @@ export function SldCanvas({
                         )}
 
                         {/* Các nhánh DB & Tải xuất tuyến */}
-                        {topBranches.map((branch) =>
-                          renderBranch(branch, msbCalc.generator.enabled)
+                        {renderPeSymbol(msbBusLeft + 10, layout.msbBusY)}
+                        {topBranches.map((branch, i) =>
+                          renderBranch(branch, msbCalc.generator.enabled, i + 1)
                         )}
                       </g>
                     );
