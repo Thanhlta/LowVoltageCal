@@ -103,3 +103,21 @@ describe('Cáp máy phát', () => {
     }
   });
 });
+
+describe('Cặp CB khóa liên động Lưới ⇄ MPĐ', () => {
+  it('2 ACB liên động: phía lưới theo CB tổng MSB, phía MPĐ theo CB đầu ra MPĐ', () => {
+    const p = project({ unitKva: 125, atsInterlockType: 'ACB_INTERLOCK' });
+    const calc = calculateSystem(p);
+    const msb = calc.substations[0].msbs[0];
+    const g = msb.generator;
+    expect(g.interlockGenBreakerInA).toBe(g.unitBreakerInA);
+    expect(g.interlockGenBreakerType).toBe(g.unitBreakerInA >= 630 ? 'ACB' : 'MCCB');
+    expect(g.atsLabel).toContain(`${g.interlockGenBreakerType} ${g.unitBreakerInA}A`);
+    expect(g.atsLabel).toContain(`${g.atsRatingA}A`);
+  });
+  it('ATS: một thiết bị chung cho 2 nguồn → khung theo dòng lớn hơn', () => {
+    const g = genOf(project({ unitKva: 125, atsInterlockType: 'ATS_4P' }));
+    expect(g.atsLabel).toBe(`ATS 4P ${g.atsRatingA}A`);
+    expect(g.atsRatingA).toBeGreaterThanOrEqual(g.unitBreakerInA);
+  });
+});

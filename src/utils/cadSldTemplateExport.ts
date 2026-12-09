@@ -24,6 +24,7 @@ import {
 } from '@tarikjabiri/dxf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import type {
+  NodeKind,
   CalculatedNodeResult,
   DistributionNode,
   MsbCalculationResult,
@@ -39,6 +40,7 @@ import { CadTextStampContext, loadSavedCadTemplate } from './cadTitleBlockParser
 import { isSubPanelKind } from './nodeKind';
 import { ensureProjectSubstations } from './treeHelpers';
 import { clampPanelKdt } from '../engine/demandFactor';
+import { bmsMeterOf } from './bmsMeter';
 
 // ---------------- Lớp theo bản vẽ mẫu ----------------
 export const TPL_LAYERS = {
@@ -328,8 +330,8 @@ interface FeederColumn {
 }
 
 interface SheetContext {
-  showMeters: boolean;
-  showBms: boolean;
+  /** Loại tủ của tờ (tủ cấp nguồn cho các lộ) */
+  panelKind: NodeKind;
 }
 
 function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetContext) {
@@ -370,15 +372,16 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
 
   r.line(x, Y.cbBot - 3, x, Y.panelTop, L.DAY);
 
-  // Biến dòng & đồng hồ đa năng
-  if (ctx.showMeters && inA >= 63) {
+  // Biến dòng & đồng hồ đa năng (ô tích "Đồng hồ đa năng MM → BMS" của từng lộ)
+  const meter = bmsMeterOf(col.kind === 'NODE' ? col.node : undefined, ctx.panelKind, inA);
+  if (meter.meter) {
     drawCt(r, x + 8, Y.ctMid);
     r.text(x + 36, -150, 12, '3xMCT', L.TEXT, { at: A.MiddleLeft });
     r.text(x + 36, -163, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
     r.rect(x - 54, -201, x - 23, -174, L.THIETBI);
     r.text(x - 38.5, -187.5, 12, 'MM', L.TEXT, { at: A.MiddleCenter });
     r.line(x - 23, Y.ctMid, x, Y.ctMid, L.THIETBI);
-    if (ctx.showBms) {
+    if (meter.bms) {
       r.line(x - 38.5, -201, x - 38.5, -218, L.THIETBI);
       r.text(x - 38.5, -230, 12, 'BMS', L.TEXT, { at: A.MiddleCenter });
     }
@@ -578,13 +581,17 @@ function drawTransformerIncomer(
   );
 }
 
-function drawAcb(r: Recorder, x: number, name: string, inA: number, icu: number) {
+const MCCB_FRAMES = [100, 160, 250, 400, 630];
+const mccbFrame = (inA: number) => MCCB_FRAMES.find((f) => f >= inA) ?? inA;
+
+function drawAcb(r: Recorder, x: number, name: string, inA: number, icu: number, type: 'ACB' | 'MCCB' = 'ACB') {
   const L = TPL_LAYERS;
+  const frame = type === 'MCCB' ? mccbFrame(inA) : acbFrame(inA);
   r.circle(x, 380, 3, L.THIETBI);
   r.circle(x, 337, 3, L.THIETBI);
   r.arc(x - 10, 358.5, 24, -62, 63, L.THIETBI);
   r.text(x + 56, 410, 12, `${name}-4P`, L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 56, 387, 12, `${acbFrame(inA)}AF/${inA}AT`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + 56, 387, 12, `${frame}AF/${inA}AT`, L.TEXT, { at: A.MiddleLeft });
   r.text(x + 56, 366, 12, `${icu}kA`, L.TEXT, { at: A.MiddleLeft });
 }
 
@@ -613,8 +620,10 @@ function drawGeneratorIncomer(
   const cab = splitCableLabel(cableLabel || '', cableRes?.peSectionMm2, undefined);
   r.text(x + 12, 633, 12, cab.main, L.TEXT, { at: A.MiddleLeft });
   r.text(x + 12, 612, 12, cab.pe, L.TEXT, { at: A.MiddleLeft });
-  const inA = gen.requiresSyncPanel ? gen.syncBreakerInA : gen.unitBreakerInA;
-  drawAcb(r, x, `ACB.${index}`, inA, gen.requiresSyncPanel ? gen.syncBreakerIcuKa : gen.unitBreakerIcuKa);
+  // CB phía MPĐ trong cặp liên động: chọn theo tải MPĐ (ACB khi ≥ 630A, nhỏ hơn dùng MCCB)
+  const inA = gen.interlockGenBreakerInA;
+  const genType = gen.interlockGenBreakerType === 'ACB' ? 'ACB' : 'MCCB';
+  drawAcb(r, x, `${genType}.${index}`, inA, gen.interlockGenBreakerIcuKa, genType);
   drawCt(r, x + 4, 281, 13);
   r.text(x + 54, 286, 12, '4xPCT', L.TEXT, { at: A.MiddleLeft });
   r.text(x + 54, 266, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
@@ -839,10 +848,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
   }
   if (slices.length === 0) slices.push([]);
 
-  const ctx: SheetContext = {
-    showMeters: panel.kind === 'MSB' || panel.kind === 'MDB',
-    showBms: panel.kind === 'MSB',
-  };
+  const ctx: SheetContext = { panelKind: panel.kind };
 
   return slices.map((slice, sIdx) => {
     const r = new Recorder();
@@ -892,7 +898,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
         busRight = xG + P * 0.9;
         r.line(xT + 8, 359, xG - 8, 359, L.CABLE, { lt: 'DASHED' });
         r.text((xT + xG) / 2, 372, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleCenter });
-        drawAcbStateTable(r, FIRST_COL_X - P / 2, 700, 'ACB.1', 'ACB.2');
+        drawAcbStateTable(r, FIRST_COL_X - P / 2, 700, 'ACB.1', `${msbCalc.generator.interlockGenBreakerType === 'ACB' ? 'ACB' : 'MCCB'}.2`);
       }
       if (msbCalc) {
         r.text(xT + 20, -22, 12, `TC: ${msbCalc.busbar.label}`, L.ETEXT, { at: A.MiddleLeft });

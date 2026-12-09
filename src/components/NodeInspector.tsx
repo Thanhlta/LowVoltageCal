@@ -24,6 +24,7 @@ import {
 } from '../data/standards';
 import { getNodeSafetyFactor, lookupTransformerSpec } from '../engine/calculator';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
+import { bmsMeterOf } from '../utils/bmsMeter';
 import {
   AtsInterlockType,
   BreakerBrand,
@@ -2324,6 +2325,31 @@ export function NodeInspector({
               />
             </label>
           )}
+
+          {node.kind !== 'MSB' &&
+            (() => {
+              const parentKind = res.parentId ? calc.nodesById[res.parentId]?.kind : undefined;
+              const meter = bmsMeterOf(node, parentKind, res.selectedBreakerInA);
+              return (
+                <label className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800">
+                      Đồng hồ đa năng MM → BMS
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      3xMCT {res.selectedBreakerInA}/5A + MM giám sát điện năng gửi về BMS
+                      {node.bmsMeter === undefined ? ' · đang theo mặc định (lộ ≥ 63A tủ MSB)' : ''}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={meter.bms}
+                    onChange={(e) => onUpdateNode(node.id, (n) => ({ ...n, bmsMeter: e.target.checked }))}
+                    className="rounded border-slate-300 text-red-700 focus:ring-red-600"
+                  />
+                </label>
+              );
+            })()}
 
           {node.kind !== 'MSB' && project.settings.fireShuntTripEnabled !== false && (
             <div

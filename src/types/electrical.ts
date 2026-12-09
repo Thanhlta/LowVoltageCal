@@ -129,6 +129,11 @@ export interface DistributionNode {
   cosPhi: number;
   /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
   priorityLoad?: boolean;
+  /**
+   * Đồng hồ đa năng (MM, qua 3xMCT) giám sát điện năng gửi về BMS cho lộ này.
+   * true = có, false = không, bỏ trống = mặc định (lộ ≥ 63A của tủ MSB).
+   */
+  bmsMeter?: boolean;
   /** Cuộn cắt Shunt Trip theo báo cháy cho lộ này: AUTO (mặc định) / ON / OFF */
   fireShuntTripMode?: FireShuntTripMode;
   /** Chống sét lan truyền tại tủ (chỉ áp dụng cho tủ, mặc định AUTO) */
@@ -529,8 +534,16 @@ export interface GeneratorCalculation {
   syncCableLabel: string;
   /** Kết quả tính cáp từ tủ hòa đồng bộ đến ATS/MSB (chỉ khi ≥ 2 tổ máy) */
   syncCable?: CalculatedNodeResult;
+  /** Dòng định mức bộ chuyển nguồn phía LƯỚI (= ATS khi dùng ATS) */
   atsRatingA: number;
   atsLabel: string;
+  /**
+   * CB phía MÁY PHÁT trong cặp khóa liên động (ACB_INTERLOCK): chọn theo dòng MPĐ,
+   * không theo dòng MBA. ≥ 630A → ACB, nhỏ hơn → MCCB.
+   */
+  interlockGenBreakerInA: number;
+  interlockGenBreakerType: BreakerType;
+  interlockGenBreakerIcuKa: number;
   recommendedUnitKva: number;
   status: CheckStatus;
   issues: CheckIssue[];

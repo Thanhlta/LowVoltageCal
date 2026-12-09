@@ -1556,6 +1556,8 @@ function computeGeneratorForMsb(params: {
   uLine: number;
   ik3SecondaryKa: number;
   normalSourceCurrentA: number;
+  /** In của CB tổng MSB (lộ cấp từ MBA) — CB phía lưới trong cặp ACB liên động chọn theo đây */
+  msbIncomerBreakerInA?: number;
   projectBreakerBrand: BreakerBrand;
   voltagePhaseV: number;
   substationId: string;
@@ -1572,6 +1574,7 @@ function computeGeneratorForMsb(params: {
     uLine,
     ik3SecondaryKa,
     normalSourceCurrentA,
+    msbIncomerBreakerInA,
     projectBreakerBrand,
     voltagePhaseV,
     substationId,
@@ -1793,17 +1796,27 @@ function computeGeneratorForMsb(params: {
     : undefined;
   const syncCableAdapted = syncCable ? adaptGenMagTrip(syncCable, syncBreakerInA) : undefined;
   const syncCableLabel = syncCable ? syncCable.cableLabel : unitCableLabel;
+  const isInterlock = genConfig.atsInterlockType === 'ACB_INTERLOCK';
   const atsTargetA = Math.max(normalSourceCurrentA, totalRatedCurrentA);
+  // ATS: một thiết bị mang cả 2 nguồn → theo dòng lớn hơn. 2 ACB liên động: CB phía lưới theo tải MSB
+  // (= CB tổng MSB), CB phía MPĐ theo tải MPĐ (interlockGenBreakerInA bên dưới).
   const atsRatingA =
-    ATS_RATINGS_A.find((r) => r >= atsTargetA) ||
-    ATS_RATINGS_A[ATS_RATINGS_A.length - 1];
-  const atsTypeTag =
-    genConfig.atsInterlockType === 'ATS_3P'
-      ? 'ATS 3P'
-      : genConfig.atsInterlockType === 'ACB_INTERLOCK'
-        ? '2 ACB Khóa liên động'
-        : 'ATS 4P';
-  const atsLabel = `${atsTypeTag} ${atsRatingA}A`;
+    isInterlock && msbIncomerBreakerInA && msbIncomerBreakerInA > 0
+      ? msbIncomerBreakerInA
+      : ATS_RATINGS_A.find((r) => r >= atsTargetA) || ATS_RATINGS_A[ATS_RATINGS_A.length - 1];
+  // Cặp CB khóa liên động: phía LƯỚI theo dòng MBA/lộ cấp MSB, phía MÁY PHÁT theo dòng MPĐ
+  // (bằng CB đầu ra MPĐ / tủ hòa) — không lấy chung một cỡ 1000A cho cả hai phía.
+  const interlockGenBreakerInA = requiresSyncPanel ? syncBreakerInA : unitBreakerInA;
+  const interlockGenBreakerType: BreakerType = interlockGenBreakerInA >= 630 ? 'ACB' : 'MCCB';
+  const interlockGenBreakerIcuKa = pickStandardIcu(
+    Math.max(ik3TotalKa, ik3SecondaryKa),
+    interlockGenBreakerType
+  );
+  const gridSideType: BreakerType = atsRatingA >= 630 ? 'ACB' : 'MCCB';
+  const atsLabel =
+    isInterlock
+      ? `Liên động ${gridSideType} ${atsRatingA}A ⇄ ${interlockGenBreakerType} ${interlockGenBreakerInA}A`
+      : `${genConfig.atsInterlockType === 'ATS_3P' ? 'ATS 3P' : 'ATS 4P'} ${atsRatingA}A`;
 
   const genIssues: CheckIssue[] = [];
   if (genConfig.enabled) {
@@ -1908,6 +1921,9 @@ function computeGeneratorForMsb(params: {
     syncCableLabel,
     syncCable: syncCableAdapted,
     atsRatingA,
+    interlockGenBreakerInA,
+    interlockGenBreakerType,
+    interlockGenBreakerIcuKa,
     atsLabel,
     recommendedUnitKva,
     status: genStatus,
@@ -2213,6 +2229,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         normalSourceCurrentA: isSingleMsb
           ? ratedCurrentA
           : Math.max(msbAfterAgg.designCurrentA, feederResult.selectedBreakerInA),
+        msbIncomerBreakerInA: feederResult.selectedBreakerInA,
         projectBreakerBrand,
         voltagePhaseV: uPhase,
         substationId: sub.id,
