@@ -15,6 +15,7 @@ import {
   SystemCalculationResult,
 } from '../types/electrical';
 import { ensureProjectSubstations } from './treeHelpers';
+import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
 
 /** Màu nền dòng được cấp từ máy phát trong bảng tính Excel */
 export const GEN_FED_PANEL_FILL = 'FFFED7AA';
@@ -83,7 +84,7 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     header: 'Hệ số Ksd/Kdt',
     required: false,
     example: '0.85',
-    description: 'Ksd (0.1–1.0) cho tải hoặc Kdt (0.3–1.0) cho tủ DB',
+    description: 'Ksd (0.1–1.0) cho phụ tải. Kdt cho tủ DB/MDB: Ksd đã tính ở từng tải nên Kdt tủ 0.8–1.0 (HVAC, PCCC, UPS ≈ 1.0); không dùng trung bình Ksd. Để trống ở dòng tủ → tự gợi ý theo loại tải',
   },
   {
     key: 'cosPhi',
@@ -184,6 +185,8 @@ export interface ParsedExcelRow {
   phase: PhaseConfig;
   ratedPowerKw: number;
   demandFactor: number;
+  /** false = ô Ksd/Kdt để trống (tủ sẽ lấy Kdt gợi ý theo loại tải) */
+  demandFactorGiven?: boolean;
   safetyFactor?: number;
   cosPhi: number;
   efficiency: number;
@@ -356,11 +359,11 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   });
 
   const sampleRows = [
-    ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.85, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2, ''],
+    ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.9, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2, ''],
     ['MDB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2, ''],
     ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25, ''],
     ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25, ''],
-    ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 0.88, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2, ''],
+    ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 1.0, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2, ''],
     ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25, ''],
     ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2, ''],
     ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2, 1.2, 'x'],
@@ -700,15 +703,12 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     );
     const phase = parsePhase(pickField(raw, ['Số pha', 'Pha', 'Phase', 'So pha']));
 
+    const demandFactorRaw = pickField(raw, ['Hệ số Ksd/Kdt', 'Ksd', 'Kdt', 'Hệ số sử dụng', 'Demand']);
+    const demandFactorGiven = String(demandFactorRaw ?? '').trim() !== '';
+    // Tủ để trống Kdt → gợi ý theo loại tải sau khi dựng cây (suggestPanelKdt)
     const demandFactor = Math.min(
       1,
-      Math.max(
-        0.1,
-        parseNumber(
-          pickField(raw, ['Hệ số Ksd/Kdt', 'Ksd', 'Kdt', 'Hệ số sử dụng', 'Demand']),
-          isPanelRow ? 0.85 : 0.8
-        )
-      )
+      Math.max(0.1, parseNumber(demandFactorRaw, isPanelRow ? 0.9 : 0.8))
     );
 
     const cosPhi = Math.min(
@@ -813,6 +813,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
       phase,
       ratedPowerKw: kind === 'LOAD' && ratedPowerKw <= 0 ? 5 : ratedPowerKw,
       demandFactor,
+      demandFactorGiven,
       safetyFactor,
       cosPhi,
       efficiency,
@@ -1021,6 +1022,28 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
     };
     attach(row, loadNode);
   });
+
+  // Tủ để trống Kdt (hoặc tủ tự tạo) → Kdt gợi ý 0.8–1.0 theo loại tải bên dưới
+  // (Ksd đã nhập ở từng phụ tải nên không hạ Kdt tủ thêm nữa)
+  nodeOfRow.forEach((node, row) => {
+    if (row.kind === 'LOAD' || row.demandFactorGiven) return;
+    node.demandFactor = suggestPanelKdt(node).value;
+    row.demandFactor = node.demandFactor;
+  });
+  panelsByCode.forEach((p) => {
+    if (p.node.id.startsWith('excel-autodb-')) p.node.demandFactor = suggestPanelKdt(p.node).value;
+  });
+  const lowKdt = rows.filter(
+    (r) => (r.kind === 'MDB' || r.kind === 'DB') && r.demandFactorGiven && r.demandFactor < PANEL_KDT_MIN
+  );
+  if (lowKdt.length > 0) {
+    warnings.push(
+      `${lowKdt.length} tủ có Kdt < ${PANEL_KDT_MIN} (${lowKdt
+        .slice(0, 5)
+        .map((r) => `${r.code}=${Number(r.demandFactor.toFixed(2))}`)
+        .join(', ')}${lowKdt.length > 5 ? '…' : ''}). Ksd đã tính ở từng phụ tải nên Kdt tủ thường 0.8–1.0; không lấy trung bình Ksd làm Kdt.`
+    );
+  }
 
   let mdbCount = 0;
   let dbCount = 0;

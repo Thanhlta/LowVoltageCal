@@ -38,6 +38,7 @@ import { stampCadTemplateInto } from './cadExport';
 import { CadTextStampContext, loadSavedCadTemplate } from './cadTitleBlockParser';
 import { isSubPanelKind } from './nodeKind';
 import { ensureProjectSubstations } from './treeHelpers';
+import { clampPanelKdt } from '../engine/demandFactor';
 
 // ---------------- Lớp theo bản vẽ mẫu ----------------
 export const TPL_LAYERS = {
@@ -291,11 +292,28 @@ const breakerPoles = (node: DistributionNode | undefined, type: string) =>
 
 const acbFrame = (inA: number) => ACB_FRAMES.find((f) => f >= inA) ?? inA;
 
-/** Hệ số nhu cầu hiển thị trong bảng */
-function demandFactorOf(node: DistributionNode, res: CalculatedNodeResult | undefined): number | undefined {
-  if (node.kind === 'LOAD') return node.demandFactor;
-  if (!res || !res.installedKw) return undefined;
-  return res.activePowerKw / res.installedKw;
+/**
+ * 3 ô Capacity / DF / Demand của một cột (nguyên lý trong engine/demandFactor.ts):
+ *  - Phụ tải: Capacity = P đặt, DF = Ksd, Demand = Ptt tải.
+ *  - Tủ: Capacity = Σ Ptt các lộ ra (đã nhân Ksd), DF = Kdt tủ, Demand = Capacity × Kdt = Ptt tủ.
+ */
+export function demandRowValues(
+  node: DistributionNode,
+  res: CalculatedNodeResult | undefined
+): { capacityKw: number | undefined; df: number | undefined; demandKw: number | undefined } {
+  if (node.kind === 'LOAD') {
+    return {
+      capacityKw: res?.installedKw ?? node.ratedPowerKw,
+      df: node.demandFactor,
+      demandKw: res?.activePowerKw,
+    };
+  }
+  const kdt = clampPanelKdt(node.demandFactor);
+  return {
+    capacityKw: res ? res.activePowerKw / kdt : undefined,
+    df: kdt,
+    demandKw: res?.activePowerKw,
+  };
 }
 
 // ---------------- Cột lộ ra ----------------
@@ -420,9 +438,10 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   } else if (col.node) {
     name = col.node.code;
     loadType = col.node.name.toUpperCase();
-    capacity = fmt(col.res?.installedKw ?? col.node.ratedPowerKw);
-    df = fmt(demandFactorOf(col.node, col.res));
-    demand = fmt(col.res?.activePowerKw);
+    const v = demandRowValues(col.node, col.res);
+    capacity = fmt(v.capacityKw);
+    df = fmt(v.df);
+    demand = fmt(v.demandKw);
   }
   r.text(x, (Y.tTop + Y.tName) / 2, 15, name, L.TEXT, { at: A.MiddleCenter, width: 130 });
   r.text(x, (Y.tName + Y.tLoad) / 2, 15, loadType, L.TEXT, { at: A.MiddleCenter, rot: 90, width: 255 });

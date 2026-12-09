@@ -1,4 +1,5 @@
 import { markFireShuntTrip } from './fireShuntTrip';
+import { clampPanelKdt } from './demandFactor';
 import {
   ATS_RATINGS_A,
   BREAKER_BRAND_SHORT,
@@ -261,7 +262,8 @@ function aggregateLoads(
     sumL3 += childAgg.phaseCurrentsA.L3;
   }
 
-  const kdt = Math.max(0.2, Math.min(1.0, node.demandFactor || 1));
+  // Kdt tủ (nguyên lý: engine/demandFactor.ts — Ksd đã nhân ở từng tải, Kdt tủ thường 0.8–1.0)
+  const kdt = clampPanelKdt(node.demandFactor);
   const sf = getNodeSafetyFactor(node);
   const activeKw = sumP * kdt;
   const reactiveKvar = sumQ * kdt;

@@ -23,6 +23,7 @@ import {
   UPS_REDUNDANCY_LABELS,
 } from '../data/standards';
 import { getNodeSafetyFactor, lookupTransformerSpec } from '../engine/calculator';
+import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
 import {
   AtsInterlockType,
   BreakerBrand,
@@ -2195,6 +2196,37 @@ export function NodeInspector({
                   className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                 />
               </div>
+              {(() => {
+                const sug = suggestPanelKdt(node);
+                const low = node.demandFactor < PANEL_KDT_MIN;
+                return (
+                  <div
+                    className={`col-span-2 p-2 rounded border text-[11px] leading-snug ${
+                      low ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        Gợi ý Kdt: <b className="font-mono">{sug.value.toFixed(2)}</b> — {sug.reason}
+                      </span>
+                      {Math.abs(node.demandFactor - sug.value) > 0.001 && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateNode(node.id, (n) => ({ ...n, demandFactor: sug.value }))}
+                          className="shrink-0 px-2 py-0.5 rounded bg-white border border-slate-300 hover:border-red-600 hover:text-red-700 font-medium"
+                        >
+                          Dùng {sug.value.toFixed(2)}
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-1 text-slate-500">
+                      {low
+                        ? `Kdt ${node.demandFactor} < ${PANEL_KDT_MIN}: Ksd đã nhân ở từng phụ tải, hạ Kdt thêm sẽ làm Ptt tủ thấp. Không lấy trung bình Ksd làm Kdt.`
+                        : 'Ksd nhập ở từng phụ tải; Kdt tủ chỉ xét các lộ không chạy cùng lúc (thường 0.8–1.0). Ptt tủ = Kdt × Σ Ptt lộ ra.'}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
