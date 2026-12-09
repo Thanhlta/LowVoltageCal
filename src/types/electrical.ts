@@ -239,6 +239,12 @@ export interface GeneratorConfig {
   cable?: CableInput;
   /** Sụt áp cho phép trên cáp MPĐ (%) — mặc định 2.5% */
   cableMaxDropPercent?: number;
+  /** Bộ cắt CB máy phát: TM = nhiệt-từ (mặc định), LSI = điện tử chỉnh được Isd */
+  breakerTripUnit?: 'TM' | 'LSI';
+  /** Ngưỡng cắt ngắn hạn Isd (×In) khi dùng bộ cắt LSI */
+  lsiIsdMultiple?: number;
+  /** Kích từ MPĐ: SHUNT (mặc định, dòng ngắn mạch suy giảm nhanh) hoặc PMG/AREP (duy trì ~3×Ir) */
+  excitation?: 'SHUNT' | 'PMG_AREP';
 }
 
 /** Một tủ phân phối tổng MSB (kèm Tủ bù & Nguồn dự phòng MPĐ/ATS riêng nếu có) */
@@ -318,6 +324,8 @@ export interface CheckIssueAction {
     | 'SET_GENERATOR_AUTO'
     | 'SET_GENERATOR_KVA'
     | 'SET_GEN_ALL_LOADS'
+    | 'SET_GEN_BREAKER_LSI'
+    | 'SET_GEN_EXCITATION_PMG'
     | 'AUTO_BALANCE_PHASES'
     | 'SELECT_NODE';
   valueNum?: number;

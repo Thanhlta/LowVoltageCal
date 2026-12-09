@@ -1,5 +1,6 @@
 import { markFireShuntTrip } from './fireShuntTrip';
 import { clampPanelKdt } from './demandFactor';
+import { assessGenProtection } from './genProtection';
 import {
   ATS_RATINGS_A,
   BREAKER_BRAND_SHORT,
@@ -1735,13 +1736,26 @@ function computeGeneratorForMsb(params: {
   const adaptGenMagTrip = (res: CalculatedNodeResult, breakerInA: number): CalculatedNodeResult => {
     const idx = res.issues.findIndex((i) => i.code === 'MAG_TRIP');
     if (idx < 0) return res;
-    const maxIsdMultiple = Math.max(1.5, Math.floor(((res.ik1MinKa * 1000) / breakerInA) * 10) / 10);
+    const prot = assessGenProtection({
+      ik1MinA: res.ik1MinKa * 1000,
+      breakerInA,
+      unitRatedCurrentA: ratedCurrentPerUnitA,
+      tripUnit: genConfig.breakerTripUnit,
+      isdMultiple: genConfig.lsiIsdMultiple,
+      excitation: genConfig.excitation,
+    });
     const issues = [...res.issues];
+    if (prot.ok) {
+      issues.splice(idx, 1);
+      return { ...res, issues };
+    }
     issues[idx] = {
       code: 'GEN_MAG_TRIP',
       severity: 'WARNING',
       message: `Dòng ngắn mạch MPĐ nhỏ: Ik1 min ${res.ik1MinKa.toFixed(2)}kA chưa đạt ngưỡng cắt tức thời của CB ${breakerInA}A.`,
-      recommendation: `Dùng CB máy phát có bộ cắt điện tử (LSI), chỉnh ngắn hạn Isd ≤ ${maxIsdMultiple}×In (thường 2–4×In, tsd 0.1–0.3s); hoặc chọn MPĐ kích từ PMG/AREP duy trì ~3×Ir khi ngắn mạch.`,
+      recommendation: prot.recommendation,
+      action: prot.action,
+      secondaryAction: prot.secondaryAction,
     };
     return { ...res, issues };
   };
@@ -1849,9 +1863,11 @@ function computeGeneratorForMsb(params: {
         message: `Cáp tủ hòa ${genConfig.syncPanelCode || 'SYNC-01'}: ${i.message}`,
       })),
     ];
-    // Nút hành động của lộ cáp thường (đổi tiết diện / đường cong) không áp dụng cho cấu hình MPĐ
+    // Nút hành động của lộ cáp thường (đổi tiết diện / đường cong) không áp dụng cho cấu hình MPĐ;
+    // chỉ giữ nút cấu hình MPĐ (SET_GEN_*: đổi CB sang LSI, kích từ PMG/AREP)
+    const genOnly = (a: CheckIssueAction | undefined) => (a?.kind.startsWith('SET_GEN_') ? a : undefined);
     genIssues.push(
-      ...cableIssues.map((i) => ({ ...i, action: undefined, secondaryAction: undefined }))
+      ...cableIssues.map((i) => ({ ...i, action: genOnly(i.action), secondaryAction: genOnly(i.secondaryAction) }))
     );
   }
 

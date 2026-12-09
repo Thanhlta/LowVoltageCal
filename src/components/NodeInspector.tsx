@@ -364,6 +364,21 @@ export function NodeInspector({
           }));
         }
         break;
+      case 'SET_GEN_BREAKER_LSI':
+      case 'SET_GEN_EXCITATION_PMG':
+        if (ctx.substationId && ctx.msbId) {
+          onUpdateProject((p) => ({
+            ...p,
+            substations: updateMsbById(ensureProjectSubstations(p), ctx.substationId!, ctx.msbId!, (m) => ({
+              ...m,
+              generator:
+                action.kind === 'SET_GEN_BREAKER_LSI'
+                  ? { ...m.generator, breakerTripUnit: 'LSI', lsiIsdMultiple: action.valueNum }
+                  : { ...m.generator, excitation: 'PMG_AREP' },
+            })),
+          }));
+        }
+        break;
       case 'SET_GEN_ALL_LOADS':
         if (ctx.substationId && ctx.msbId) {
           onUpdateProject((p) => ({
@@ -1685,6 +1700,62 @@ export function NodeInspector({
                       className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
                     />
                   </div>
+                </div>
+
+                {/* Bảo vệ ngắn mạch khi chạy MPĐ: bộ cắt CB & kích từ */}
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Bộ cắt CB MPĐ</label>
+                    <select
+                      value={gen.breakerTripUnit ?? 'TM'}
+                      onChange={(e) =>
+                        updateThisGen((g) => ({
+                          ...g,
+                          breakerTripUnit: e.target.value as 'TM' | 'LSI',
+                          lsiIsdMultiple: g.lsiIsdMultiple ?? 2.5,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      <option value="TM">Nhiệt-từ (TM)</option>
+                      <option value="LSI">Điện tử LSI</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Isd (×In)</label>
+                    <input
+                      type="number"
+                      min={1.5}
+                      max={10}
+                      step={0.1}
+                      disabled={gen.breakerTripUnit !== 'LSI'}
+                      value={gen.lsiIsdMultiple ?? 2.5}
+                      onChange={(e) =>
+                        updateThisGen((g) => ({
+                          ...g,
+                          lsiIsdMultiple: Math.min(10, Math.max(1.5, Number(e.target.value) || 2.5)),
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Kích từ MPĐ</label>
+                    <select
+                      value={gen.excitation ?? 'SHUNT'}
+                      onChange={(e) =>
+                        updateThisGen((g) => ({ ...g, excitation: e.target.value as 'SHUNT' | 'PMG_AREP' }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      <option value="SHUNT">Shunt (tự kích)</option>
+                      <option value="PMG_AREP">PMG / AREP</option>
+                    </select>
+                  </div>
+                  <p className="col-span-3 text-[10.5px] text-slate-500 leading-snug">
+                    Ngắn mạch phía MPĐ nhỏ (≈ Ir/X''d) nên CB nhiệt-từ thường không cắt tức thời. Bộ cắt LSI với Isd ≤ Ik1 min/In
+                    đảm bảo cắt; kích từ shunt cần tsd ≈ 0, PMG/AREP (duy trì ~3×Ir) cho phép tsd 0.1–0.3s.
+                  </p>
                 </div>
 
                 {/* Cấu hình cáp MPĐ → ATS/MSB */}
