@@ -325,7 +325,7 @@ exports[`calculateSystem — baseline các dự án mẫu > KCN Đa trạm TPL (
       "dU": 1.76,
       "ik1": 1.88,
       "ik3": 7.32,
-      "issues": "MAG_TRIP,SELECTIVITY",
+      "issues": "MAG_TRIP,SELECTIVITY,KDT_LEVEL",
       "sel": "NONE",
       "status": "WARNING",
     },

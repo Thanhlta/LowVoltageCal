@@ -127,11 +127,27 @@ export function NodeInspector({
                 ...n.breaker,
                 autoSelect: false,
                 type: nextType,
+                // ACB dùng bộ bảo vệ điện tử; MCCB đổi từ ACB về nhiệt-từ; MCB giữ đường cong đã chọn
+                curve:
+                  nextType === 'ACB'
+                    ? 'ELEC'
+                    : nextType === 'MCCB' && n.breaker.curve !== 'ELEC'
+                      ? 'TM'
+                      : nextType === 'MCB' && (n.breaker.curve === 'TM' || n.breaker.curve === 'ELEC')
+                        ? 'C'
+                        : n.breaker.curve,
                 manualInA: val,
                 manualIcuKa: Math.max(n.breaker.manualIcuKa || minIcu, minIcu),
               },
             };
           });
+        }
+        break;
+      case 'MOVE_KDT_TO_CHILD':
+        // Kdt đặt sai cấp: tủ cha → 1.00, tủ con nhận Kdt mới
+        if (action.targetNodeId && ctx.nodeId && action.valueNum) {
+          onUpdateNode(action.targetNodeId, (n) => ({ ...n, demandFactor: 1 }));
+          onUpdateNode(ctx.nodeId, (n) => ({ ...n, demandFactor: action.valueNum! }));
         }
         break;
       case 'SET_BREAKER_ICU':

@@ -403,6 +403,7 @@ export interface CheckIssueAction {
     | 'SET_GEN_BREAKER_LSI'
     | 'SET_GEN_EXCITATION_PMG'
     | 'AUTO_BALANCE_PHASES'
+    | 'MOVE_KDT_TO_CHILD'
     | 'SELECT_NODE';
   valueNum?: number;
   valueNum2?: number;

@@ -1,5 +1,5 @@
 import { markFireShuntTrip } from './fireShuntTrip';
-import { clampPanelKdt } from './demandFactor';
+import { PANEL_KDT_MIN, clampPanelKdt } from './demandFactor';
 import { assessGenProtection } from './genProtection';
 import {
   ACB_FRAME_RATINGS_A,
@@ -338,6 +338,8 @@ function evaluateSegment(params: {
   upstreamBreakerCurve: BreakerCurve | null;
   /** In tối thiểu của CB (vd. CB tổng MBA → MSB ≥ In MBA) */
   minBreakerInA?: number;
+  /** In tối đa hợp lý của CB cấp trên (CB tổng MBA ≈ 1.25 × In MBA) — không gợi ý nâng vượt mức này */
+  upstreamMaxBreakerInA?: number;
   voltageLineV: number;
   voltagePhaseV: number;
   allowedDropPercent: number;
@@ -368,6 +370,7 @@ function evaluateSegment(params: {
     upstreamBreakerType,
     upstreamBreakerCurve,
     minBreakerInA,
+    upstreamMaxBreakerInA,
     voltageLineV,
     voltagePhaseV,
     allowedDropPercent,
@@ -945,25 +948,37 @@ function evaluateSegment(params: {
         Math.max(selectedBreakerInA * 1.6, (faultAtBranchKa * 1000) / magTripMultiplier(upCurve, upstreamBreakerType, 'min'))
       );
       const ratioPartial = (minUpPartial / Math.max(1, selectedBreakerInA)).toFixed(1);
+      // CB cấp trên là CB tổng MBA: không gợi ý nâng vượt ≈ 1.25 × In MBA (MBA mất bảo vệ quá tải, cáp tổng phình to)
+      const upCapped = upstreamMaxBreakerInA !== undefined && minUpPartial > upstreamMaxBreakerInA;
 
-      const recText = canLowerBranch
-        ? `Hạ CB nhánh xuống ${minCbForLoad}A (phù hợp với Ib=${ib.toFixed(1)}A, tỷ số ${(upstreamBreakerInA / minCbForLoad).toFixed(1)}×); hoặc nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (${ratioPartial}×) / ≥ ${minUpFull}A để đạt chọn lọc.`
-        : `Nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (đạt chọn lọc một phần ${ratioPartial}×) hoặc ≥ ${minUpFull}A / dùng MCCB điện tử (LSI) – ACB để chọn lọc toàn phần; lưu ý kiểm tra Iz cáp cấp trên ≥ In mới.`;
+      const recText = upCapped
+        ? `CB cấp trên là CB tổng MBA — không nâng quá ${upstreamMaxBreakerInA}A (≈ 1.25 × In MBA). ` +
+          (canLowerBranch
+            ? `Hạ CB nhánh xuống ${minCbForLoad}A (Ib=${ib.toFixed(1)}A); `
+            : '') +
+          `Dùng ACB/MCCB điện tử (LSI) cho cả hai cấp: chỉnh Ir nhánh sát Ib (Ir ≥ ${ib.toFixed(0)}A), Ir tổng theo In MBA, và đặt thời gian trễ ngắn hạn tsd cấp trên lớn hơn cấp dưới ít nhất 1 bậc để chọn lọc theo thời gian ở vùng ngắn mạch. Nếu Ib nhánh gần bằng tủ tổng, kiểm tra Kdt có đặt sai cấp (Kdt nên đặt ở tủ con).`
+        : canLowerBranch
+          ? `Hạ CB nhánh xuống ${minCbForLoad}A (phù hợp với Ib=${ib.toFixed(1)}A, tỷ số ${(upstreamBreakerInA / minCbForLoad).toFixed(1)}×); hoặc nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (${ratioPartial}×) / ≥ ${minUpFull}A để đạt chọn lọc.`
+          : `Nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (đạt chọn lọc một phần ${ratioPartial}×) hoặc ≥ ${minUpFull}A / dùng MCCB điện tử (LSI) – ACB để chọn lọc toàn phần; lưu ý kiểm tra Iz cáp cấp trên ≥ In mới.`;
 
       issues.push({
         code: 'SELECTIVITY',
         severity: 'WARNING',
         message: `Chưa đạt chọn lọc bảo vệ với CB cấp trên (${upstreamBreakerInA}A vs ${selectedBreakerInA}A).`,
         recommendation: recText,
-        action: parentId
+        action: parentId && !upCapped
           ? {
               label: `Nâng CB cấp trên → ${minUpPartial}A`,
               kind: 'SET_BREAKER_IN',
               valueNum: minUpPartial,
               targetNodeId: parentId,
             }
-          : undefined,
-        secondaryAction: canLowerBranch
+          : upCapped && canLowerBranch
+            ? { label: `Hạ CB nhánh → ${minCbForLoad}A`, kind: 'SET_BREAKER_IN', valueNum: minCbForLoad }
+            : undefined,
+        secondaryAction: upCapped && canLowerBranch
+          ? undefined
+          : canLowerBranch
           ? {
               label: `Hạ CB nhánh → ${minCbForLoad}A`,
               kind: 'SET_BREAKER_IN',
@@ -2423,6 +2438,19 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         upsCalc: rootMsbUpsCalc,
       });
 
+      // CB tổng MBA → MSB: không nên vượt ≈ 1.25 × In MBA (MBA mất bảo vệ quá tải, cáp tổng / ATS phình to)
+      const mainCbCapA = pickStandardBreakerIn(ratedCurrentA * 1.25);
+      if (isSingleMsb && feederResult.selectedBreakerInA > mainCbCapA) {
+        feederResult.issues.push({
+          code: 'MAIN_CB_OVERSIZED',
+          severity: 'WARNING',
+          message: `CB tổng ${feederResult.selectedBreakerInA}A lớn hơn nhiều dòng định mức MBA (${ratedCurrentA.toFixed(0)}A) — MBA không được bảo vệ quá tải, cáp tổng chọn quá lớn.`,
+          recommendation: `Chọn CB tổng trong khoảng In MBA ÷ ${mainCbCapA}A (bật "Tự chọn CB"). Nếu đang nâng để chọn lọc với lộ MDB/DB lớn: kiểm tra Kdt đặt sai cấp, hoặc dùng ACB điện tử chọn lọc theo thời gian.`,
+          action: { label: 'CB tổng → Tự chọn', kind: 'SET_BREAKER_AUTO' },
+        });
+        if (feederResult.status === 'PASS') feederResult.status = 'WARNING';
+      }
+
       const msbNodesById: Record<string, CalculatedNodeResult> = {
         [rootMsb.id]: feederResult,
       };
@@ -2476,12 +2504,38 @@ export function calculateSystem(project: Project): SystemCalculationResult {
             upstreamBreakerInA: parentResult.selectedBreakerInA,
             upstreamBreakerType: parentResult.selectedBreakerType,
             upstreamBreakerCurve: parentResult.selectedBreakerCurve,
+            upstreamMaxBreakerInA: parent === rootMsb && isSingleMsb ? mainCbCapA : undefined,
             voltageLineV: uLine,
             voltagePhaseV: uPhase,
             allowedDropPercent: allowedDrop,
             projectBreakerBrand,
             upsCalc: childUpsCalc,
           });
+
+          // Kdt đặt sai cấp: tủ con có S tính toán lớn hơn tủ cấp nguồn (Kdt tủ cha < 1 nhưng tủ con gánh gần hết tải)
+          const parentAgg = aggMap[parent.id];
+          if (
+            child.kind !== 'LOAD' &&
+            parentAgg &&
+            childAgg.apparentKva > parentAgg.apparentKva * 1.02 + 0.5
+          ) {
+            const parentKdt = clampPanelKdt(parent.demandFactor);
+            const childKdt = clampPanelKdt(child.demandFactor);
+            const newChildKdt = Math.max(PANEL_KDT_MIN, Number((parentKdt * childKdt).toFixed(2)));
+            childRes.issues.push({
+              code: 'KDT_LEVEL',
+              severity: 'WARNING',
+              message: `Tủ ${child.code} có S tính toán (${childAgg.apparentKva.toFixed(1)} kVA) lớn hơn tủ cấp nguồn ${parent.code} (${parentAgg.apparentKva.toFixed(1)} kVA) — Kdt đang đặt sai cấp.`,
+              recommendation: `Kdt ${parentKdt.toFixed(2)} ở ${parent.code} không làm giảm dòng của lộ ${child.code}, nên CB / cáp lộ này lớn hơn cả tủ tổng (dễ bị gợi ý nâng CB tổng quá mức). Chuyển Kdt xuống tủ con: ${child.code} = ${newChildKdt.toFixed(2)}, ${parent.code} = 1.00 (tổng tải giữ nguyên khi đây là lộ mang gần hết tải của tủ).`,
+              action: {
+                label: `Chuyển Kdt xuống ${child.code} (${newChildKdt.toFixed(2)})`,
+                kind: 'MOVE_KDT_TO_CHILD',
+                valueNum: newChildKdt,
+                targetNodeId: parent.id,
+              },
+            });
+            if (childRes.status === 'PASS') childRes.status = 'WARNING';
+          }
 
           msbNodesById[child.id] = childRes;
           msbOrderedNodes.push(childRes);
