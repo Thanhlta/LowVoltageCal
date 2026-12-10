@@ -1,3 +1,4 @@
+import { UpsAutonomySelect, autonomyLabel } from './UpsAutonomySelect';
 import { ModeLoadTable } from './ModeLoadTable';
 import { LOAD_MODE_ROLE_LABELS, OPERATING_MODES, OPERATING_MODE_LABELS, resolveModeRole } from '../engine/operatingModes';
 import { X } from 'lucide-react';
@@ -19,7 +20,6 @@ import {
   RACEWAY_TYPE_LABELS,
   TRANSFORMER_CATALOG,
   UPVC_CONDUIT_CATALOG,
-  UPS_AUTONOMY_OPTIONS,
   UPS_PHASE_MODE_LABELS,
   UPS_RATINGS_KVA,
   UPS_REDUNDANCY_LABELS,
@@ -3045,26 +3045,19 @@ export function NodeInspector({
                     />
                   </div>
 
-                  <div>
+                  <div className="col-span-3">
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                      Lưu điện
+                      Thời gian backup
                     </label>
-                    <select
+                    <UpsAutonomySelect
                       value={upsCfg.autonomyMinutes}
-                      onChange={(e) =>
+                      onChange={(m) =>
                         onUpdateNode(node.id, (n) => ({
                           ...n,
-                          ups: { ...upsCfg, autonomyMinutes: Number(e.target.value) },
+                          ups: { ...upsCfg, autonomyMinutes: m },
                         }))
                       }
-                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
-                    >
-                      {UPS_AUTONOMY_OPTIONS.map((m) => (
-                        <option key={m} value={m}>
-                          {m} phút
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
                 </div>
 
@@ -3123,9 +3116,9 @@ export function NodeInspector({
                 </span>
               </div>
               <div className="flex justify-between text-[11px]">
-                <span className="text-slate-600">S_UPS min (theo S / theo P)</span>
+                <span className="text-slate-600">S_UPS min (theo S / P / nạp)</span>
                 <span className="font-mono tabular-nums text-slate-800">
-                  {res.ups.minRequiredKva} kVA ({res.ups.requiredKvaByS} / {res.ups.requiredKvaByP})
+                  {res.ups.minRequiredKva} kVA ({res.ups.requiredKvaByS} / {res.ups.requiredKvaByP} / {res.ups.requiredKvaByCharge ?? "—"})
                 </span>
               </div>
               <div className="flex justify-between text-[11px]">
@@ -3141,11 +3134,34 @@ export function NodeInspector({
                 </span>
               </div>
               <div className="flex justify-between text-[11px]">
-                <span className="text-slate-600">Ắc quy ({res.ups.autonomyMinutes} phút)</span>
+                <span className="text-slate-600">Backup {autonomyLabel(res.ups.autonomyMinutes)} · năng lượng xả</span>
                 <span className="font-mono tabular-nums text-slate-800">
-                  {res.ups.batteryEnergyKwh} kWh · {res.ups.dcBusVoltageV}VDC · ≥{res.ups.batteryBankAh}Ah
+                  {res.ups.batteryEnergyKwh} kWh
+                  {res.ups.dischargeFactor ? ` ÷ ${res.ups.dischargeFactor} = ${res.ups.batteryNominalKwh} kWh` : ''}
                 </span>
               </div>
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-600">Tổ ắc quy DC</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-900">
+                  {res.ups.dcBusVoltageV}VDC · ≥{res.ups.batteryBankAh}Ah
+                </span>
+              </div>
+              {res.ups.batteryLabel && (
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">Cấu hình bình</span>
+                  <span className="font-mono tabular-nums text-slate-800">{res.ups.batteryLabel}</span>
+                </div>
+              )}
+              {res.ups.chargePowerKw !== undefined && (
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">Nạp ắc quy 0.1C · S_UPS theo nạp</span>
+                  <span
+                    className={`font-mono tabular-nums ${res.ups.sizedByCharge ? 'font-semibold text-red-700' : 'text-slate-800'}`}
+                  >
+                    {res.ups.chargePowerKw} kW · {res.ups.requiredKvaByCharge} kVA
+                  </span>
+                </div>
+              )}
             </div>
           )}
           <div className="flex justify-between">

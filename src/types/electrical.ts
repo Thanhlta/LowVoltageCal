@@ -689,8 +689,23 @@ export interface UpsCalculationResult {
   batteryEnergyKwh: number;
   /** Điện áp DC bus dãy ắc quy quy chuẩn (240V / 384V / 480V) */
   dcBusVoltageV: number;
-  /** Dung lượng tổ ắc quy quy đổi (Ah @ DC bus, DOD 85%) */
+  /** Dung lượng tổ ắc quy quy đổi (Ah @ DC bus, đã chia hệ số xả theo thời gian) */
   batteryBankAh: number;
+  /** Hệ số dung lượng khả dụng theo thời gian xả (Peukert) */
+  dischargeFactor?: number;
+  /** Dung lượng danh định tổ ắc quy (kWh) = E / hệ số xả */
+  batteryNominalKwh?: number;
+  /** Công suất nạp ắc quy 0.1C (kW) */
+  chargePowerKw?: number;
+  /** S_UPS yêu cầu theo chỉnh lưu (tải + nạp) */
+  requiredKvaByCharge?: number;
+  /** Công suất UPS bị quyết định bởi nạp ắc quy (lưu điện dài) */
+  sizedByCharge?: boolean;
+  batteryStrings?: number;
+  batteryBlockAh?: number;
+  blocksPerString?: number;
+  /** VD: "2 chuỗi × 32 bình 12V-200Ah" */
+  batteryLabel?: string;
   hasMaintenanceBypass: boolean;
   hasMotorLoadWarning: boolean;
   label: string;

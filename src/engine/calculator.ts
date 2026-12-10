@@ -22,6 +22,8 @@ import {
   TRANSFORMER_CATALOG,
   UPVC_CONDUIT_CATALOG,
   UPS_RATINGS_KVA,
+  UPS_BATTERY_BLOCK_AH,
+  UPS_BATTERY_DISCHARGE_FACTOR,
 } from '../data/standards';
 import { selectSpd } from './spd';
 import { mccbLetThroughI2t } from '../data/letThrough';
@@ -1378,6 +1380,20 @@ function hasMotorLoadUnderNode(node: DistributionNode): boolean {
   return false;
 }
 
+/** Hệ số dung lượng khả dụng ắc quy theo thời gian xả (nội suy tuyến tính bảng hãng) */
+export function upsDischargeFactor(minutes: number): number {
+  const t = UPS_BATTERY_DISCHARGE_FACTOR;
+  if (minutes <= t[0][0]) return t[0][1];
+  for (let i = 1; i < t.length; i++) {
+    const [m1, f1] = t[i];
+    if (minutes <= m1) {
+      const [m0, f0] = t[i - 1];
+      return f0 + ((f1 - f0) * (minutes - m0)) / (m1 - m0);
+    }
+  }
+  return t[t.length - 1][1];
+}
+
 function computeUpsForNode(params: {
   node: DistributionNode;
   agg: AggregatedLoad;
@@ -1406,7 +1422,16 @@ function computeUpsForNode(params: {
   // Kiểm tra đồng thời theo công suất biểu kiến (kVA) và công suất tác dụng (kW / PF_UPS)
   const requiredKvaByS = loadKva * reserveFactor * inrushFactor;
   const requiredKvaByP = (loadKw * reserveFactor * inrushFactor) / outputPf;
-  const minRequiredKva = Math.max(requiredKvaByS, requiredKvaByP);
+  // Ắc quy theo thời gian lưu điện: năng lượng xả qua nghịch lưu, chia hệ số dung lượng khả dụng theo tốc độ xả
+  const batteryEnergyKwh = (loadKw * (autonomyMinutes / 60)) / 0.93;
+  const dischargeFactor = upsDischargeFactor(autonomyMinutes);
+  const batteryNominalKwh = batteryEnergyKwh / dischargeFactor;
+  // Bộ nạp: 0.1C (nạp lại ~90% trong 8–10h). Công suất nạp tăng theo dung lượng ắc quy → theo thời gian lưu điện
+  const chargePowerKw = 0.1 * batteryNominalKwh;
+  // Chỉnh lưu UPS thường dư ~20% công suất định mức cho nạp ắc quy; vượt mức này phải nâng UPS (hoặc thêm bộ nạp ngoài)
+  const requiredKvaByCharge = (loadKw + chargePowerKw) / (1.2 * outputPf);
+  const minRequiredKva = Math.max(requiredKvaByS, requiredKvaByP, requiredKvaByCharge);
+  const sizedByCharge = requiredKvaByCharge > Math.max(requiredKvaByS, requiredKvaByP) + 1e-9;
 
   const activeUnits = Math.max(1, Math.min(4, Math.round(cfg.parallelActiveCount || 1)));
   const redundancy = cfg.redundancy === 'N_PLUS_1' ? 'N_PLUS_1' : 'N';
@@ -1435,7 +1460,11 @@ function computeUpsForNode(params: {
       ? (loadKva * 1000) / (Math.sqrt(3) * uLine)
       : (loadKva * 1000) / uPhase;
 
-  const pInputWithChargeKw = (loadKw / efficiency) * batteryChargeFactor;
+  // Đầu vào chỉnh lưu = (tải + nạp ắc quy 0.1C) / η; tối thiểu theo hệ số nạp mặc định (1.15) của bộ nạp tích hợp
+  const pInputWithChargeKw = Math.max(
+    (loadKw + chargePowerKw) / efficiency,
+    (loadKw / efficiency) * batteryChargeFactor
+  );
   const inputPf = 0.99;
   const inputCurrentWithChargeA =
     phaseMode === '1P_1P'
@@ -1443,13 +1472,15 @@ function computeUpsForNode(params: {
       : (pInputWithChargeKw * 1000) / (Math.sqrt(3) * uLine * inputPf);
   const recommendedInputCbA = pickStandardBreakerIn(inputCurrentWithChargeA, 1.12);
 
-  // Tính dung lượng tổ ắc quy DC theo thời gian lưu điện
-  const batteryEnergyKwh = (loadKw * (autonomyMinutes / 60)) / 0.93;
+  // Tổ ắc quy DC: Ah quy đổi theo DC bus, chia chuỗi song song khối 12V (≤ 200Ah/khối)
   const dcBusVoltageV = unitKva >= 100 ? 480 : unitKva >= 30 ? 384 : 240;
-  const batteryBankAh = Math.max(
-    7,
-    Math.ceil((batteryEnergyKwh * 1000) / (dcBusVoltageV * 0.85))
-  );
+  const batteryBankAh = Math.max(7, Math.ceil((batteryNominalKwh * 1000) / dcBusVoltageV));
+  const maxBlockAh = UPS_BATTERY_BLOCK_AH[UPS_BATTERY_BLOCK_AH.length - 1];
+  const batteryStrings = Math.max(1, Math.ceil(batteryBankAh / maxBlockAh));
+  const batteryBlockAh =
+    UPS_BATTERY_BLOCK_AH.find((a) => a * batteryStrings >= batteryBankAh) ?? maxBlockAh;
+  const blocksPerString = Math.round(dcBusVoltageV / 12);
+  const batteryLabel = `${batteryStrings > 1 ? `${batteryStrings} chuỗi × ` : ''}${blocksPerString} bình 12V-${batteryBlockAh}Ah`;
 
   const upsIssues: CheckIssue[] = [];
   if (loadKva <= 0.01) {
@@ -1486,6 +1517,14 @@ function computeUpsForNode(params: {
         secondaryAction: !cfg.autoSelect
           ? { label: 'Bật Tự chọn UPS', kind: 'SET_UPS_AUTO' }
           : undefined,
+      });
+    }
+    if (sizedByCharge) {
+      upsIssues.push({
+        code: 'UPS_CHARGER_SIZING',
+        severity: 'WARNING',
+        message: `Lưu điện ${autonomyMinutes} phút cần ắc quy ${batteryNominalKwh.toFixed(1)}kWh, công suất nạp 0.1C ≈ ${chargePowerKw.toFixed(1)}kW vượt dư lượng chỉnh lưu UPS (~20%) → công suất UPS phải chọn theo nạp (${requiredKvaByCharge.toFixed(1)}kVA).`,
+        recommendation: `Giảm thời gian lưu điện, hoặc giữ UPS theo tải và lắp bộ nạp ắc quy ngoài (external charger) ${Math.ceil(chargePowerKw)}kW.`,
       });
     }
     if (hasMotorLoadWarning) {
@@ -1537,6 +1576,15 @@ function computeUpsForNode(params: {
     batteryEnergyKwh: Number(batteryEnergyKwh.toFixed(2)),
     dcBusVoltageV,
     batteryBankAh,
+    dischargeFactor: Number(dischargeFactor.toFixed(2)),
+    batteryNominalKwh: Number(batteryNominalKwh.toFixed(2)),
+    chargePowerKw: Number(chargePowerKw.toFixed(2)),
+    requiredKvaByCharge: Number(requiredKvaByCharge.toFixed(2)),
+    sizedByCharge,
+    batteryStrings,
+    batteryBlockAh,
+    blocksPerString,
+    batteryLabel,
     hasMaintenanceBypass: cfg.hasMaintenanceBypass !== false,
     hasMotorLoadWarning,
     label: `UPS ${unitPrefix} · ${autonomyMinutes}p`,

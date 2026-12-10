@@ -1,3 +1,5 @@
+import { UPS_AUTONOMY_OPTIONS } from '../data/standards';
+import { UpsAutonomySelect, autonomyLabel } from './UpsAutonomySelect';
 import { isPanelKind } from '../utils/nodeKind';
 import { useState } from 'react';
 import { DEFAULT_UPS_CONFIG } from '../data/presets';
@@ -848,6 +850,19 @@ export function TransformerCapacitorView({
           });
         };
 
+        const setPanelAutonomy = (nodeIds: string[], minutes: number) => {
+          onUpdateProject((p) => {
+            let subs = ensureProjectSubstations(p);
+            for (const id of nodeIds) {
+              subs = updateNodeInSubstations(subs, id, (n) => ({
+                ...n,
+                ups: { ...DEFAULT_UPS_CONFIG, ...(n.ups || {}), autonomyMinutes: minutes },
+              }));
+            }
+            return syncLegacyProjectFields({ ...p, substations: subs });
+          });
+        };
+
         return (
           <section className="bg-white border border-slate-200 rounded p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
@@ -863,6 +878,26 @@ export function TransformerCapacitorView({
                 {upsPanels.length > 0
                   ? `${upsPanels.length} tủ có UPS · Tổng lắp đặt ${calc.totals.totalUpsKva} kVA`
                   : 'Chưa có tủ nào bật UPS'}
+                {upsPanels.length > 1 && (
+                  <label className="mt-1 flex items-center justify-end gap-1.5 font-sans font-normal text-slate-600">
+                    <span>Backup cho tất cả tủ UPS:</span>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const m = Number(e.target.value);
+                        if (m) setPanelAutonomy(upsPanels.map((x) => x.node.id), m);
+                      }}
+                      className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                    >
+                      <option value="">— chọn —</option>
+                      {UPS_AUTONOMY_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {autonomyLabel(m)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
             </div>
 
@@ -891,7 +926,7 @@ export function TransformerCapacitorView({
                     </span>
                   </div>
                   <div className="text-slate-500">
-                    • Dãy ắc quy: <span className="font-mono">E(kWh) = P_tải × (t_phút/60) / 0.93</span> · N+1: lắp tổng (N + 1) bộ.
+                    • Dãy ắc quy: <span className="font-mono">E = P_tải × (t/60) / 0.93 ; C_aq = E / k_xả(t)</span> · N+1: lắp tổng (N + 1) bộ.
                   </div>
                 </div>
               </div>
@@ -910,6 +945,7 @@ export function TransformerCapacitorView({
                     <th className="py-2 px-3">Cấu hình chọn</th>
                     <th className="py-2 px-3 text-right">Mang tải</th>
                     <th className="py-2 px-3 text-right">I_in (kèm nạp)</th>
+                    <th className="py-2 px-3">Thời gian backup</th>
                     <th className="py-2 px-3">Ắc quy DC</th>
                     <th className="py-2 px-3">Trạng thái</th>
                   </tr>
@@ -952,9 +988,19 @@ export function TransformerCapacitorView({
                         <td className="py-2 px-3 text-right font-mono tabular-nums text-red-700 font-medium">
                           {u?.enabled ? `${u.inputCurrentWithChargeA}A` : '—'}
                         </td>
-                        <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                        <td className="py-1.5 px-3 min-w-[150px]">
+                          {u?.enabled ? (
+                            <UpsAutonomySelect
+                              value={node.ups?.autonomyMinutes ?? u.autonomyMinutes}
+                              onChange={(m) => setPanelAutonomy([node.id], m)}
+                            />
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap" title={u?.batteryLabel}>
                           {u?.enabled
-                            ? `${u.autonomyMinutes}p · ${u.dcBusVoltageV}V/${u.batteryBankAh}Ah`
+                            ? `${u.dcBusVoltageV}V/${u.batteryBankAh}Ah · nạp ${u.chargePowerKw ?? 0}kW`
                             : '—'}
                         </td>
                         <td className="py-2 px-3 whitespace-nowrap">

@@ -271,7 +271,31 @@ export const UPS_RATINGS_KVA = [
   500, 600, 800,
 ];
 
-export const UPS_AUTONOMY_OPTIONS = [10, 15, 20, 30, 45, 60, 90, 120];
+export const UPS_AUTONOMY_OPTIONS = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480];
+
+/**
+ * Hệ số dung lượng khả dụng của ắc quy VRLA theo thời gian xả (so với dung lượng danh định C10).
+ * Xả càng nhanh, dung lượng lấy ra được càng ít (hiệu ứng Peukert) — theo bảng xả công suất không đổi
+ * của các hãng ắc quy UPS (đến 1.67–1.75 V/cell, 25°C), đã gồm dự phòng lão hóa.
+ */
+export const UPS_BATTERY_DISCHARGE_FACTOR: Array<[minutes: number, factor: number]> = [
+  [5, 0.36],
+  [10, 0.46],
+  [15, 0.53],
+  [20, 0.58],
+  [30, 0.65],
+  [45, 0.7],
+  [60, 0.74],
+  [90, 0.79],
+  [120, 0.83],
+  [180, 0.88],
+  [240, 0.91],
+  [360, 0.94],
+  [480, 0.96],
+];
+
+/** Dung lượng khối ắc quy 12V VRLA thương mại (Ah) */
+export const UPS_BATTERY_BLOCK_AH = [7, 9, 12, 18, 26, 33, 40, 55, 65, 80, 100, 120, 150, 200];
 
 export const UPS_REDUNDANCY_LABELS = {
   N: 'Cấu hình N (Độc lập / Song song tăng công suất)',
