@@ -28,6 +28,7 @@ import { bmsMeterOf } from '../utils/bmsMeter';
 import {
   AtsInterlockType,
   BreakerBrand,
+  RcdMode,
   BreakerCurve,
   BreakerType,
   CableInput,
@@ -2548,6 +2549,41 @@ export function NodeInspector({
             </select>
           </div>
 
+          {node.kind === 'LOAD' && (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                Chống dòng rò (RCBO / RCD 30mA)
+              </label>
+              <select
+                value={effectiveBreaker.rcdMode ?? 'AUTO'}
+                onChange={(e) =>
+                  onUpdateNode(node.id, (n) => ({
+                    ...n,
+                    breaker: { ...effectiveBreaker, rcdMode: e.target.value as RcdMode },
+                  }))
+                }
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              >
+                <option value="AUTO">Tự động (bắt buộc cho lộ ổ cắm)</option>
+                <option value="ON">Luôn lắp</option>
+                <option value="OFF">Không lắp</option>
+              </select>
+              {res?.rcd ? (
+                <p className="mt-1 text-[11px] text-emerald-700">
+                  ● {res.rcd.device === 'RCBO' ? 'RCBO' : 'MCCB + khối RCD'} {res.rcd.idnMa}mA type {res.rcd.rcdType} ·{' '}
+                  {res.rcd.model} — {res.rcd.reason}
+                </p>
+              ) : (
+                (effectiveBreaker.rcdMode ?? 'AUTO') === 'OFF' &&
+                node.category === 'SOCKET' && (
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    Lộ ổ cắm không lắp RCD — trái IEC 60364-4-41 §411.3.3.
+                  </p>
+                )
+              )}
+            </div>
+          )}
+
           {!effectiveBreaker.autoSelect && (
             <div className="grid grid-cols-2 gap-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded">
               <div>
@@ -3100,6 +3136,22 @@ export function NodeInspector({
               {res.maxProtectedLengthM} m
             </span>
           </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">S min ổn định nhiệt (k²S² ≥ I²t)</span>
+            <span className="font-mono tabular-nums font-medium">
+              {res.minThermalSectionMm2} mm²
+              {res.thermalI2t ? ` · I²t=${(res.thermalI2t / 1e6).toFixed(2)}×10⁶ A²s` : ''}
+            </span>
+          </div>
+          {res.thermalI2tBasis && (
+            <div
+              className={`text-[11px] leading-snug ${
+                res.thermalI2tBasis.includes('ước lượng') ? 'text-amber-700' : 'text-slate-500'
+              }`}
+            >
+              Căn cứ I²t: {res.thermalI2tBasis}
+            </div>
+          )}
         </div>
       </div>
     </aside>

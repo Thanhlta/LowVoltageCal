@@ -1,3 +1,4 @@
+import { breakerTypeText } from './breakerText';
 import { isSubPanelKind } from './nodeKind';
 import {
   CheckStatus,
@@ -449,14 +450,14 @@ export function buildOverviewSldSvg(
             <text x="${normalInX + 12}" y="${startY + 22}" font-size="9.5" fill="#334155" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)} (L=${feederLen}m)</text>
             <text x="${normalInX + 12}" y="${startY + 34}" font-size="9" fill="#0F766E" font-family="${FONT_MONO}">${esc(msbRes.raceway.shortLabel)}${msbRes.raceway.kind !== 'NONE' ? ` (${msbRes.raceway.fillPercent}%)` : ''}</text>
           </g>`)}
-          ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, msbRes.selectedBreakerType, msbRes.status, `${msbRes.breakerBrandLabel} · ${msbRes.equipmentSeries}`)}
+          ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, breakerTypeText(msbRes), msbRes.status, `${msbRes.breakerBrandLabel} · ${msbRes.equipmentSeries}`)}
           <line x1="${normalInX}" y1="${feederCbY + 18}" x2="${normalInX}" y2="${msbBusY}" stroke="#0F172A" stroke-width="3" />
         `);
       } else {
         chunks.push(`
           <line x1="${normalInX}" y1="${startY}" x2="${normalInX}" y2="${feederCbY - 18}" stroke="#0F172A" stroke-width="2.5" />
           ${on('cable', `<text x="${normalInX - 10}" y="${startY + 22}" text-anchor="end" font-size="9" fill="#475569" font-family="${FONT_MONO}">${esc(msbRes.cableLabel)}</text>`)}
-          ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, msbRes.selectedBreakerType, msbRes.status)}
+          ${renderBreakerSvg(normalInX, feederCbY, msbRes.selectedBreakerInA, msbRes.selectedBreakerIcuKa, breakerTypeText(msbRes), msbRes.status)}
           <polyline points="${normalInX},${feederCbY + 18} ${normalInX},${elbowY} ${atsX - 65},${elbowY} ${atsX - 65},${atsTopY}" fill="none" stroke="#0F172A" stroke-width="2.5" />
         `);
 
@@ -578,7 +579,7 @@ export function buildOverviewSldSvg(
 
           chunks.push(`
             <line x1="${sx}" y1="${msbBusY}" x2="${sx}" y2="${cbY - 18}" stroke="${stroke}" stroke-width="2" />
-            ${renderBreakerSvg(sx, cbY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
+            ${renderBreakerSvg(sx, cbY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
             <line x1="${sx}" y1="${cbY + 18}" x2="${sx}" y2="${cardTopY}" stroke="${stroke}" stroke-width="2.5" />
             ${on('cable', `<g transform="translate(${sx + 8}, ${cbY + 34})">
               <rect x="-3" y="-10" width="166" height="26" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
@@ -720,7 +721,7 @@ function renderDetailBranchSvg(
   out.push(`
     ${feederNo !== undefined ? `<text x="${x - 7}" y="${parentBusY + 16}" text-anchor="end" font-size="10" font-weight="600" fill="#475569" font-family="${FONT_MONO}">${feederNo}</text>` : ''}
     <line x1="${x}" y1="${parentBusY}" x2="${x}" y2="${breakerY - 18}" stroke="${stroke}" stroke-width="2" />
-    ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, res.selectedBreakerType, res.status, brandShort)}
+    ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, brandShort)}
     <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
     ${on('cable', `<g transform="translate(${cableTextX}, ${cableTextMidY}) rotate(-90)" font-family="${FONT_MONO}">
       <text x="0" y="0" text-anchor="middle" font-size="9.5" fill="${cableTextFill(res, '#334155')}">${esc(res.cableLabel)}</text>
@@ -918,7 +919,7 @@ export function buildDetailSldSvg(
           cbY,
           res.selectedBreakerInA,
           res.selectedBreakerIcuKa,
-          res.selectedBreakerType,
+          breakerTypeText(res),
           res.status,
           `${res.breakerBrandLabel} · ${res.equipmentSeries}`
         )

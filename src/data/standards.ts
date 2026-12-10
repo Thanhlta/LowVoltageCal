@@ -597,6 +597,44 @@ export function resolveEquipmentModel(
   }
 }
 
+/**
+ * Model thiết bị chống dòng rò theo hãng.
+ * RCBO (IEC 61009-1) cho lộ MCB ≤ 63A; lộ MCCB dùng khối RCD gắn kèm (IEC 60947-2 Annex B).
+ */
+export function resolveRcdModel(brand: BreakerBrand, device: 'RCBO' | 'MCCB+RCD'): string {
+  if (device === 'RCBO') {
+    switch (brand) {
+      case 'SCHNEIDER':
+        return 'Acti9 iC60 RCBO';
+      case 'MITSUBISHI':
+        return 'BV-D (RCBO)';
+      case 'LS':
+        return 'RKP (RCBO)';
+      case 'ABB':
+        return 'DS201 / DS203NC';
+      case 'SIEMENS':
+        return '5SU1 (RCBO)';
+      case 'CHINT':
+        return 'NB1L (RCBO)';
+    }
+  }
+  switch (brand) {
+    case 'SCHNEIDER':
+      return 'Vigi MH (ComPacT NSX)';
+    case 'MITSUBISHI':
+      return 'NV-SV/SW (ELCB)';
+    case 'LS':
+      return 'Metasol EBS (ELCB)';
+    case 'ABB':
+      return 'RC Inst / RC Sel (Tmax XT)';
+    case 'SIEMENS':
+      return '3VA RCD820';
+    case 'CHINT':
+      return 'NM1LE (ELCB)';
+  }
+  return 'RCD 30mA';
+}
+
 
 /** Cỡ khung ACB thông dụng (A) — dòng chỉnh định In nhỏ hơn khung bằng bộ cắt điện tử */
 export const ACB_FRAME_RATINGS_A = [630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6300];

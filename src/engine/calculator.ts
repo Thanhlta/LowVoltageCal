@@ -18,11 +18,13 @@ import {
   getThermalConstantK,
   HDPE_CONDUIT_CATALOG,
   resolveEquipmentModel,
+  resolveRcdModel,
   TRANSFORMER_CATALOG,
   UPVC_CONDUIT_CATALOG,
   UPS_RATINGS_KVA,
 } from '../data/standards';
 import { selectSpd } from './spd';
+import { mccbLetThroughI2t } from '../data/letThrough';
 import {
   BreakerBrand,
   BreakerCurve,
@@ -327,6 +329,8 @@ function evaluateSegment(params: {
   allowedDropPercent: number;
   projectBreakerBrand: BreakerBrand;
   upsCalc?: UpsCalculationResult;
+  /** Loại phụ tải (lộ ổ cắm → bắt buộc RCD 30mA) */
+  category?: DistributionNode['category'];
 }): CalculatedNodeResult {
   const {
     nodeId,
@@ -355,6 +359,7 @@ function evaluateSegment(params: {
     allowedDropPercent,
     projectBreakerBrand,
     upsCalc,
+    category,
   } = params;
 
   const cMax = 1.05;
@@ -388,11 +393,25 @@ function evaluateSegment(params: {
     : breaker.manualIcuKa;
   const selectedBreakerCurve: BreakerCurve = breaker.autoSelect
     ? selectedBreakerType === 'MCB'
-      ? 'C'
+      ? breaker.curve === 'B'
+        ? 'B' // giữ đường cong B đã chọn (vd. do "Tự động khắc phục" để đạt cắt từ)
+        : 'C'
       : selectedBreakerType === 'ACB'
         ? 'ELEC'
         : 'TM'
     : breaker.curve;
+
+  // Chống dòng rò 30mA: bắt buộc cho lộ ổ cắm ≤ 32A (IEC 60364-4-41 §411.3.3), áp dụng cho mọi lộ ổ cắm.
+  // MCB → RCBO (IEC 61009-1); MCCB → MCCB + khối RCD. ACB không áp dụng.
+  const rcdMode = breaker.rcdMode ?? 'AUTO';
+  const rcdWanted =
+    kind === 'LOAD' && (rcdMode === 'ON' || (rcdMode === 'AUTO' && category === 'SOCKET'));
+  const rcdDevice: 'RCBO' | 'MCCB+RCD' | null =
+    rcdWanted && selectedBreakerType !== 'ACB'
+      ? selectedBreakerType === 'MCB'
+        ? 'RCBO'
+        : 'MCCB+RCD'
+      : null;
 
   // Hệ số hiệu chỉnh cáp K1 * K2
   const k1 = getTempFactorK1(cable.ambientTempC, cable.insulation, cable.method);
@@ -405,6 +424,9 @@ function evaluateSegment(params: {
   const thermalFaultKa = isSinglePhase ? upstreamIk3Ka * 0.85 : upstreamIk3Ka;
   const thermalFaultA = thermalFaultKa * 1000;
   let minThermalSectionMm2 = 0;
+  /** I²t dùng kiểm tra nhiệt (A²s) và căn cứ (hãng / dòng CB / nguồn số liệu) */
+  let thermalI2t = 0;
+  let thermalI2tBasis = '';
   if (selectedBreakerType === 'MCB') {
     // MCB Class 3 hạn dòng cắt, giới hạn năng lượng xuyên qua I²t
     const baseI2tAt10kA =
@@ -419,15 +441,27 @@ function evaluateSegment(params: {
       baseI2tAt10kA * Math.pow(Math.max(1, thermalFaultKa) / 10, 1.15);
     const unLimitedI2t = thermalFaultA * thermalFaultA * 0.015;
     minThermalSectionMm2 = Math.sqrt(Math.min(unLimitedI2t, limitedI2t)) / thermalK;
+  } else if (selectedBreakerType === 'MCCB' && selectedBreakerInA <= 630) {
+    // MCCB khung ≤ 630A là loại hạn dòng: I²t lọt qua lấy theo đường cong hạn dòng của ĐÚNG dòng CB
+    // hãng được đề xuất (data/letThrough.ts), thay vì I²·t của dòng ngắn mạch kỳ vọng
+    // (cách cũ đẩy cáp lộ nhỏ quá lớn, vd. MCCB 16A → 35mm²).
+    const thermalBrand: BreakerBrand =
+      breaker.brand && breaker.brand !== 'PROJECT_DEFAULT' ? breaker.brand : projectBreakerBrand;
+    const series = resolveEquipmentModel(
+      thermalBrand,
+      'MCCB',
+      selectedBreakerInA,
+      selectedBreakerIcuKa
+    );
+    const lt = mccbLetThroughI2t(thermalBrand, series, selectedBreakerInA, thermalFaultKa);
+    const tripTimeS = selectedBreakerInA <= 100 ? 0.015 : selectedBreakerInA <= 250 ? 0.025 : 0.045;
+    const unLimitedI2t = thermalFaultA * thermalFaultA * tripTimeS;
+    thermalI2t = Math.min(unLimitedI2t, lt.i2t);
+    thermalI2tBasis = lt.basis;
+    minThermalSectionMm2 = Math.sqrt(thermalI2t) / thermalK;
   } else {
-    const tripTimeS =
-      selectedBreakerType === 'MCCB'
-        ? selectedBreakerInA <= 100
-          ? 0.015
-          : selectedBreakerInA <= 250
-            ? 0.025
-            : 0.045
-        : 0.1;
+    // ACB / MCCB khung lớn: không hạn dòng đáng kể → I²·t với thời gian cắt
+    const tripTimeS = selectedBreakerType === 'MCCB' ? 0.045 : 0.1;
     minThermalSectionMm2 = (thermalFaultA * Math.sqrt(tripTimeS)) / thermalK;
   }
 
@@ -495,48 +529,41 @@ function evaluateSegment(params: {
   let chosen = computeCableMetrics(cable.manualSectionMm2, Math.max(1, cable.manualRuns));
 
   if (cable.autoSelect) {
-    let found = false;
     const fixedRuns =
       cable.preferredRuns && cable.preferredRuns >= 1
         ? Math.min(8, Math.round(cable.preferredRuns))
         : null;
-
-    if (fixedRuns !== null) {
-      for (const row of CABLE_TABLE) {
-        const candidate = computeCableMetrics(row.sectionMm2, fixedRuns);
-        const okAmpacity = candidate.correctedAmpacityA >= selectedBreakerInA;
-        const okThermal = candidate.sectionMm2 * fixedRuns >= minThermalSectionMm2;
-        const okDrop = upstreamDropPercent + candidate.segmentDropPercent <= allowedDropPercent;
-        if (okAmpacity && okThermal && okDrop) {
-          chosen = candidate;
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        chosen = computeCableMetrics(400, fixedRuns);
-      }
-    } else {
-      const maxRuns = kind === 'MSB' ? 8 : kind === 'MDB' ? 6 : kind === 'DB' ? 4 : 2;
-      for (let runs = 1; runs <= maxRuns; runs++) {
+    const maxRuns = fixedRuns ?? (kind === 'MSB' ? 8 : kind === 'MDB' ? 6 : kind === 'DB' ? 4 : 2);
+    /** Tiết diện tổng tối thiểu do người dùng / "Tự động khắc phục" đặt (vẫn giữ chế độ tự chọn) */
+    const minTotal = Math.max(0, cable.minTotalSectionMm2 ?? 0);
+    /** Phương án rẻ nhất (tổng tiết diện nhỏ nhất, ít sợi trước) thỏa điều kiện okDrop */
+    const pickCheapest = (okDrop: (segDrop: number) => boolean) => {
+      for (let runs = fixedRuns ?? 1; runs <= maxRuns; runs++) {
         for (const row of CABLE_TABLE) {
-          if (runs > 1 && row.sectionMm2 < 150) continue;
+          if (fixedRuns === null && runs > 1 && row.sectionMm2 < 150) continue;
+          if (row.sectionMm2 * runs < minTotal) continue;
           const candidate = computeCableMetrics(row.sectionMm2, runs);
-          const okAmpacity = candidate.correctedAmpacityA >= selectedBreakerInA;
-          const okThermal = candidate.sectionMm2 * runs >= minThermalSectionMm2;
-          const okDrop = upstreamDropPercent + candidate.segmentDropPercent <= allowedDropPercent;
-          if (okAmpacity && okThermal && okDrop) {
-            chosen = candidate;
-            found = true;
-            break;
+          if (
+            candidate.correctedAmpacityA >= selectedBreakerInA &&
+            candidate.sectionMm2 * runs >= minThermalSectionMm2 &&
+            okDrop(candidate.segmentDropPercent)
+          ) {
+            return candidate;
           }
         }
-        if (found) break;
       }
-      if (!found) {
-        chosen = computeCableMetrics(400, maxRuns);
-      }
-    }
+      return null;
+    };
+    const remainingBudget = allowedDropPercent - upstreamDropPercent;
+    chosen =
+      pickCheapest((d) => d <= remainingBudget) ??
+      // Không thể đạt ΔU tích lũy chỉ bằng đoạn này (sụt áp cấp trên đã gần/vượt ngưỡng):
+      // KHÔNG phóng to cáp lộ đến cỡ lớn nhất (lãng phí) — chọn cáp hợp lý với ΔU đoạn ≤ 30% ngưỡng
+      // và báo nguyên nhân ở cấp trên; "Tự động khắc phục" sẽ tăng cáp cấp trên nếu kinh tế hơn.
+      (remainingBudget < allowedDropPercent * 0.5
+        ? pickCheapest((d) => d <= allowedDropPercent * 0.3)
+        : null) ??
+      computeCableMetrics(400, maxRuns);
   }
 
   // Tổng trở pha (R 20°C) & ngắn mạch 3 pha cực đại tại cuối đoạn cáp
@@ -736,7 +763,16 @@ function evaluateSegment(params: {
     });
   }
 
-  if (cumulativeDropPercent > allowedDropPercent) {
+  if (cumulativeDropPercent > allowedDropPercent && upstreamDropPercent >= allowedDropPercent - 0.2) {
+    // Nguyên nhân nằm ở cấp trên: tăng cáp lộ này không thể đưa ΔU về ngưỡng
+    issues.push({
+      code: 'VOLTAGE_DROP',
+      severity: 'FAIL',
+      message: `Sụt áp tích lũy ${cumulativeDropPercent.toFixed(2)}% vượt ngưỡng ${allowedDropPercent}% — riêng sụt áp đến tủ cấp nguồn đã ${upstreamDropPercent.toFixed(2)}%.`,
+      recommendation: `Giảm sụt áp các tuyến cấp trên (tăng cáp tủ cấp nguồn / tủ tổng). Dùng "Tự động khắc phục" để chọn đoạn tăng cáp kinh tế nhất.`,
+      action: parentId ? { label: 'Xem tủ cấp nguồn', kind: 'SELECT_NODE', targetNodeId: parentId } : undefined,
+    });
+  } else if (cumulativeDropPercent > allowedDropPercent) {
     const maxSegDrop = Math.max(0.2, allowedDropPercent - upstreamDropPercent);
     const recDrop = findRecommendedCableText(
       selectedBreakerInA,
@@ -826,7 +862,8 @@ function evaluateSegment(params: {
   const maxProtectedLengthM = lmaxFor(chosen);
 
   // Áp dụng cho mọi lộ (tải & tủ) — bảo vệ chống điện giật bằng cắt nguồn tự động, IEC 60364-4-41
-  if (ik1MinKa < magThresholdKa) {
+  // Lộ có RCD 30mA: cắt nguồn tự động khi chạm đất do RCD đảm nhận (IEC 60364-4-41 §411.4.5), bỏ yêu cầu Ik1 ≥ ngưỡng cắt từ
+  if (ik1MinKa < magThresholdKa && !rcdDevice) {
     const canFixWithCurveB =
       selectedBreakerType === 'MCB' &&
       selectedBreakerCurve !== 'B' &&
@@ -954,7 +991,19 @@ function evaluateSegment(params: {
     ...(upsCalc && upsCalc.enabled ? [upsCalc.status] : []),
     raceway.status,
   ]);
-  const polesLabel = isSinglePhase ? '2P' : '3P';
+  const polesLabel = isSinglePhase ? '2P' : rcdDevice ? '4P' : '3P';
+  const rcd = rcdDevice
+    ? {
+        device: rcdDevice,
+        idnMa: 30,
+        rcdType: 'A' as const,
+        model: resolveRcdModel(effectiveBrand, rcdDevice),
+        reason:
+          category === 'SOCKET'
+            ? 'Lộ ổ cắm: bắt buộc RCD IΔn ≤ 30mA (IEC 60364-4-41 §411.3.3 / TCVN 7447-4-41)'
+            : 'Lắp chống dòng rò theo yêu cầu thiết kế',
+      }
+    : undefined;
 
   return {
     nodeId,
@@ -991,7 +1040,12 @@ function evaluateSegment(params: {
     selectedBreakerInA,
     selectedBreakerIcuKa,
     selectedBreakerCurve,
-    breakerLabel: `${selectedBreakerType} ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA)`,
+    breakerLabel: rcd
+      ? rcd.device === 'RCBO'
+        ? `RCBO ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA) ${rcd.idnMa}mA`
+        : `MCCB ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA) + RCD ${rcd.idnMa}mA`
+      : `${selectedBreakerType} ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA)`,
+    rcd,
     segmentImpedance: {
       rOhm: Number(chosen.rSeg.toFixed(5)),
       xOhm: Number(chosen.xSeg.toFixed(5)),
@@ -1015,11 +1069,17 @@ function evaluateSegment(params: {
     selectivityLabel,
     breakerBrand: effectiveBrand,
     breakerBrandLabel,
-    equipmentSeries,
+    equipmentSeries: rcd ? (rcd.device === 'RCBO' ? rcd.model : `${equipmentSeries} + ${rcd.model}`) : equipmentSeries,
     segmentDropPercent: Number(chosen.segmentDropPercent.toFixed(2)),
     cumulativeDropPercent: Number(cumulativeDropPercent.toFixed(2)),
     allowedDropPercent,
     minThermalSectionMm2: Number(minThermalSectionMm2.toFixed(1)),
+    thermalI2t: Math.round(thermalI2t || Math.pow(minThermalSectionMm2 * thermalK, 2)),
+    thermalI2tBasis:
+      thermalI2tBasis ||
+      (selectedBreakerType === 'MCB'
+        ? 'MCB cấp hạn dòng 3 (IEC 60898-1) — I²t lọt qua theo cỡ In'
+        : `${selectedBreakerType} — I²·t với Ik kỳ vọng và thời gian cắt (không tính hạn dòng)`),
     raceway,
     ups: upsCalc,
     status,
@@ -1947,6 +2007,15 @@ function computeGeneratorForMsb(params: {
             ? { label: `Nâng MPĐ → ${nextGenKva}kVA`, kind: 'SET_GENERATOR_KVA', valueNum: nextGenKva }
             : undefined,
       });
+    } else if (reqKva > 0.1 && genLoadingPercent < 50 && recommendedUnitKva < chosenUnitKva) {
+      // Tối ưu kinh tế: MPĐ dư công suất → vốn đầu tư lớn, chạy non tải gây đóng muội (wet stacking)
+      genIssues.push({
+        code: 'GEN_OVERSIZED',
+        severity: 'WARNING',
+        message: `MPĐ ${chosenUnitKva}kVA/tổ chỉ mang tải ${genLoadingPercent.toFixed(1)}% — chọn dư công suất.`,
+        recommendation: `Cỡ kinh tế: ${recommendedUnitKva}kVA/tổ. MPĐ diesel chạy dưới 30–50% tải lâu dài dễ đóng muội, tốn nhiên liệu trên kWh.`,
+        action: { label: `Tự chọn MPĐ ${recommendedUnitKva}kVA`, kind: 'SET_GENERATOR_AUTO' },
+      });
     }
   }
 
@@ -2257,6 +2326,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
             msbCode: rootMsb.code,
             isSinglePhase: child.phase !== '3P',
             isLighting,
+            category: child.kind === 'LOAD' ? child.category : undefined,
             agg: childAgg,
             cable: child.cable,
             breaker: child.breaker,
@@ -2558,6 +2628,16 @@ export function calculateSystem(project: Project): SystemCalculationResult {
           recTrSpec.kva > tr.kva && hasDisabledCap
             ? { label: 'Bật Tủ bù giảm kVA', kind: 'ENABLE_CAPACITOR' }
             : undefined,
+      });
+    } else if (subAfterKva > 0 && loadingPercentAfter < 50 && recTrSpec.kva < tr.kva) {
+      // Tối ưu kinh tế: MBA dư công suất → vốn đầu tư & tổn thất không tải P0 lớn không cần thiết
+      const recLoading = (subAfterKva / recTrSpec.kva) * 100;
+      subTrIssues.push({
+        code: 'TR_OVERSIZED',
+        severity: 'WARNING',
+        message: `${sub.code}: MBA ${tr.kva}kVA chỉ mang tải ${loadingPercentAfter.toFixed(1)}% — chọn dư công suất.`,
+        recommendation: `Cỡ kinh tế: ${recTrSpec.kva}kVA (tải ${recLoading.toFixed(1)}% ≤ 85%), giảm vốn đầu tư và tổn thất không tải P0 (${(tr.p0Watts / 1000).toFixed(2)}kW → ${(recTrSpec.p0Watts / 1000).toFixed(2)}kW). Giữ cỡ hiện tại nếu có kế hoạch mở rộng phụ tải.`,
+        action: { label: `Giảm MBA → ${recTrSpec.kva}kVA`, kind: 'SET_TRANSFORMER_KVA', valueNum: recTrSpec.kva },
       });
     }
     if (subCosAfter < 0.9 && subBeforeKw > 0) {

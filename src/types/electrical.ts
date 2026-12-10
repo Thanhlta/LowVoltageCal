@@ -60,6 +60,8 @@ export interface CableInput {
   /** Số sợi cáp / pha cố định khi tự chọn tiết diện (0 hoặc undefined = tự động tối ưu) */
   preferredRuns?: number;
   manualSectionMm2: number;
+  /** Tiết diện tổng tối thiểu (mm² × số sợi) khi tự chọn — do "Tự động khắc phục" đặt để giảm sụt áp cấp dưới */
+  minTotalSectionMm2?: number;
   manualRuns: number;
   /** Phương án ống HDPE ngầm / thang cáp / ống luồn cho lộ cáp này */
   raceway?: RacewayInput;
@@ -73,6 +75,25 @@ export interface BreakerInput {
   manualInA: number;
   manualIcuKa: number;
   poles: '3P' | '4P' | '1P' | '2P';
+  /**
+   * Chống dòng rò (RCD 30mA): AUTO = bắt buộc cho lộ ổ cắm (IEC 60364-4-41 §411.3.3 / TCVN 7447-4-41),
+   * ON = luôn lắp, OFF = không lắp. MCB → RCBO; MCCB → MCCB + khối RCD (Vigi).
+   */
+  rcdMode?: RcdMode;
+}
+
+export type RcdMode = 'AUTO' | 'ON' | 'OFF';
+
+/** Thiết bị chống dòng rò đã chọn cho lộ */
+export interface RcdResult {
+  device: 'RCBO' | 'MCCB+RCD';
+  /** Dòng rò định mức IΔn (mA) */
+  idnMa: number;
+  /** Loại RCD theo IEC 61008/61009 */
+  rcdType: 'A' | 'AC';
+  /** Model gợi ý theo hãng */
+  model: string;
+  reason: string;
 }
 
 export type LpsClass = 'I' | 'II' | 'III' | 'IV';
@@ -411,6 +432,8 @@ export interface CalculatedNodeResult {
   selectedBreakerIcuKa: number;
   selectedBreakerCurve: BreakerCurve;
   breakerLabel: string;
+  /** Chống dòng rò RCBO / MCCB+RCD (nếu có) */
+  rcd?: RcdResult;
   /** Trở kháng & Ngắn mạch (IEC 60909) */
   segmentImpedance: { rOhm: number; xOhm: number };
   /** Tổng trở pha cộng dồn từ nguồn, R ở 20°C — dùng tính Ik3 max (IEC 60909) */
@@ -454,6 +477,10 @@ export interface CalculatedNodeResult {
   allowedDropPercent: number;
   /** Tiết diện tối thiểu ổn định nhiệt (mm2) */
   minThermalSectionMm2: number;
+  /** Năng lượng I²t (A²s) dùng kiểm tra nhiệt k²S² ≥ I²t */
+  thermalI2t?: number;
+  /** Căn cứ I²t: hãng, dòng CB, nguồn số liệu catalogue / ước lượng */
+  thermalI2tBasis?: string;
   /** Kết quả tính chọn ống HDPE ngầm / thang cáp / ống luồn */
   raceway: RacewayCalculationResult;
   /** Thông số UPS dự phòng gắn tại tủ (nếu có) */

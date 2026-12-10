@@ -1,3 +1,4 @@
+import { breakerTypeText } from '../utils/breakerText';
 import { isSubPanelKind } from '../utils/nodeKind';
 import { isPriorityNode } from '../engine/calculator';
 import { cableTextFill } from '../utils/priorityStyle';
@@ -303,7 +304,7 @@ export function SldCanvas({
             breakerY,
             res.selectedBreakerInA,
             res.selectedBreakerIcuKa,
-            res.selectedBreakerType,
+            breakerTypeText(res),
             isSelected,
             res.status,
             brandShort
@@ -732,7 +733,7 @@ export function SldCanvas({
               feederCbY,
               feeder.selectedBreakerInA,
               feeder.selectedBreakerIcuKa,
-              feeder.selectedBreakerType,
+              breakerTypeText(feeder),
               msbSelected,
               feeder.status,
               `${feeder.breakerBrandLabel} · ${feeder.equipmentSeries}`
@@ -782,7 +783,7 @@ export function SldCanvas({
             feederCbY,
             feeder.selectedBreakerInA,
             feeder.selectedBreakerIcuKa,
-            feeder.selectedBreakerType,
+            breakerTypeText(feeder),
             msbSelected,
             feeder.status
           )}

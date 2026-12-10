@@ -1,5 +1,6 @@
-import { Edit3, SlidersHorizontal } from 'lucide-react';
+import { Edit3, SlidersHorizontal, Wand2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AutoFixModal } from './components/AutoFixModal';
 import { CadTemplateModal } from './components/CadTemplateModal';
 import { DistributionTree, SelectionTarget } from './components/DistributionTree';
 import { ExcelImportModal } from './components/ExcelImportModal';
@@ -27,6 +28,7 @@ import {
   TRANSFORMER_CATALOG,
 } from './data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from './data/tplLogo';
+import { autoFixProject, type AutoFixReport } from './engine/autoFix';
 import { calculateSystem } from './engine/calculator';
 import { CadTitleBlockTemplate } from './types/cadTemplate';
 import {
@@ -153,6 +155,7 @@ export default function App() {
     loadSavedCadTemplate()
   );
   const [toast, setToast] = useState<string | null>(null);
+  const [autoFix, setAutoFix] = useState<{ report: AutoFixReport; prev: Project } | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_THEME_KEY);
@@ -194,6 +197,21 @@ export default function App() {
   };
 
   const calc = useMemo(() => calculateSystem(activeProject), [activeProject]);
+
+  // Tự động khắc phục toàn bộ lỗi / cảnh báo theo phương án kinh tế nhất (engine/autoFix.ts)
+  const handleAutoFix = () => {
+    const prev = activeProject;
+    const report = autoFixProject(prev);
+    handleUpdateProject(() => report.project);
+    setAutoFix({ report, prev });
+  };
+  const handleUndoAutoFix = () => {
+    if (!autoFix) return;
+    const prev = autoFix.prev;
+    setProjects((list) => list.map((p) => (p.id === prev.id ? prev : p)));
+    setAutoFix(null);
+    showToast("Đã hoàn tác Tự động khắc phục.");
+  };
 
   const handleUpdateProject = (updater: (prev: Project) => Project) => {
     setProjects((prevList) =>
@@ -705,6 +723,17 @@ export default function App() {
               ({calc.totalPassCount} đạt · {calc.totalWarningCount} lưu ý ·{' '}
               {calc.totalFailCount} lỗi)
             </span>
+            {calc.totalFailCount + calc.totalWarningCount > 0 && (
+              <button
+                type="button"
+                onClick={handleAutoFix}
+                title="Sửa toàn bộ lỗi / cảnh báo theo phương án tối ưu kinh tế (có thể hoàn tác)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded transition-colors"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>Tự động khắc phục</span>
+              </button>
+            )}
           </div>
 
           {!inspectorOpen && (
@@ -813,6 +842,19 @@ export default function App() {
         onClose={() => setExcelModalOpen(false)}
         onConfirmImport={handleConfirmExcelImport}
       />
+
+      {autoFix && (
+        <AutoFixModal
+          report={autoFix.report}
+          onClose={() => setAutoFix(null)}
+          onUndo={handleUndoAutoFix}
+          onSelectNode={(nodeId) => {
+            setSelection({ type: "NODE", nodeId });
+            setInspectorOpen(true);
+            setAutoFix(null);
+          }}
+        />
+      )}
 
       {/* Project Info Modal */}
       <ProjectInfoModal

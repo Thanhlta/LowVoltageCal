@@ -1,3 +1,4 @@
+import { breakerTypeText } from './breakerText';
 /**
  * Xuất sơ đồ đơn tuyến AutoCAD (.dxf) theo bố cục bản vẽ mẫu "SINGLE LINE DIAGRAM template.dwg":
  *  - Mỗi tủ có lộ ra (MSB / MDB / DB) là một tờ: nguồn hoặc đầu vào, thanh cái ngang, các cột lộ ra
@@ -335,7 +336,7 @@ export function splitCableLabel(
 }
 
 const breakerPoles = (node: DistributionNode | undefined, type: string) =>
-  type === 'ACB' ? '4P' : !node || node.phase === '3P' ? '3P' : '2P';
+  type === 'ACB' || ((type === 'RCBO' || type === 'MCCB-RCD') && (!node || node.phase === '3P')) ? '4P' : !node || node.phase === '3P' ? '3P' : '2P';
 
 const acbFrame = (inA: number) => ACB_FRAMES.find((f) => f >= inA) ?? inA;
 
@@ -398,7 +399,7 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
     icu = col.cap.breakerIcuKa;
     cableLabel = col.cap.cableLabel;
   } else if (col.res && col.node) {
-    type = col.res.selectedBreakerType;
+    type = breakerTypeText(col.res);
     inA = col.res.selectedBreakerInA;
     icu = col.res.selectedBreakerIcuKa;
     cableLabel = col.res.cableLabel;
@@ -1054,7 +1055,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
         r.text(xIn - 57, 350, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90 });
         r.text(xIn - 29, 350, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90 });
         drawCb(r, xIn, 180, 120);
-        r.text(xIn - 6, 168, 15, `${res.selectedBreakerType}-${breakerPoles(panel, res.selectedBreakerType)}`, L.TEXT, { at: A.MiddleRight });
+        r.text(xIn - 6, 168, 15, `${breakerTypeText(res)}-${breakerPoles(panel, breakerTypeText(res))}`, L.TEXT, { at: A.MiddleRight });
         r.text(xIn - 6, 148, 15, `${res.selectedBreakerInA}A`, L.TEXT, { at: A.MiddleRight });
         r.text(xIn - 6, 128, 15, `${res.selectedBreakerIcuKa}kA`, L.TEXT, { at: A.MiddleRight });
       }

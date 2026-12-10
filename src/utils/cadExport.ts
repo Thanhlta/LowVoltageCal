@@ -1,3 +1,4 @@
+import { breakerTypeText } from './breakerText';
 import { isSubPanelKind } from './nodeKind';
 import {
   Colors,
@@ -794,7 +795,7 @@ export function buildSldDxfString(
       breakerY,
       res.selectedBreakerInA,
       res.selectedBreakerIcuKa,
-      res.selectedBreakerType,
+      breakerTypeText(res),
       res.status,
       brandShort
     );
@@ -1114,7 +1115,7 @@ export function buildSldDxfString(
         feederCbY,
         feeder.selectedBreakerInA,
         feeder.selectedBreakerIcuKa,
-        feeder.selectedBreakerType,
+        breakerTypeText(feeder),
         feeder.status,
         `${feeder.breakerBrandLabel} - ${feeder.equipmentSeries}`
       );
@@ -1145,7 +1146,7 @@ export function buildSldDxfString(
       feederCbY,
       feeder.selectedBreakerInA,
       feeder.selectedBreakerIcuKa,
-      feeder.selectedBreakerType,
+      breakerTypeText(feeder),
       feeder.status
     );
     addPolyline(
@@ -2014,7 +2015,7 @@ export function buildSldDxfString(
                 cbY,
                 res.selectedBreakerInA,
                 res.selectedBreakerIcuKa,
-                res.selectedBreakerType,
+                breakerTypeText(res),
                 res.status,
                 `${res.breakerBrandLabel} - ${res.equipmentSeries}`
               );
@@ -2296,7 +2297,7 @@ export function buildSldDxfString(
             cbY,
             res.selectedBreakerInA,
             res.selectedBreakerIcuKa,
-            res.selectedBreakerType,
+            breakerTypeText(res),
             res.status,
             `${res.breakerBrandLabel} - ${res.equipmentSeries}`
           );
