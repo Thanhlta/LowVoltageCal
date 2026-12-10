@@ -90,6 +90,10 @@ function findAncestorCodes(root: DistributionNode, targetId: string): string[] {
   return walk(root, []) ?? [root.code];
 }
 
+/** Hiển thị số trong ô nhập: làm tròn 4 chữ số thập phân (dữ liệu nhập Excel cũ có thể là 1.4015999999) */
+const round4 = (v: number | undefined): number | '' =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1e4) / 1e4 : '';
+
 export function NodeInspector({
   project,
   calc,
@@ -2216,7 +2220,7 @@ export function NodeInspector({
                     min={0.1}
                     max={2000}
                     step={0.5}
-                    value={node.ratedPowerKw}
+                    value={round4(node.ratedPowerKw)}
                     onChange={(e) =>
                       onUpdateNode(node.id, (n) => ({
                         ...n,
@@ -2235,7 +2239,7 @@ export function NodeInspector({
                     min={0}
                     max={1.0}
                     step={0.05}
-                    value={node.demandFactor}
+                    value={round4(node.demandFactor)}
                     title="Ksd = 0: thiết bị dự phòng (VD bơm PCCC dự phòng) — không cộng vào tủ, CB/cáp riêng vẫn chọn theo công suất đầy đủ"
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -2260,7 +2264,7 @@ export function NodeInspector({
                     min={0.5}
                     max={0.99}
                     step={0.01}
-                    value={node.cosPhi}
+                    value={round4(node.cosPhi)}
                     onChange={(e) =>
                       onUpdateNode(node.id, (n) => ({
                         ...n,
@@ -2279,7 +2283,7 @@ export function NodeInspector({
                     min={0.6}
                     max={1.0}
                     step={0.01}
-                    value={node.efficiency}
+                    value={round4(node.efficiency)}
                     onChange={(e) =>
                       onUpdateNode(node.id, (n) => ({
                         ...n,
@@ -2301,7 +2305,7 @@ export function NodeInspector({
                     min={1.0}
                     max={2.5}
                     step={0.05}
-                    value={node.safetyFactor ?? getNodeSafetyFactor(node)}
+                    value={round4(node.safetyFactor ?? getNodeSafetyFactor(node))}
                     onChange={(e) =>
                       onUpdateNode(node.id, (n) => ({
                         ...n,
@@ -2329,7 +2333,7 @@ export function NodeInspector({
                   min={0.3}
                   max={1.0}
                   step={0.05}
-                  value={node.demandFactor}
+                  value={round4(node.demandFactor)}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,
@@ -2348,7 +2352,7 @@ export function NodeInspector({
                   min={1.0}
                   max={2.0}
                   step={0.05}
-                  value={node.safetyFactor ?? getNodeSafetyFactor(node)}
+                  value={round4(node.safetyFactor ?? getNodeSafetyFactor(node))}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,

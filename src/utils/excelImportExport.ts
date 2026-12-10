@@ -243,13 +243,16 @@ function normalizeStr(input: unknown): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
+/** Làm tròn 4 chữ số thập phân — ô Excel có công thức hay ra số lẻ dấu phẩy động (1.4015999999) */
+const round4 = (x: number) => Math.round(x * 1e4) / 1e4;
+
 function parseNumber(val: unknown, fallback: number): number {
-  if (typeof val === 'number' && !Number.isNaN(val)) return val;
+  if (typeof val === 'number' && Number.isFinite(val)) return round4(val);
   const cleaned = String(val ?? '')
     .trim()
     .replace(',', '.');
   const num = Number(cleaned);
-  return Number.isFinite(num) && cleaned !== '' ? num : fallback;
+  return Number.isFinite(num) && cleaned !== '' ? round4(num) : fallback;
 }
 
 function parseCategory(val: unknown): LoadCategory {

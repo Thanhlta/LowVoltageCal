@@ -57,6 +57,15 @@ describe('Nhập Excel: Kdt tủ', () => {
     ]);
     expect(r.warnings.some((w) => w.includes('Kdt < 0.8') && w.includes('DB-LAB=0.62'))).toBe(true);
   });
+  it('làm tròn số lẻ dấu phẩy động của ô Excel có công thức (1.4015999999 → 1.4016)', () => {
+    const r = parseLoadMatrix([
+      HEADER,
+      ['', 'DB-VP', 'Tủ văn phòng', 'DB', 'OTHER', 0, 0.9],
+      ['', 'L1', 'Đèn', 'LOAD', 'LIGHTING', 1.4015999999999995, 0.9],
+    ]);
+    const l1 = r.childrenTree[0].children[0];
+    expect(l1.ratedPowerKw).toBe(1.4016);
+  });
 });
 
 describe('Bảng DWG: Capacity × DF = Demand', () => {
