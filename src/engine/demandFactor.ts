@@ -53,7 +53,7 @@ export function suggestPanelKdt(node: DistributionNode): PanelKdtSuggestion {
   const priorityShare =
     loads.filter((l) => l.priorityLoad === true).reduce((s, l) => s + l.ratedPowerKw, 0) / total;
 
-  if (share(['FIRE_PUMP']) >= 0.5)
+  if (share(['FIRE_PUMP', 'SMOKE_FAN']) >= 0.5)
     return { value: 1, reason: 'Tủ PCCC: các tải chạy đồng thời khi có cháy' };
   if (node.priorityLoad === true || priorityShare >= 0.7)
     return { value: 1, reason: 'Tủ tải ưu tiên / trọng yếu, luôn vận hành' };

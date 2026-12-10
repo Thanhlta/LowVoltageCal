@@ -1,18 +1,11 @@
 import type { CalculatedNodeResult, DistributionNode, Project } from '../types/electrical';
+import { branchActiveIn, computeLoadActivity } from './operatingModes';
 
-/**
- * Tải phải duy trì cấp điện khi có tín hiệu báo cháy: bơm chữa cháy và các tải được đánh dấu ưu tiên
- * (chiếu sáng sự cố, quạt tăng áp / hút khói, thang máy chữa cháy...).
+/*
+ * Tải phải duy trì cấp điện khi có tín hiệu báo cháy = tải HOẠT ĐỘNG trong chế độ CHÁY
+ * (engine/operatingModes.ts): tải PCCC (bơm chữa cháy, quạt hút khói / tăng áp) và tải "luôn hoạt động"
+ * (tủ báo cháy, chiếu sáng sự cố). Tải ưu tiên thông thường (không phải PCCC) bị cắt khi cháy.
  */
-export function isFireEssentialLoad(node: DistributionNode): boolean {
-  return node.category === 'FIRE_PUMP' || node.priorityLoad === true;
-}
-
-/** Nhánh có chứa tải phải duy trì khi cháy */
-export function branchHasFireEssential(node: DistributionNode): boolean {
-  if (isFireEssentialLoad(node)) return true;
-  return node.children.some(branchHasFireEssential);
-}
 
 export interface FireShuntTripDecision {
   shuntTrip: boolean;
@@ -35,28 +28,30 @@ export function computeFireShuntTrip(
 ): Map<string, FireShuntTripDecision> {
   const out = new Map<string, FireShuntTripDecision>();
   if (!enabled) return out;
+  const activity = computeLoadActivity(rootMsb);
   const visit = (panel: DistributionNode) => {
     for (const ch of panel.children) {
       const mode = ch.fireShuntTripMode ?? 'AUTO';
-      const essential = branchHasFireEssential(ch);
+      const essential = branchActiveIn(ch, 'FIRE', activity);
       let st: boolean;
       let reason: string;
       if (mode === 'ON') {
         st = true;
         reason = essential
-          ? 'Chọn gắn ST nhưng lộ đang cấp tải PCCC / tải ưu tiên — sẽ bị cắt khi báo cháy'
+          ? 'Chọn gắn ST nhưng lộ đang cấp tải PCCC — sẽ bị cắt khi báo cháy'
           : 'Chọn gắn ST (cắt khi có tín hiệu báo cháy)';
       } else if (mode === 'OFF') {
         st = false;
         reason = 'Chọn không gắn ST — lộ duy trì cấp điện khi báo cháy';
       } else if (essential) {
         st = false;
-        reason = isFireEssentialLoad(ch)
-          ? 'Tải PCCC / ưu tiên — duy trì cấp điện khi báo cháy'
-          : 'Tủ có tải PCCC / ưu tiên — không cắt cả tủ; xét ST cho từng lộ bên trong';
+        reason =
+          ch.kind === 'LOAD'
+            ? 'Tải PCCC / luôn hoạt động — duy trì cấp điện khi báo cháy'
+            : 'Tủ có tải PCCC — không cắt cả tủ; xét ST cho từng lộ bên trong';
       } else {
         st = true;
-        reason = 'Tự động: lộ không có tải ưu tiên → cắt bằng Shunt Trip khi báo cháy';
+        reason = 'Tự động: lộ không có tải PCCC → cắt bằng Shunt Trip khi báo cháy (chế độ Cháy)';
       }
       out.set(ch.id, { shuntTrip: st, reason, conflict: mode === 'ON' && essential });
       if (!st) visit(ch);

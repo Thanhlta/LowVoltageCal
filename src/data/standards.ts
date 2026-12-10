@@ -376,7 +376,8 @@ export const LOAD_CATEGORY_LABELS: Record<LoadCategory, string> = {
   HVAC: 'Điều hòa / Thông gió (HVAC)',
   LIGHTING: 'Chiếu sáng',
   SOCKET: 'Ổ cắm / Văn phòng',
-  FIRE_PUMP: 'Bơm PCCC / Ưu tiên',
+  FIRE_PUMP: 'Bơm PCCC',
+  SMOKE_FAN: 'Quạt hút khói / tăng áp (PCCC)',
   OTHER: 'Phụ tải khác',
 };
 

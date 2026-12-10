@@ -1,3 +1,4 @@
+import { ModeLoadTable } from './ModeLoadTable';
 import { Fragment } from 'react';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
 import { Project, SystemCalculationResult } from '../types/electrical';
@@ -122,6 +123,21 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                       {tr.ik3SecondaryKa} kA
                     </td>
                   </tr>
+                  {tr.modeLoads && (
+                    <tr>
+                      <td colSpan={8} className="border border-slate-300 p-1.5">
+                        <ModeLoadTable
+                          modeLoads={tr.modeLoads}
+                          transformerKva={subCfg.transformer.kva}
+                          generatorKva={
+                            subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0) ||
+                            undefined
+                          }
+                          governingMode={tr.governingMode}
+                        />
+                      </td>
+                    </tr>
+                  )}
 
                   {subCalc.msbs.map((msbCalc) => {
                     const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);

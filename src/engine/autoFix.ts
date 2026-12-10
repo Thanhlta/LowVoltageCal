@@ -47,7 +47,7 @@ export interface AutoFixReport {
   remaining: { code: string; nodeCode?: string; message: string }[];
 }
 
-const MOTOR_CATS = new Set(['MOTOR', 'HVAC', 'FIRE_PUMP']);
+const MOTOR_CATS = new Set(['MOTOR', 'HVAC', 'FIRE_PUMP', 'SMOKE_FAN']);
 const SECTIONS = CABLE_TABLE.map((r) => r.sectionMm2);
 
 function countIssues(c: SystemCalculationResult) {

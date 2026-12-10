@@ -452,7 +452,7 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
     r.line(x, Y.panelTop - 18, x, Y.panelBot, L.DAY);
   } else if (col.node && isSubPanelKind(col.node.kind)) {
     drawPanelSymbol(r, x, Y.panelTop, Y.panelBot);
-  } else if (col.node && (col.node.category === 'MOTOR' || col.node.category === 'FIRE_PUMP')) {
+  } else if (col.node && (col.node.category === 'MOTOR' || col.node.category === 'FIRE_PUMP' || col.node.category === 'SMOKE_FAN')) {
     r.circle(x, Y.panelTop - 14, 14, L.EQUIP);
     r.text(x, Y.panelTop - 14, 13, 'M', L.TEXT, { at: A.MiddleCenter });
   } else {

@@ -249,7 +249,7 @@ export function SldCanvas({
     const stroke = isSelected ? '#B91C1C' : getStatusStroke(res.status);
     const badge = getStatusBadgeFill(res.status);
     const isPriority =
-      genEnabledInMsb && (node.priorityLoad === true || node.category === 'FIRE_PUMP');
+      genEnabledInMsb && isPriorityNode(node);
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
@@ -536,7 +536,7 @@ export function SldCanvas({
             </g>
           ) : (
             <g transform={`translate(${x}, ${cableBottomY})`}>
-              {node.category === 'MOTOR' || node.category === 'FIRE_PUMP' ? (
+              {node.category === 'MOTOR' || node.category === 'FIRE_PUMP' || node.category === 'SMOKE_FAN' ? (
                 <g>
                   <circle
                     cx={0}

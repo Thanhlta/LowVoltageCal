@@ -4,7 +4,21 @@ export type LoadCategory =
   | 'SOCKET'
   | 'HVAC'
   | 'FIRE_PUMP'
+  | 'SMOKE_FAN'
   | 'OTHER';
+
+/** Chế độ vận hành: Bình thường / Cháy / Mất lưới (engine/operatingModes.ts) */
+export type OperatingMode = 'NORMAL' | 'FIRE' | 'GRID_LOSS';
+/** Vai trò phụ tải trong các chế độ vận hành */
+export type LoadModeRole = 'NORMAL' | 'PRIORITY' | 'FIRE' | 'ALWAYS';
+
+/** Tổng tải của một chế độ */
+export interface ModeLoad {
+  pKw: number;
+  qKvar: number;
+  sKva: number;
+  cosPhi: number;
+}
 
 export type FireShuntTripMode = 'AUTO' | 'ON' | 'OFF';
 
@@ -150,6 +164,10 @@ export interface DistributionNode {
   cosPhi: number;
   /** Phụ tải ưu tiên được cấp điện khi chạy máy phát điện */
   priorityLoad?: boolean;
+  /** Vai trò trong các chế độ vận hành (mặc định suy từ nhóm tải / tích ưu tiên / tủ cha) */
+  modeRole?: LoadModeRole;
+  /** Tích tay hoạt động theo từng chế độ (ghi đè vai trò) */
+  modeOverride?: Partial<Record<OperatingMode, boolean>>;
   /**
    * Đồng hồ đa năng (MM, qua 3xMCT) giám sát điện năng gửi về BMS cho lộ này.
    * true = có, false = không, bỏ trống = mặc định (lộ ≥ 63A của tủ MSB).
@@ -432,6 +450,12 @@ export interface CalculatedNodeResult {
   selectedBreakerIcuKa: number;
   selectedBreakerCurve: BreakerCurve;
   breakerLabel: string;
+  /** Chế độ vận hành quyết định dòng tính toán của lộ (S lớn nhất) */
+  governingMode?: OperatingMode;
+  /** S (kVA) của lộ theo từng chế độ */
+  modeApparentKva?: Record<OperatingMode, number>;
+  /** Phụ tải: có hoạt động trong từng chế độ (sau kế thừa vai trò từ tủ cha) */
+  modeActive?: Record<OperatingMode, boolean>;
   /** Chống dòng rò RCBO / MCCB+RCD (nếu có) */
   rcd?: RcdResult;
   /** Trở kháng & Ngắn mạch (IEC 60909) */
@@ -525,6 +549,10 @@ export interface TransformerCalculation {
   loadAfterKva: number;
   loadAfterKw: number;
   loadAfterKvar: number;
+  /** Tổng tải trạm theo từng chế độ vận hành (sau bù) */
+  modeLoads?: Record<OperatingMode, ModeLoad>;
+  /** Chế độ quyết định cỡ MBA (NORMAL hoặc FIRE) */
+  governingMode?: OperatingMode;
   cosPhiAfter: number;
   loadingPercentAfter: number;
   /** Tổn thất MBA tại tải hiện tại (kW) */
@@ -682,6 +710,9 @@ export interface MsbCalculationResult {
   generator: GeneratorCalculation;
   nodesById: Record<string, CalculatedNodeResult>;
   orderedNodes: CalculatedNodeResult[];
+  /** Tổng tải MSB theo từng chế độ vận hành (sau bù) */
+  modeLoads?: Record<OperatingMode, ModeLoad>;
+  governingMode?: OperatingMode;
   phaseImbalancePercent: number;
   status: CheckStatus;
 }

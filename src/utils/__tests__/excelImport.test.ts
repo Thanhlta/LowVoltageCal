@@ -159,3 +159,28 @@ describe('parseLoadMatrix — cột "Tải ưu tiên (MPĐ)"', () => {
     expect(r.rows.every((x) => !x.priorityLoad)).toBe(true);
   });
 });
+
+describe('parseLoadMatrix — nhóm quạt hút khói & cột Chế độ vận hành', () => {
+  it('đọc SMOKE_FAN / hút khói và vai trò Thường / Ưu tiên / PCCC / Luôn chạy', () => {
+    const r = parseLoadMatrix([
+      ['Tủ cấp nguồn', 'Mã lộ', 'Tên tủ / Phụ tải', 'Loại', 'Nhóm tải', 'P đặt (kW)', 'Chế độ vận hành'],
+      ['MSB-01', 'DB-EM', 'Tủ sự cố', 'DB', 'OTHER', 0, 'Luôn chạy'],
+      ['DB-EM', 'EM1', 'Đèn exit', 'LOAD', 'LIGHTING', 1, ''],
+      ['MSB-01', 'F1', 'Quạt hút khói', 'LOAD', 'SMOKE_FAN', 15, ''],
+      ['MSB-01', 'F2', 'Quạt tăng áp cầu thang', 'LOAD', 'Quạt tăng áp', 11, 'PCCC'],
+      ['MSB-01', 'F3', 'Server', 'LOAD', 'OTHER', 5, 'Ưu tiên'],
+      ['MSB-01', 'F4', 'Máy nén', 'LOAD', 'MOTOR', 30, 'Thường'],
+    ]);
+    const row = (c: string) => r.rows.find((x) => x.code === c)!;
+    expect(row('F1').category).toBe('SMOKE_FAN');
+    expect(row('F2').category).toBe('SMOKE_FAN');
+    expect(row('DB-EM').modeRole).toBe('ALWAYS');
+    expect(row('EM1').modeRole).toBeUndefined();
+    expect(row('F2').modeRole).toBe('FIRE');
+    expect(row('F3').modeRole).toBe('PRIORITY');
+    expect(row('F4').modeRole).toBe('NORMAL');
+    const db = r.childrenTree.find((n) => n.code === 'DB-EM')!;
+    expect(db.modeRole).toBe('ALWAYS');
+    expect(r.childrenTree.find((n) => n.code === 'F3')!.modeRole).toBe('PRIORITY');
+  });
+});

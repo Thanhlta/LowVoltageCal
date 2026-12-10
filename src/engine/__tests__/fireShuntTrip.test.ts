@@ -17,16 +17,18 @@ const n = (id: string, children: DistributionNode[] = [], extra: Partial<Distrib
   }) as unknown as DistributionNode;
 
 describe('Shunt Trip theo tín hiệu báo cháy', () => {
-  it('cắt lộ không ưu tiên, giữ bơm PCCC & tải ưu tiên; xét tiếp bên trong tủ hỗn hợp', () => {
+  it('chế độ Cháy: cắt lộ không PCCC (kể cả tải ưu tiên thường), giữ bơm PCCC & chiếu sáng sự cố', () => {
     const root = n('MSB', [
       n('DB-HVAC', [n('AHU-1'), n('AHU-2')]), // không ưu tiên → ST cả lộ
       n('FP', [], { category: 'FIRE_PUMP' }), // bơm PCCC → giữ
-      n('DB-MIX', [n('EM-LIGHT', [], { priorityLoad: true }), n('SOCKET')]), // tủ hỗn hợp
+      n('DB-MIX', [n('EM-LIGHT', [], { modeRole: 'ALWAYS' }), n('SOCKET')]), // tủ hỗn hợp
+      n('SERVER', [], { priorityLoad: true }), // ưu tiên (chạy MPĐ) nhưng không phải PCCC → cắt khi cháy
+      n('SMOKE', [], { category: 'SMOKE_FAN' }), // quạt hút khói → giữ
       n('LIGHT-OFFICE'),
     ]);
     root.kind = 'MSB';
     const ids = computeFireShuntTripIds(root);
-    expect([...ids].sort()).toEqual(['DB-HVAC', 'LIGHT-OFFICE', 'SOCKET']);
+    expect([...ids].sort()).toEqual(['DB-HVAC', 'LIGHT-OFFICE', 'SERVER', 'SOCKET']);
     // Lộ con của lộ đã gắn ST không gắn thêm
     expect(ids.has('AHU-1')).toBe(false);
     expect(ids.has('FP')).toBe(false);

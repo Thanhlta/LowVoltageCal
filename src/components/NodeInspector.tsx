@@ -1,3 +1,5 @@
+import { ModeLoadTable } from './ModeLoadTable';
+import { LOAD_MODE_ROLE_LABELS, OPERATING_MODES, OPERATING_MODE_LABELS, resolveModeRole } from '../engine/operatingModes';
 import { X } from 'lucide-react';
 import { DEFAULT_UPS_CONFIG } from '../data/presets';
 import {
@@ -47,6 +49,7 @@ import {
   ResolvedRacewayKind,
   SpdMode,
   FireShuntTripMode,
+  LoadModeRole,
   SystemCalculationResult,
   UpsConfig,
   UpsPhaseMode,
@@ -1193,6 +1196,22 @@ export function NodeInspector({
                 {trCalc.loadingPercentAfter}% ({trCalc.loadAfterKva} kVA)
               </span>
             </div>
+            {trCalc.modeLoads && (
+              <div className="py-1.5">
+                <div className="text-slate-500 mb-1">
+                  Tải theo chế độ vận hành
+                  {trCalc.governingMode ? ` — MBA chọn theo: ${OPERATING_MODE_LABELS[trCalc.governingMode].split(' (')[0]}` : ''}
+                </div>
+                <ModeLoadTable
+                  modeLoads={trCalc.modeLoads}
+                  transformerKva={sub.transformer.kva}
+                  generatorKva={
+                    subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0) || undefined
+                  }
+                  governingMode={trCalc.governingMode}
+                />
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-slate-500">Ngắn mạch 3 pha Ik3</span>
               <span className="font-mono tabular-nums font-medium">
@@ -2354,27 +2373,94 @@ export function NodeInspector({
           )}
 
           {node.kind !== 'MSB' && (
-            <label className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded cursor-pointer">
-              <div>
-                <div className="text-xs font-semibold text-slate-800">
-                  Phụ tải ưu tiên (Chạy Máy phát điện)
+            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-800">Chế độ vận hành</div>
+                  <div className="text-[11px] text-slate-500">
+                    Bình thường / Cháy / Mất lưới — MBA, MPĐ, cáp chọn theo chế độ nặng nhất
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500">
-                  Tự động cấp nguồn qua ATS khi mất điện lưới
-                </div>
+                <select
+                  value={node.modeRole ?? 'AUTO'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    onUpdateNode(node.id, (n) => {
+                      if (v === 'AUTO') {
+                        const { modeRole: _r, modeOverride: _o, ...rest } = n;
+                        return rest as DistributionNode;
+                      }
+                      const role = v as LoadModeRole;
+                      return {
+                        ...n,
+                        modeRole: role,
+                        modeOverride: undefined,
+                        // giữ đồng bộ cờ "ưu tiên" cũ (bản vẽ, phân đoạn thanh cái MPĐ)
+                        priorityLoad: role === 'PRIORITY' ? true : role === 'NORMAL' ? false : n.priorityLoad,
+                      };
+                    });
+                  }}
+                  className="max-w-[55%] px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                >
+                  <option value="AUTO">
+                    Tự động ({LOAD_MODE_ROLE_LABELS[resolveModeRole(node)].split(' (')[0]})
+                  </option>
+                  {(Object.keys(LOAD_MODE_ROLE_LABELS) as LoadModeRole[]).map((r) => (
+                    <option key={r} value={r}>
+                      {LOAD_MODE_ROLE_LABELS[r]}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <input
-                type="checkbox"
-                checked={node.priorityLoad === true || node.category === 'FIRE_PUMP'}
-                onChange={(e) =>
-                  onUpdateNode(node.id, (n) => ({
-                    ...n,
-                    priorityLoad: e.target.checked,
-                  }))
-                }
-                className="rounded border-slate-300 text-red-700 focus:ring-red-600"
-              />
-            </label>
+              {node.kind === 'LOAD' && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {OPERATING_MODES.map((m) => {
+                    const on = res.modeActive?.[m] ?? false;
+                    const overridden = typeof node.modeOverride?.[m] === 'boolean';
+                    return (
+                      <label
+                        key={m}
+                        className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+                          on ? 'bg-white border-emerald-300 text-emerald-800' : 'bg-slate-100 border-slate-200 text-slate-400'
+                        }`}
+                        title={overridden ? 'Đã tích tay (ghi đè vai trò)' : 'Theo vai trò'}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={(e) =>
+                            onUpdateNode(node.id, (n) => ({
+                              ...n,
+                              modeOverride: { ...(n.modeOverride ?? {}), [m]: e.target.checked },
+                            }))
+                          }
+                          className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                        />
+                        <span>
+                          {OPERATING_MODE_LABELS[m].split(' (')[0]}
+                          {overridden ? ' *' : ''}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              {res.modeApparentKva && (
+                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
+                  {OPERATING_MODES.map((m) => (
+                    <div
+                      key={m}
+                      className={`px-2 py-0.5 rounded ${
+                        res.governingMode === m ? 'bg-red-50 text-red-800 font-semibold' : 'text-slate-500'
+                      }`}
+                      title={res.governingMode === m ? 'Chế độ quyết định dòng tính toán của lộ' : undefined}
+                    >
+                      {res.modeApparentKva![m].toFixed(1)} kVA
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {node.kind !== 'MSB' &&

@@ -1,3 +1,4 @@
+import { OPERATING_MODES, OPERATING_MODE_LABELS } from '../engine/operatingModes';
 import { isPanelKind } from './nodeKind';
 import { jsPDF } from 'jspdf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
@@ -392,6 +393,38 @@ function drawTableHeaderRow(
   return y + rowH;
 }
 
+
+/** Các dòng "tải theo chế độ vận hành" dưới dòng MBA trong bảng Nguồn điện */
+function transformerModeRows(
+  tr: SystemCalculationResult['substations'][number]['transformer'],
+  trKva: number,
+  genKva: number
+): string[][] {
+  if (!tr.modeLoads) return [];
+  return OPERATING_MODES.map((m) => {
+    const x = tr.modeLoads![m];
+    const onGen = m === 'GRID_LOSS';
+    const cap = onGen ? genKva : trKva;
+    const pct = cap > 0 ? `${((x.sKva / cap) * 100).toFixed(1)}%` : '—';
+    const note = onGen
+      ? genKva > 0
+        ? 'Nguồn MPĐ — quyết định cỡ MPĐ'
+        : 'Không có MPĐ'
+      : tr.governingMode === m
+        ? 'Nguồn MBA — QUYẾT ĐỊNH cỡ MBA'
+        : 'Nguồn MBA';
+    return [
+      `   ↳ Chế độ ${OPERATING_MODE_LABELS[m]}`,
+      onGen ? (genKva > 0 ? `MPĐ ${genKva} kVA` : '—') : '',
+      '',
+      `${x.pKw.toFixed(1)}`,
+      `${x.sKva.toFixed(1)} kVA`,
+      x.sKva > 0 ? `${x.cosPhi.toFixed(2)}` : '—',
+      pct,
+      note,
+    ];
+  });
+}
 function drawTableDataRow(
   ctx: CanvasRenderingContext2D,
   columns: TableColumn[],
@@ -629,6 +662,13 @@ export async function buildPdfReportPages(
       44,
       { bold: true }
     );
+    {
+      const genKva = subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0);
+      for (const row of transformerModeRows(tr, subCfg.transformer.kva, genKva)) {
+        ensureSection1Space(30);
+        y = drawTableDataRow(ctx, trCols, row, y, 30);
+      }
+    }
 
     for (const msbCalc of subCalc.msbs) {
       const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);
@@ -1434,6 +1474,13 @@ async function renderProjectPdfVector(
       44,
       { bold: true }
     );
+    {
+      const genKva = subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0);
+      for (const row of transformerModeRows(tr, subCfg.transformer.kva, genKva)) {
+        ensureSection1Space(30);
+        y = drawPdfTableDataRow(doc, trCols, row, y, 30);
+      }
+    }
 
     for (const msbCalc of subCalc.msbs) {
       const msbCfg = subCfg.msbs.find((m) => m.id === msbCalc.msbId);

@@ -25,6 +25,7 @@ import {
 } from '../data/standards';
 import { selectSpd } from './spd';
 import { mccbLetThroughI2t } from '../data/letThrough';
+import { OPERATING_MODES, computeLoadActivity, loadActiveIn } from './operatingModes';
 import {
   BreakerBrand,
   BreakerCurve,
@@ -43,7 +44,9 @@ import {
   PriorityBusCouplerCalculation,
   GeneratorConfig,
   MsbCalculationResult,
+  ModeLoad,
   MsbUnit,
+  OperatingMode,
   NodeKind,
   Project,
   RacewayCalculationResult,
@@ -77,7 +80,8 @@ export function getNodeSafetyFactor(node: DistributionNode): number {
     (node.phase !== '3P' ||
       node.category === 'MOTOR' ||
       node.category === 'HVAC' ||
-      node.category === 'FIRE_PUMP')
+      node.category === 'FIRE_PUMP' ||
+      node.category === 'SMOKE_FAN')
   ) {
     return 1.25;
   }
@@ -203,14 +207,17 @@ export function getNormalizedSubstations(project: Project): SubstationUnit[] {
 function aggregateLoads(
   node: DistributionNode,
   settings: { voltageLineV: number; voltagePhaseV: number },
-  map: Record<string, AggregatedLoad>
+  map: Record<string, AggregatedLoad>,
+  /** Tải có hoạt động trong chế độ đang xét (không truyền = mọi tải hoạt động) */
+  isActive?: (loadId: string) => boolean
 ): AggregatedLoad {
   if (node.kind === 'LOAD') {
+    const on = !isActive || isActive(node.id) ? 1 : 0;
     const eff = Math.max(0.5, Math.min(1, node.efficiency || 1));
     const cosPhi = Math.max(0.4, Math.min(0.999, node.cosPhi || 0.85));
     const ksd = Math.max(0.1, Math.min(1.2, node.demandFactor || 1));
     const pInput = node.ratedPowerKw / eff;
-    const activeKw = pInput * ksd;
+    const activeKw = pInput * ksd * on;
     const tanPhi = Math.sqrt(1 - cosPhi * cosPhi) / cosPhi;
     const reactiveKvar = activeKw * tanPhi;
     const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
@@ -258,7 +265,7 @@ function aggregateLoads(
   let sumL3 = 0;
 
   for (const child of node.children) {
-    const childAgg = aggregateLoads(child, settings, map);
+    const childAgg = aggregateLoads(child, settings, map, isActive);
     sumInstalled += childAgg.installedKw;
     sumP += childAgg.activeKw;
     sumQ += childAgg.reactiveKvar;
@@ -1360,7 +1367,7 @@ function hasMotorLoadUnderNode(node: DistributionNode): boolean {
   for (const ch of node.children) {
     if (
       ch.kind === 'LOAD' &&
-      (ch.category === 'MOTOR' || ch.category === 'HVAC' || ch.category === 'FIRE_PUMP')
+      (ch.category === 'MOTOR' || ch.category === 'HVAC' || ch.category === 'FIRE_PUMP' || ch.category === 'SMOKE_FAN')
     ) {
       return true;
     }
@@ -1613,6 +1620,8 @@ function computeGeneratorForMsb(params: {
   genConfig: GeneratorConfig;
   rootMsb: DistributionNode;
   aggMap: Record<string, AggregatedLoad>;
+  /** Tổng hợp tải theo chế độ vận hành — MPĐ chọn theo chế độ Mất lưới */
+  aggByMode: Record<OperatingMode, Record<string, AggregatedLoad>>;
   pBefore: number;
   qBefore: number;
   uLine: number;
@@ -1631,6 +1640,7 @@ function computeGeneratorForMsb(params: {
     genConfig,
     rootMsb,
     aggMap,
+    aggByMode,
     pBefore,
     qBefore,
     uLine,
@@ -1645,36 +1655,16 @@ function computeGeneratorForMsb(params: {
     msbCode,
   } = params;
 
-  const aggregatePriority = (
-    node: DistributionNode,
-    parentIsPriority: boolean
-  ): { pKw: number; qKvar: number } => {
-    const isThisPriority =
-      parentIsPriority ||
-      node.priorityLoad === true ||
-      node.category === 'FIRE_PUMP';
-
-    if (node.kind === 'LOAD') {
-      if (!isThisPriority) return { pKw: 0, qKvar: 0 };
-      const agg = aggMap[node.id];
-      return { pKw: agg?.activeKw ?? 0, qKvar: agg?.reactiveKvar ?? 0 };
-    }
-
-    let sumP = 0;
-    let sumQ = 0;
-    for (const child of node.children) {
-      const ch = aggregatePriority(child, isThisPriority);
-      sumP += ch.pKw;
-      sumQ += ch.qKvar;
-    }
-    const kdt = Math.max(0.2, Math.min(1.0, node.demandFactor || 1));
-    return { pKw: sumP * kdt, qKvar: sumQ * kdt };
+  // Tải chạy trên MPĐ = chế độ MẤT LƯỚI (tải ưu tiên + tải PCCC + tải luôn hoạt động)
+  const gridLoss = (node: DistributionNode): { pKw: number; qKvar: number } => {
+    const a = aggByMode.GRID_LOSS[node.id];
+    return { pKw: a?.activeKw ?? 0, qKvar: a?.reactiveKvar ?? 0 };
   };
 
   let reqKw = pBefore;
   let reqQ = qBefore;
   if (genConfig.operationMode === 'PRIORITY_ONLY') {
-    const prio = aggregatePriority(rootMsb, false);
+    const prio = gridLoss(rootMsb);
     reqKw = prio.pKw;
     reqQ = prio.qKvar;
   }
@@ -1689,12 +1679,13 @@ function computeGeneratorForMsb(params: {
   let nonPrioSecQ = 0;
   if (splitBus) {
     for (const ch of rootMsb.children) {
-      const a = aggMap[ch.id];
       if (isPriorityNode(ch)) {
+        const a = aggByMode.GRID_LOSS[ch.id];
         priorityLines.push(ch);
         prioSecKw += a?.activeKw ?? 0;
         prioSecQ += a?.reactiveKvar ?? 0;
       } else {
+        const a = aggMap[ch.id];
         nonPrioSecKw += a?.activeKw ?? 0;
         nonPrioSecQ += a?.reactiveKvar ?? 0;
       }
@@ -1945,7 +1936,7 @@ function computeGeneratorForMsb(params: {
       });
     }
     const hidden = rootMsb.children.filter(
-      (ch) => !isPriorityNode(ch) && aggregatePriority(ch, false).pKw > 0.001
+      (ch) => !isPriorityNode(ch) && gridLoss(ch).pKw > 0.001
     );
     if (hidden.length > 0) {
       genIssues.push({
@@ -2086,9 +2077,9 @@ function computeGeneratorForMsb(params: {
 /**
  * Hàm tính toán toàn hệ thống điện hạ thế 22kV/0.4kV (Hỗ trợ nhiều Trạm BA & nhiều Tủ MSB)
  */
-/** Nút được ưu tiên cấp từ máy phát: tự đánh dấu "Phụ tải ưu tiên" hoặc là bơm PCCC */
+/** Nút cấp từ máy phát khi mất lưới: vai trò ưu tiên / PCCC / luôn hoạt động (engine/operatingModes.ts) */
 export function isPriorityNode(node: DistributionNode): boolean {
-  return node.priorityLoad === true || node.category === 'FIRE_PUMP';
+  return loadActiveIn(node, 'GRID_LOSS');
 }
 
 /**
@@ -2212,28 +2203,66 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     let subBeforeKw = 0;
     let subBeforeKvar = 0;
     let subAfterKvar = 0;
+    // Tổng tải trạm theo từng chế độ vận hành (cộng vector các MSB)
+    const subModes = Object.fromEntries(
+      OPERATING_MODES.map((m) => [m, { p: 0, qB: 0, qA: 0 }])
+    ) as Record<OperatingMode, { p: number; qB: number; qA: number }>;
 
     for (const msbUnit of msbList) {
       totalMsbCount++;
       const rootMsb = msbUnit.rootMsb;
+      // Tổng hợp phụ tải theo từng CHẾ ĐỘ VẬN HÀNH (Bình thường / Cháy / Mất lưới — engine/operatingModes.ts).
+      // Mỗi lộ lấy chế độ có S lớn nhất (bao) để chọn CB, cáp, sụt áp.
+      const activity = computeLoadActivity(rootMsb);
+      const aggByMode = {} as Record<OperatingMode, Record<string, AggregatedLoad>>;
+      for (const m of OPERATING_MODES) {
+        aggByMode[m] = {};
+        aggregateLoads(rootMsb, settings, aggByMode[m], (id) => activity.get(id)?.[m] ?? true);
+      }
       const aggMap: Record<string, AggregatedLoad> = {};
+      const governingModeById: Record<string, OperatingMode> = {};
+      for (const id of Object.keys(aggByMode.NORMAL)) {
+        let gov: OperatingMode = 'NORMAL';
+        for (const m of OPERATING_MODES) {
+          if (aggByMode[m][id].apparentKva > aggByMode[gov][id].apparentKva + 1e-9) gov = m;
+        }
+        aggMap[id] = aggByMode[gov][id];
+        governingModeById[id] = gov;
+      }
 
-      // Tổng hợp phụ tải cho riêng MSB này
-      const msbAgg = aggregateLoads(rootMsb, settings, aggMap);
-
-      const pBefore = msbAgg.activeKw;
-      const qBefore = msbAgg.reactiveKvar;
-      const cosBefore = msbAgg.cosPhi;
-
-      // Tính toán Tủ bù của MSB này
-      const { capCalc, qAfter } = computeCapacitorForMsb(
+      // Tủ bù chọn theo chế độ Bình thường; các chế độ khác dùng cùng dung lượng bù đã lắp
+      const normalRoot = aggByMode.NORMAL[rootMsb.id];
+      const { capCalc } = computeCapacitorForMsb(
         msbUnit.capacitor,
-        pBefore,
-        qBefore,
-        cosBefore,
+        normalRoot.activeKw,
+        normalRoot.reactiveKvar,
+        normalRoot.cosPhi,
         uLine,
         ik3SecondaryKa
       );
+      const msbModeLoads = {} as Record<OperatingMode, ModeLoad & { qBeforeKvar: number }>;
+      for (const m of OPERATING_MODES) {
+        const a = aggByMode[m][rootMsb.id];
+        // Khi chạy MPĐ (mất lưới) tủ bù được cắt khỏi lưới → không bù
+        const qA =
+          capCalc.enabled && m !== 'GRID_LOSS' ? Math.max(0, a.reactiveKvar - capCalc.installedKvar) : a.reactiveKvar;
+        const sA = Math.sqrt(a.activeKw * a.activeKw + qA * qA);
+        msbModeLoads[m] = {
+          pKw: a.activeKw,
+          qKvar: qA,
+          sKva: sA,
+          cosPhi: sA > 0.001 ? Math.min(0.999, a.activeKw / sA) : 1,
+          qBeforeKvar: a.reactiveKvar,
+        };
+      }
+      // Lộ tổng MBA → MSB chỉ mang tải khi có lưới: chế độ nặng hơn giữa Bình thường và Cháy
+      // (khi mất lưới, MPĐ cấp qua ATS — cáp / CB MPĐ tính riêng theo chế độ Mất lưới)
+      const msbGovMode: OperatingMode =
+        msbModeLoads.FIRE.sKva > msbModeLoads.NORMAL.sKva + 1e-9 ? 'FIRE' : 'NORMAL';
+      const msbAgg = { ...aggByMode[msbGovMode][rootMsb.id], installedKw: normalRoot.installedKw };
+      const pBefore = msbModeLoads[msbGovMode].pKw;
+      const qBefore = msbModeLoads[msbGovMode].qBeforeKvar;
+      const qAfter = msbModeLoads[msbGovMode].qKvar;
 
       const sAfter = Math.sqrt(pBefore * pBefore + qAfter * qAfter);
       const cosAfterFinal = sAfter > 0 ? Math.min(0.999, pBefore / sAfter) : 1;
@@ -2374,6 +2403,16 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         autoSelect: true,
       };
 
+      // Ghi chế độ vận hành quyết định cho từng lộ
+      for (const [id, res] of Object.entries(msbNodesById)) {
+        if (!aggByMode.NORMAL[id]) continue;
+        res.governingMode = id === rootMsb.id ? msbGovMode : governingModeById[id];
+        res.modeApparentKva = Object.fromEntries(
+          OPERATING_MODES.map((m) => [m, Number(aggByMode[m][id].apparentKva.toFixed(2))])
+        ) as Record<OperatingMode, number>;
+        const act = activity.get(id);
+        if (act) res.modeActive = act;
+      }
       markGeneratorFedNodes(rootMsb, genConfig, msbNodesById);
       assignSpdToPanels(rootMsb, msbNodesById, settings, uPhase);
       markFireShuntTrip(rootMsb, msbNodesById, settings);
@@ -2382,6 +2421,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         genConfig,
         rootMsb,
         aggMap,
+        aggByMode,
         pBefore,
         qBefore,
         uLine,
@@ -2545,6 +2585,13 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         generator: genCalc,
         nodesById: msbNodesById,
         orderedNodes: msbOrderedNodes,
+        modeLoads: Object.fromEntries(
+          OPERATING_MODES.map((m) => {
+            const x = msbModeLoads[m];
+            return [m, { pKw: Number(x.pKw.toFixed(2)), qKvar: Number(x.qKvar.toFixed(2)), sKva: Number(x.sKva.toFixed(2)), cosPhi: Number(x.cosPhi.toFixed(3)) }];
+          })
+        ) as Record<OperatingMode, ModeLoad>,
+        governingMode: msbGovMode,
         phaseImbalancePercent: Number(msbPhaseImbalance.toFixed(1)),
         status: msbStatus,
       };
@@ -2555,9 +2602,11 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       allOrderedNodes.push(...msbOrderedNodes);
 
       subInstalledKw += msbAgg.installedKw;
-      subBeforeKw += pBefore;
-      subBeforeKvar += qBefore;
-      subAfterKvar += qAfter;
+      for (const m of OPERATING_MODES) {
+        subModes[m].p += msbModeLoads[m].pKw;
+        subModes[m].qB += msbModeLoads[m].qBeforeKvar;
+        subModes[m].qA += msbModeLoads[m].qKvar;
+      }
 
       totalCapacitorKvar += capCalc.enabled ? capCalc.installedKvar : 0;
       if (genCalc.enabled) {
@@ -2571,6 +2620,21 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         }
       }
     }
+
+    // MBA chọn theo chế độ nặng hơn giữa BÌNH THƯỜNG và CHÁY (khi cháy mà còn lưới, MBA cấp cho tải PCCC);
+    // chế độ MẤT LƯỚI do MPĐ cấp.
+    const sOf = (x: { p: number; qA: number }) => Math.hypot(x.p, x.qA);
+    const trGoverningMode: OperatingMode = sOf(subModes.FIRE) > sOf(subModes.NORMAL) + 1e-9 ? 'FIRE' : 'NORMAL';
+    subBeforeKw = subModes[trGoverningMode].p;
+    subBeforeKvar = subModes[trGoverningMode].qB;
+    subAfterKvar = subModes[trGoverningMode].qA;
+    const trModeLoads = Object.fromEntries(
+      OPERATING_MODES.map((m) => {
+        const x = subModes[m];
+        const s = sOf(x);
+        return [m, { pKw: Number(x.p.toFixed(2)), qKvar: Number(x.qA.toFixed(2)), sKva: Number(s.toFixed(2)), cosPhi: s > 0.001 ? Math.min(0.999, x.p / s) : 1 }];
+      })
+    ) as Record<OperatingMode, ModeLoad>;
 
     // Tổng hợp tải cho Trạm biến áp (cộng vector tất cả các tủ MSB thuộc trạm)
     const subBeforeKva = Math.sqrt(subBeforeKw * subBeforeKw + subBeforeKvar * subBeforeKvar);
@@ -2678,6 +2742,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       loadingPercentAfter: Number(loadingPercentAfter.toFixed(1)),
       totalLossesKw: Number(totalLossesKw.toFixed(2)),
       efficiencyPercent: Number(efficiencyPercent.toFixed(2)),
+      modeLoads: trModeLoads,
+      governingMode: trGoverningMode,
       feederResult: primaryFeeder,
       status: trStatus,
       issues: subTrIssues,

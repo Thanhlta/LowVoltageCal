@@ -1,3 +1,4 @@
+import { isPriorityNode } from '../engine/calculator';
 import { breakerTypeText } from './breakerText';
 import { isSubPanelKind } from './nodeKind';
 import {
@@ -753,7 +754,7 @@ export function buildSldDxfString(
     const statusCol = statusColor(res.status);
     const isPriority =
       genEnabledInMsb &&
-      (node.priorityLoad === true || node.category === 'FIRE_PUMP');
+      isPriorityNode(node);
 
     const breakerY = parentBusY + 46;
     const cableTopY = breakerY + 18;
@@ -944,7 +945,7 @@ export function buildSldDxfString(
       drawPeSymbol(childMinX + 10, parentBusY + 270);
     } else {
       // Ký hiệu Động cơ (M) hoặc Phụ tải tam giác
-      if (node.category === 'MOTOR' || node.category === 'FIRE_PUMP') {
+      if (node.category === 'MOTOR' || node.category === 'FIRE_PUMP' || node.category === 'SMOKE_FAN') {
         dxf.addCircle(p3(x, cableBottomY + 16), 14, {
           layerName: LAYER_EQUIPMENT,
           colorNumber: res.status !== 'PASS' ? statusCol : undefined,
@@ -2007,7 +2008,7 @@ export function buildSldDxfString(
               const refCode = formatCadSheetRef(plan.dbSheetNumbersById[db.id]);
               const isPriority =
                 msbCalc.generator.enabled &&
-                (db.priorityLoad === true || db.category === 'FIRE_PUMP');
+                isPriorityNode(db);
 
               addLine(sx, msbBusY, sx, cbY - 18, LAYER_CABLE, 1.8);
               drawBreakerSymbol(
