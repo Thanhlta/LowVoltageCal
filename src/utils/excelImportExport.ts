@@ -85,7 +85,7 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     header: 'Hệ số Ksd/Kdt',
     required: false,
     example: '0.85',
-    description: 'Ksd (0.1–1.0) cho phụ tải. Kdt cho tủ DB/MDB: Ksd đã tính ở từng tải nên Kdt tủ 0.8–1.0 (HVAC, PCCC, UPS ≈ 1.0); không dùng trung bình Ksd. Để trống ở dòng tủ → tự gợi ý theo loại tải',
+    description: 'Ksd (0.1–1.0) cho phụ tải; Ksd = 0 = thiết bị dự phòng (VD bơm PCCC dự phòng) — không cộng vào tủ nhưng vẫn chọn CB/cáp riêng. Kdt cho tủ DB/MDB: Ksd đã tính ở từng tải nên Kdt tủ 0.8–1.0 (HVAC, PCCC, UPS ≈ 1.0); không dùng trung bình Ksd. Để trống ở dòng tủ → tự gợi ý theo loại tải',
   },
   {
     key: 'cosPhi',
@@ -743,10 +743,10 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     const demandFactorRaw = pickField(raw, ['Hệ số Ksd/Kdt', 'Ksd', 'Kdt', 'Hệ số sử dụng', 'Demand']);
     const demandFactorGiven = String(demandFactorRaw ?? '').trim() !== '';
     // Tủ để trống Kdt → gợi ý theo loại tải sau khi dựng cây (suggestPanelKdt)
-    const demandFactor = Math.min(
-      1,
-      Math.max(0.1, parseNumber(demandFactorRaw, isPanelRow ? 0.9 : 0.8))
-    );
+    // Phụ tải được nhập Ksd = 0 (thiết bị dự phòng, không cộng vào tủ); tủ tối thiểu 0.1
+    const dfParsed = parseNumber(demandFactorRaw, isPanelRow ? 0.9 : 0.8);
+    const demandFactor =
+      !isPanelRow && demandFactorGiven && dfParsed <= 0 ? 0 : Math.min(1, Math.max(0.1, dfParsed));
 
     const cosPhi = Math.min(
       0.99,
@@ -1785,7 +1785,8 @@ export async function exportProjectToXlsx(
     { width: 34 }, // 2: Tên
     { width: 12 }, // 3: Cấp
     { width: 12 }, // 4: P đặt
-    { width: 12 }, // 5: P tt
+    { width: 11 }, // 5: Ksd / Kdt
+    { width: 12 }, // 6: P tt
     { width: 12 }, // 6: Q tt
     { width: 12 }, // 7: S tt
     { width: 10 }, // 8: cos phi
@@ -1808,11 +1809,11 @@ export async function exportProjectToXlsx(
     { width: 14 }, // 25: Trạng thái
   ];
 
-  await addHeaderBannerBlock(wb, ws2, project, 3, 26, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 27, 400);
 
   ws2.getRow(4).height = 8;
 
-  ws2.mergeCells('A5:Z5');
+  ws2.mergeCells('A5:AA5');
   const s2Title = ws2.getCell('A5');
   s2Title.value =
     calc.totals.substationCount > 1 || calc.totals.msbCount > 1
@@ -1835,6 +1836,7 @@ export async function exportProjectToXlsx(
     'Tên tủ / Phụ tải',
     'Cấp',
     'P đặt (kW)',
+    'Ksd (tải) / Kdt (tủ)',
     'P tt (kW)',
     'Q tt (kVAr)',
     'S tt (kVA)',
@@ -1889,6 +1891,7 @@ export async function exportProjectToXlsx(
       row.ups?.enabled ? `${row.name} [${row.ups.label}]` : row.name,
       kindLabel,
       row.installedKw,
+      row.kFactor ?? '',
       row.activePowerKw,
       row.reactivePowerKvar,
       row.apparentPowerKva,
@@ -1919,7 +1922,7 @@ export async function exportProjectToXlsx(
       cell.value = v;
       cell.border = THIN_BORDER;
 
-      const isStatusCol = cIdx === 25;
+      const isStatusCol = cIdx === 26;
       // Tủ / phụ tải được cấp từ máy phát khi mất lưới → nền cam (tủ đậm hơn phụ tải)
       let fillArgb = row.fedByGenerator
         ? isPanel
@@ -1949,21 +1952,21 @@ export async function exportProjectToXlsx(
       cell.font = {
         name: 'Calibri',
         size: 10,
-        bold: isPanel || isStatusCol || cIdx === 1 || cIdx === 10,
+        bold: isPanel || isStatusCol || cIdx === 1 || cIdx === 11 || (cIdx === 5 && isPanel),
         color: { argb: textArgb },
       };
 
-      const numericCols = [4, 5, 6, 7, 8, 9, 10, 12, 18, 19, 20, 21, 22, 23];
+      const numericCols = [4, 5, 6, 7, 8, 9, 10, 11, 13, 19, 20, 21, 22, 23, 24];
       if (numericCols.includes(cIdx)) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (cIdx === 8 || cIdx === 9 || cIdx === 18 || cIdx === 19 || cIdx === 20 || cIdx === 21) {
+        if (cIdx === 5 || cIdx === 9 || cIdx === 10 || cIdx === 19 || cIdx === 20 || cIdx === 21 || cIdx === 22) {
           cell.numFmt = '0.00';
-        } else if (cIdx === 22 || cIdx === 12) {
+        } else if (cIdx === 23 || cIdx === 13) {
           cell.numFmt = '0';
         } else {
           cell.numFmt = '#,##0.0';
         }
-      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 15 || isStatusCol) {
+      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 16 || isStatusCol) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
       } else {
         cell.alignment = { vertical: 'middle', horizontal: 'left' };

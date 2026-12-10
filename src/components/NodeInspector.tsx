@@ -1205,10 +1205,11 @@ export function NodeInspector({
                 <ModeLoadTable
                   modeLoads={trCalc.modeLoads}
                   transformerKva={sub.transformer.kva}
-                  generatorKva={
-                    subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0) || undefined
-                  }
+                  generators={subCalc.msbs.map((m) => m.generator)}
                   governingMode={trCalc.governingMode}
+                  transformerDesignKva={trCalc.designKva}
+                  reservePercent={trCalc.devReservePercent}
+                  fireKeepsEssential={trCalc.fireKeepsEssential}
                 />
               </div>
             )}
@@ -2215,16 +2216,19 @@ export function NodeInspector({
                   </label>
                   <input
                     type="number"
-                    min={0.1}
+                    min={0}
                     max={1.0}
                     step={0.05}
                     value={node.demandFactor}
-                    onChange={(e) =>
+                    title="Ksd = 0: thiết bị dự phòng (VD bơm PCCC dự phòng) — không cộng vào tủ, CB/cáp riêng vẫn chọn theo công suất đầy đủ"
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const v = raw === '' ? 0.8 : Number(raw);
                       onUpdateNode(node.id, (n) => ({
                         ...n,
-                        demandFactor: Math.min(1, Math.max(0.1, Number(e.target.value) || 0.8)),
-                      }))
-                    }
+                        demandFactor: !Number.isFinite(v) ? 0.8 : v <= 0 ? 0 : Math.min(1, Math.max(0.1, v)),
+                      }));
+                    }}
                     className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded"
                   />
                 </div>

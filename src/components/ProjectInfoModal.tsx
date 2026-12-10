@@ -78,6 +78,10 @@ export function ProjectInfoModal({
   const [hasExternalLps, setHasExternalLps] = useState(!!project.settings.hasExternalLps);
   const [fireShuntTripEnabled, setFireShuntTripEnabled] = useState(project.settings.fireShuntTripEnabled !== false);
   const [lpsClass, setLpsClass] = useState<LpsClass>(project.settings.lpsClass ?? 'III');
+  const [devReserve, setDevReserve] = useState(project.settings.developmentReservePercent ?? 0);
+  const [fireScenario, setFireScenario] = useState<'PCCC_ONLY' | 'KEEP_ESSENTIAL'>(
+    project.settings.fireScenario ?? 'PCCC_ONLY'
+  );
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -97,6 +101,8 @@ export function ProjectInfoModal({
     setHasExternalLps(!!project.settings.hasExternalLps);
     setFireShuntTripEnabled(project.settings.fireShuntTripEnabled !== false);
     setLpsClass(project.settings.lpsClass ?? 'III');
+    setDevReserve(project.settings.developmentReservePercent ?? 0);
+    setFireScenario(project.settings.fireScenario ?? 'PCCC_ONLY');
   }, [open, project]);
 
   if (!open) return null;
@@ -133,6 +139,8 @@ export function ProjectInfoModal({
         hasExternalLps,
         fireShuntTripEnabled,
         lpsClass,
+        developmentReservePercent: Math.max(0, Math.min(100, Number(devReserve) || 0)),
+        fireScenario,
       },
     });
     onClose();
@@ -372,6 +380,40 @@ export function ProjectInfoModal({
                 onChange={(e) => setMaxDropLight(Number(e.target.value))}
                 className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
               />
+            </div>
+            <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">
+              <div className="font-semibold text-slate-700">Chọn MBA / máy phát</div>
+              <label className="flex items-center gap-2 text-slate-700">
+                Dự phòng phát triển phụ tải (%)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={devReserve}
+                  onChange={(e) => setDevReserve(Number(e.target.value))}
+                  className="w-20 px-2 py-1 font-mono tabular-nums bg-white border border-slate-300 rounded"
+                />
+              </label>
+              <div className="text-[11px] text-slate-500">
+                S thiết kế = S tính toán × (1 + dự phòng) để chọn MBA và MPĐ; tải PCCC không nhân dự phòng.
+                % mang tải vẫn hiển thị theo tải thực. VD 20%.
+              </div>
+              <label className="flex items-center gap-2 text-slate-700">
+                Kịch bản khi có cháy
+                <select
+                  value={fireScenario}
+                  onChange={(e) => setFireScenario(e.target.value as 'PCCC_ONLY' | 'KEEP_ESSENTIAL')}
+                  className="px-2 py-1 bg-white border border-slate-300 rounded"
+                >
+                  <option value="PCCC_ONLY">Chỉ tải PCCC hoạt động</option>
+                  <option value="KEEP_ESSENTIAL">Cắt HVAC, giữ tải ưu tiên khác (KB2b)</option>
+                </select>
+              </label>
+              <div className="text-[11px] text-slate-500">
+                KB2b: khi cháy chỉ cắt AHU / quạt / điều hòa; chiếu sáng, UPS, thiết bị thuộc tải ưu tiên vẫn chạy
+                cùng tải PCCC.
+              </div>
             </div>
             <div className="col-span-full border border-slate-200 rounded p-3 space-y-1">
               <div className="font-semibold text-slate-700">Cắt tải khi có báo cháy (Shunt Trip)</div>

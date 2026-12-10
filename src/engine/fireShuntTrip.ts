@@ -1,5 +1,5 @@
 import type { CalculatedNodeResult, DistributionNode, Project } from '../types/electrical';
-import { branchActiveIn, computeLoadActivity } from './operatingModes';
+import { branchActiveIn, computeLoadActivity, type ModeOptions } from './operatingModes';
 
 /*
  * Tải phải duy trì cấp điện khi có tín hiệu báo cháy = tải HOẠT ĐỘNG trong chế độ CHÁY
@@ -24,11 +24,12 @@ export interface FireShuntTripDecision {
  */
 export function computeFireShuntTrip(
   rootMsb: DistributionNode,
-  enabled = true
+  enabled = true,
+  opts?: ModeOptions
 ): Map<string, FireShuntTripDecision> {
   const out = new Map<string, FireShuntTripDecision>();
   if (!enabled) return out;
-  const activity = computeLoadActivity(rootMsb);
+  const activity = computeLoadActivity(rootMsb, opts);
   const visit = (panel: DistributionNode) => {
     for (const ch of panel.children) {
       const mode = ch.fireShuntTripMode ?? 'AUTO';
@@ -74,7 +75,9 @@ export function markFireShuntTrip(
   nodesById: Record<string, CalculatedNodeResult>,
   settings?: Project['settings']
 ): void {
-  const decisions = computeFireShuntTrip(rootMsb, settings?.fireShuntTripEnabled !== false);
+  const decisions = computeFireShuntTrip(rootMsb, settings?.fireShuntTripEnabled !== false, {
+    fireKeepsEssential: settings?.fireScenario === 'KEEP_ESSENTIAL',
+  });
   for (const [id, res] of Object.entries(nodesById)) {
     const d = decisions.get(id);
     if (!d) {

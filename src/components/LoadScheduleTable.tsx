@@ -179,6 +179,9 @@ export function LoadScheduleTable({
                 <th className="py-2.5 px-3 whitespace-nowrap">Mã lộ</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Tên tủ / Phụ tải</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">P đặt (kW)</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap" title="Ksd của phụ tải / Kdt của tủ">
+                  Ksd / Kdt
+                </th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">P tt (kW)</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">S tt (kVA)</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">cos φ</th>
@@ -244,6 +247,9 @@ export function LoadScheduleTable({
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {row.installedKw.toFixed(1)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                      {row.kFactor !== undefined ? `${row.kFactorKind ?? ''} ${row.kFactor.toFixed(2)}` : '—'}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
                       {row.activePowerKw.toFixed(1)}

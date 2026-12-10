@@ -138,6 +138,7 @@ export function exportProjectToCsv(
       'Tên tủ / Phụ tải',
       'Cấp',
       'P đặt (kW)',
+      'Ksd (tải) / Kdt (tủ)',
       'P_tt (kW)',
       'Q_tt (kVAr)',
       'S_tt (kVA)',

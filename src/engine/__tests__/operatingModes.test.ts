@@ -34,13 +34,13 @@ const modeProject = () => {
 };
 
 describe('Chế độ vận hành Bình thường / Cháy / Mất lưới', () => {
-  it('vai trò mặc định: PCCC chỉ chạy khi Cháy & Mất lưới; ưu tiên chạy Bình thường & Mất lưới', () => {
+  it('vai trò mặc định: PCCC chỉ chạy khi Cháy; ưu tiên chạy Bình thường & Mất lưới (không cháy)', () => {
     const p = modeProject();
     const a = computeLoadActivity(p.substations[0].msbs[0].rootMsb);
     expect(a.get('normal')).toEqual({ NORMAL: true, FIRE: false, GRID_LOSS: false });
     expect(a.get('prio')).toEqual({ NORMAL: true, FIRE: false, GRID_LOSS: true });
-    expect(a.get('fp')).toEqual({ NORMAL: false, FIRE: true, GRID_LOSS: true });
-    expect(a.get('smoke')).toEqual({ NORMAL: false, FIRE: true, GRID_LOSS: true });
+    expect(a.get('fp')).toEqual({ NORMAL: false, FIRE: true, GRID_LOSS: false });
+    expect(a.get('smoke')).toEqual({ NORMAL: false, FIRE: true, GRID_LOSS: false });
   });
 
   it('MBA theo chế độ nặng hơn giữa Bình thường (140kW) và Cháy (105kW), không cộng cả 245kW', () => {
@@ -49,14 +49,26 @@ describe('Chế độ vận hành Bình thường / Cháy / Mất lưới', () =
     expect(tr.governingMode).toBe('NORMAL');
     expect(tr.modeLoads!.NORMAL.pKw).toBeCloseTo(140, 0);
     expect(tr.modeLoads!.FIRE.pKw).toBeCloseTo(105, 0);
-    expect(tr.modeLoads!.GRID_LOSS.pKw).toBeCloseTo(145, 0);
+    expect(tr.modeLoads!.GRID_LOSS.pKw).toBeCloseTo(40, 0);
     expect(tr.loadAfterKw).toBeCloseTo(140, 0);
   });
 
-  it('MPĐ theo chế độ Mất lưới (ưu tiên + PCCC = 145kW)', () => {
+  it('MPĐ chỉ tải ưu tiên: max(mất lưới không cháy = ưu tiên 40kW, khi cháy = PCCC 105kW) = 105kW', () => {
     const c = calculateSystem(modeProject());
     const gen = c.substations[0].msbs[0].generator;
-    expect(gen.requiredKw).toBeCloseTo(145, 0);
+    expect(gen.caseLoads!.GRID_LOSS.pKw).toBeCloseTo(40, 0);
+    expect(gen.caseLoads!.FIRE.pKw).toBeCloseTo(105, 0);
+    expect(gen.governingCase).toBe('FIRE');
+    expect(gen.requiredKw).toBeCloseTo(105, 0);
+  });
+
+  it('MPĐ toàn bộ tải: TH1 không cháy = mọi tải trừ PCCC (140kW), TH2 cháy = PCCC (105kW) → 140kW, không cộng 245kW', () => {
+    const p = modeProject();
+    p.substations[0].msbs[0].generator.operationMode = 'ALL_LOADS';
+    const gen = calculateSystem(p).substations[0].msbs[0].generator;
+    expect(gen.caseLoads!.GRID_LOSS.pKw).toBeCloseTo(140, 0);
+    expect(gen.governingCase).toBe('GRID_LOSS');
+    expect(gen.requiredKw).toBeCloseTo(140, 0);
   });
 
   it('lộ bơm PCCC vẫn chọn cáp / CB theo dòng của chính nó dù không chạy ở chế độ Bình thường', () => {
@@ -70,6 +82,7 @@ describe('Chế độ vận hành Bình thường / Cháy / Mất lưới', () =
     const p = modeProject();
     p.substations[0].msbs[0].rootMsb.children[0].modeOverride = { GRID_LOSS: true };
     const c = calculateSystem(p);
-    expect(c.substations[0].msbs[0].generator.requiredKw).toBeCloseTo(245, 0);
+    expect(c.substations[0].msbs[0].generator.caseLoads!.GRID_LOSS.pKw).toBeCloseTo(140, 0);
+    expect(c.substations[0].msbs[0].generator.requiredKw).toBeCloseTo(140, 0);
   });
 });

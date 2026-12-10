@@ -1,9 +1,9 @@
-import { OPERATING_MODES, OPERATING_MODE_LABELS } from '../engine/operatingModes';
+import { sumGenCases } from '../components/ModeLoadTable';
 import { isPanelKind } from './nodeKind';
 import { jsPDF } from 'jspdf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from '../data/tplLogo';
-import { Project, SystemCalculationResult } from '../types/electrical';
+import { GeneratorCalculation, ModeLoad, Project, SystemCalculationResult } from '../types/electrical';
 import { registerPdfFonts, setPdfFont } from './pdfFonts';
 import { buildPdfSldPages } from './sldPdfPages';
 import { renderSvgToPdfVector } from './svgToPdfVector';
@@ -394,36 +394,39 @@ function drawTableHeaderRow(
 }
 
 
-/** Các dòng "tải theo chế độ vận hành" dưới dòng MBA trong bảng Nguồn điện */
+/** Các dòng "tải theo kịch bản vận hành" dưới dòng MBA trong bảng Nguồn điện */
 function transformerModeRows(
   tr: SystemCalculationResult['substations'][number]['transformer'],
   trKva: number,
-  genKva: number
+  gens: GeneratorCalculation[]
 ): string[][] {
   if (!tr.modeLoads) return [];
-  return OPERATING_MODES.map((m) => {
-    const x = tr.modeLoads![m];
-    const onGen = m === 'GRID_LOSS';
-    const cap = onGen ? genKva : trKva;
-    const pct = cap > 0 ? `${((x.sKva / cap) * 100).toFixed(1)}%` : '—';
-    const note = onGen
-      ? genKva > 0
-        ? 'Nguồn MPĐ — quyết định cỡ MPĐ'
-        : 'Không có MPĐ'
-      : tr.governingMode === m
-        ? 'Nguồn MBA — QUYẾT ĐỊNH cỡ MBA'
-        : 'Nguồn MBA';
-    return [
-      `   ↳ Chế độ ${OPERATING_MODE_LABELS[m]}`,
-      onGen ? (genKva > 0 ? `MPĐ ${genKva} kVA` : '—') : '',
-      '',
-      `${x.pKw.toFixed(1)}`,
-      `${x.sKva.toFixed(1)} kVA`,
-      x.sKva > 0 ? `${x.cosPhi.toFixed(2)}` : '—',
-      pct,
-      note,
-    ];
-  });
+  const row = (label: string, src: string, x: ModeLoad, cap: number, note: string) => [
+    `   ↳ ${label}`,
+    src,
+    '',
+    `${x.pKw.toFixed(1)}`,
+    `${x.sKva.toFixed(1)} kVA`,
+    x.sKva > 0 ? `${x.cosPhi.toFixed(2)}` : '—',
+    cap > 0 ? `${((x.sKva / cap) * 100).toFixed(1)}%` : '—',
+    note,
+  ];
+  const res = tr.devReservePercent ?? 0;
+  const fireLbl = tr.fireKeepsEssential ? 'Cháy (còn lưới, KB2b cắt HVAC)' : 'Cháy (còn lưới, chỉ PCCC)';
+  const tkNote = (s?: number) => (res > 0 && s !== undefined ? ` · S TK +${res}% = ${s.toFixed(1)} kVA` : '');
+  const out = [
+    row('Bình thường', '', tr.modeLoads.NORMAL, trKva, tr.governingMode === 'NORMAL' ? `MBA — QUYẾT ĐỊNH cỡ MBA${tkNote(tr.designKva)}` : 'MBA'),
+    row(fireLbl, '', tr.modeLoads.FIRE, trKva, tr.governingMode === 'FIRE' ? `MBA — QUYẾT ĐỊNH cỡ MBA${tkNote(tr.designKva)}` : 'MBA'),
+  ];
+  const g = sumGenCases(gens);
+  if (g.cases) {
+    const src = `MPĐ ${g.totalKva} kVA`;
+    out.push(
+      row('Mất lưới, không cháy', src, g.cases.GRID_LOSS, g.totalKva, (g.governing === 'GRID_LOSS' ? 'MPĐ — QUYẾT ĐỊNH cỡ MPĐ' : 'MPĐ') + tkNote(g.designKva?.GRID_LOSS)),
+      row(tr.fireKeepsEssential ? 'Mất lưới khi cháy (KB2b)' : 'Mất lưới khi cháy (chỉ PCCC)', src, g.cases.FIRE, g.totalKva, (g.governing === 'FIRE' ? 'MPĐ — QUYẾT ĐỊNH cỡ MPĐ' : 'MPĐ') + tkNote(g.designKva?.FIRE))
+    );
+  }
+  return out;
 }
 function drawTableDataRow(
   ctx: CanvasRenderingContext2D,
@@ -663,8 +666,7 @@ export async function buildPdfReportPages(
       { bold: true }
     );
     {
-      const genKva = subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0);
-      for (const row of transformerModeRows(tr, subCfg.transformer.kva, genKva)) {
+      for (const row of transformerModeRows(tr, subCfg.transformer.kva, subCalc.msbs.map((m) => m.generator))) {
         ensureSection1Space(30);
         y = drawTableDataRow(ctx, trCols, row, y, 30);
       }
@@ -1475,8 +1477,7 @@ async function renderProjectPdfVector(
       { bold: true }
     );
     {
-      const genKva = subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0);
-      for (const row of transformerModeRows(tr, subCfg.transformer.kva, genKva)) {
+      for (const row of transformerModeRows(tr, subCfg.transformer.kva, subCalc.msbs.map((m) => m.generator))) {
         ensureSection1Space(30);
         y = drawPdfTableDataRow(doc, trCols, row, y, 30);
       }

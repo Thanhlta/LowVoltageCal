@@ -27,7 +27,7 @@ import {
 } from '../data/standards';
 import { selectSpd } from './spd';
 import { mccbLetThroughI2t } from '../data/letThrough';
-import { OPERATING_MODES, computeLoadActivity, loadActiveIn } from './operatingModes';
+import { OPERATING_MODES, computeLoadActivity, computeLoadRoles, loadActiveIn } from './operatingModes';
 import {
   BreakerBrand,
   BreakerCurve,
@@ -217,31 +217,36 @@ function aggregateLoads(
     const on = !isActive || isActive(node.id) ? 1 : 0;
     const eff = Math.max(0.5, Math.min(1, node.efficiency || 1));
     const cosPhi = Math.max(0.4, Math.min(0.999, node.cosPhi || 0.85));
-    const ksd = Math.max(0.1, Math.min(1.2, node.demandFactor || 1));
+    const ksd = loadKsd(node);
     const pInput = node.ratedPowerKw / eff;
     const activeKw = pInput * ksd * on;
     const tanPhi = Math.sqrt(1 - cosPhi * cosPhi) / cosPhi;
     const reactiveKvar = activeKw * tanPhi;
     const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
+    // Ksd = 0 (thiết bị dự phòng, VD bơm PCCC dự phòng): không cộng vào tủ cấp nguồn,
+    // nhưng CB / cáp riêng của lộ vẫn chọn theo công suất đầy đủ khi thiết bị chạy thay thế
+    const ownKva = ksd === 0 ? (pInput * on) / cosPhi : apparentKva;
 
     // Kat chỉ dùng khi chọn CB (In ≥ Kat × Ib), không nhân vào Ib (IEC 60364-4-43: Ib ≤ In ≤ Iz)
     const sf = getNodeSafetyFactor(node);
     const is1P = node.phase !== '3P';
     const designCurrentA = is1P
-      ? (apparentKva * 1000) / settings.voltagePhaseV
-      : (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
+      ? (ownKva * 1000) / settings.voltagePhaseV
+      : (ownKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
 
+    // Dòng pha cộng lên tủ: theo tải tính toán (thiết bị dự phòng Ksd = 0 không góp)
+    const phaseI = ksd === 0 ? 0 : designCurrentA;
     const phaseCurrentsA = { L1: 0, L2: 0, L3: 0 };
     if (node.phase === '3P') {
-      phaseCurrentsA.L1 = designCurrentA;
-      phaseCurrentsA.L2 = designCurrentA;
-      phaseCurrentsA.L3 = designCurrentA;
+      phaseCurrentsA.L1 = phaseI;
+      phaseCurrentsA.L2 = phaseI;
+      phaseCurrentsA.L3 = phaseI;
     } else if (node.phase === '1P_L1') {
-      phaseCurrentsA.L1 = designCurrentA;
+      phaseCurrentsA.L1 = phaseI;
     } else if (node.phase === '1P_L2') {
-      phaseCurrentsA.L2 = designCurrentA;
+      phaseCurrentsA.L2 = phaseI;
     } else {
-      phaseCurrentsA.L3 = designCurrentA;
+      phaseCurrentsA.L3 = phaseI;
     }
 
     const res: AggregatedLoad = {
@@ -1670,6 +1675,10 @@ function computeGeneratorForMsb(params: {
   aggMap: Record<string, AggregatedLoad>;
   /** Tổng hợp tải theo chế độ vận hành — MPĐ chọn theo chế độ Mất lưới */
   aggByMode: Record<OperatingMode, Record<string, AggregatedLoad>>;
+  /** Tải PCCC trong chế độ Cháy (không nhân dự phòng phát triển) */
+  pcccAgg: Record<string, AggregatedLoad>;
+  /** Dự phòng phát triển (0.2 = 20%) áp cho tải không phải PCCC */
+  devReserve: number;
   pBefore: number;
   qBefore: number;
   uLine: number;
@@ -1689,6 +1698,8 @@ function computeGeneratorForMsb(params: {
     rootMsb,
     aggMap,
     aggByMode,
+    pcccAgg,
+    devReserve,
     pBefore,
     qBefore,
     uLine,
@@ -1703,19 +1714,33 @@ function computeGeneratorForMsb(params: {
     msbCode,
   } = params;
 
-  // Tải chạy trên MPĐ = chế độ MẤT LƯỚI (tải ưu tiên + tải PCCC + tải luôn hoạt động)
-  const gridLoss = (node: DistributionNode): { pKw: number; qKvar: number } => {
-    const a = aggByMode.GRID_LOSS[node.id];
+  // MPĐ chọn theo trường hợp nặng hơn giữa 2 kịch bản (khi cháy chỉ tải PCCC hoạt động):
+  //  TH1 — Mất lưới, KHÔNG cháy: "Toàn bộ tải" → mọi tải trừ PCCC (= tải chế độ Bình thường);
+  //        "Chỉ tải ưu tiên" → tải ưu tiên + luôn hoạt động (chế độ Mất lưới).
+  //  TH2 — Mất lưới KHI CHÁY: chỉ tải PCCC + luôn hoạt động (chế độ Cháy).
+  // Tủ bù cắt khi chạy MPĐ → dùng Q trước bù.
+  const allLoads = genConfig.operationMode !== 'PRIORITY_ONLY';
+  const case1Mode: OperatingMode = allLoads ? 'NORMAL' : 'GRID_LOSS';
+  const loadOf = (mode: OperatingMode, node: DistributionNode): { pKw: number; qKvar: number } => {
+    const a = aggByMode[mode][node.id];
     return { pKw: a?.activeKw ?? 0, qKvar: a?.reactiveKvar ?? 0 };
   };
+  /** Nhánh có tải phải chạy MPĐ (TH1 hoặc TH2) */
+  const gridLoss = (node: DistributionNode): { pKw: number; qKvar: number } => {
+    const a = loadOf('GRID_LOSS', node);
+    const b = loadOf('FIRE', node);
+    return { pKw: a.pKw + b.pKw, qKvar: a.qKvar + b.qKvar };
+  };
+  const mkCase = (pKw: number, qKvar: number): ModeLoad => {
+    const s = Math.sqrt(pKw * pKw + qKvar * qKvar);
+    return { pKw, qKvar, sKva: s, cosPhi: s > 0.001 ? Math.min(0.999, pKw / s) : 1 };
+  };
 
-  let reqKw = pBefore;
-  let reqQ = qBefore;
-  if (genConfig.operationMode === 'PRIORITY_ONLY') {
-    const prio = gridLoss(rootMsb);
-    reqKw = prio.pKw;
-    reqQ = prio.qKvar;
-  }
+  let case1 = mkCase(loadOf(case1Mode, rootMsb).pKw, loadOf(case1Mode, rootMsb).qKvar);
+  let case2 = mkCase(loadOf('FIRE', rootMsb).pKw, loadOf('FIRE', rootMsb).qKvar);
+  void pBefore;
+  void qBefore;
+
   // Tách thanh cái (theo bản vẽ mẫu SLD): phân đoạn ƯU TIÊN có ACB MBA + ACB MPĐ + các lộ được tích ưu tiên;
   // phân đoạn KHÔNG ưu tiên nối qua ACB liên lạc. MPĐ cấp TOÀN BỘ phân đoạn ưu tiên.
   const splitBus = genConfig.enabled && genConfig.priorityBusSplit === true;
@@ -1726,24 +1751,42 @@ function computeGeneratorForMsb(params: {
   let nonPrioSecKw = 0;
   let nonPrioSecQ = 0;
   if (splitBus) {
+    let c1Kw = 0, c1Q = 0, c2Kw = 0, c2Q = 0;
     for (const ch of rootMsb.children) {
       if (isPriorityNode(ch)) {
-        const a = aggByMode.GRID_LOSS[ch.id];
         priorityLines.push(ch);
-        prioSecKw += a?.activeKw ?? 0;
-        prioSecQ += a?.reactiveKvar ?? 0;
+        const a1 = loadOf('GRID_LOSS', ch);
+        const a2 = loadOf('FIRE', ch);
+        c1Kw += a1.pKw;
+        c1Q += a1.qKvar;
+        c2Kw += a2.pKw;
+        c2Q += a2.qKvar;
       } else {
         const a = aggMap[ch.id];
         nonPrioSecKw += a?.activeKw ?? 0;
         nonPrioSecQ += a?.reactiveKvar ?? 0;
       }
     }
-    prioSecKw *= msbKdtForSplit;
-    prioSecQ *= msbKdtForSplit;
+    case1 = mkCase(c1Kw * msbKdtForSplit, c1Q * msbKdtForSplit);
+    case2 = mkCase(c2Kw * msbKdtForSplit, c2Q * msbKdtForSplit);
     nonPrioSecKw *= msbKdtForSplit;
     nonPrioSecQ *= msbKdtForSplit;
-    reqKw = prioSecKw;
-    reqQ = prioSecQ;
+  }
+  // Dự phòng phát triển: nhân cho tải không phải PCCC (tải PCCC giữ nguyên — bảng V5)
+  const pc = pcccAgg[rootMsb.id];
+  const pcP = Math.min(case2.pKw, pc?.activeKw ?? 0);
+  const pcQ = Math.min(case2.qKvar, pc?.reactiveKvar ?? 0);
+  const kRes = 1 + devReserve;
+  const design1 = mkCase(case1.pKw * kRes, case1.qKvar * kRes);
+  const design2 = mkCase((case2.pKw - pcP) * kRes + pcP, (case2.qKvar - pcQ) * kRes + pcQ);
+  const governingCase: 'GRID_LOSS' | 'FIRE' = design2.sKva > design1.sKva + 1e-9 ? 'FIRE' : 'GRID_LOSS';
+  const govCase = governingCase === 'FIRE' ? design2 : design1;
+  const actualGovKva = (governingCase === 'FIRE' ? case2 : case1).sKva;
+  const reqKw = govCase.pKw;
+  const reqQ = govCase.qKvar;
+  if (splitBus) {
+    prioSecKw = reqKw;
+    prioSecQ = reqQ;
   }
   const reqKva = Math.sqrt(reqKw * reqKw + reqQ * reqQ);
   const reqCosPhi = reqKva > 0.001 ? Math.min(0.999, reqKw / reqKva) : 0.85;
@@ -1767,7 +1810,8 @@ function computeGeneratorForMsb(params: {
 
   const ratedCurrentPerUnitA = (chosenUnitKva * 1000) / (Math.sqrt(3) * uLine);
   const totalRatedCurrentA = unitCount * ratedCurrentPerUnitA;
-  const genLoadingPercent = totalGenKva > 0 ? (reqKva / totalGenKva) * 100 : 0;
+  // % mang tải theo tải thực (chưa gồm dự phòng phát triển)
+  const genLoadingPercent = totalGenKva > 0 ? (actualGovKva / totalGenKva) * 100 : 0;
 
   const ik3PerUnitKa = (1.05 * ratedCurrentPerUnitA) / ((xdPrime / 100) * 1000);
   const ik3TotalKa = unitCount * ik3PerUnitKa;
@@ -2117,6 +2161,10 @@ function computeGeneratorForMsb(params: {
     busCoupler,
     atsLabel,
     recommendedUnitKva,
+    caseLoads: { GRID_LOSS: case1, FIRE: case2 },
+    governingCase,
+    designCaseKva: { GRID_LOSS: Number(design1.sKva.toFixed(2)), FIRE: Number(design2.sKva.toFixed(2)) },
+    devReservePercent: Math.round(devReserve * 100),
     status: genStatus,
     issues: genIssues,
   };
@@ -2127,7 +2175,7 @@ function computeGeneratorForMsb(params: {
  */
 /** Nút cấp từ máy phát khi mất lưới: vai trò ưu tiên / PCCC / luôn hoạt động (engine/operatingModes.ts) */
 export function isPriorityNode(node: DistributionNode): boolean {
-  return loadActiveIn(node, 'GRID_LOSS');
+  return loadActiveIn(node, 'GRID_LOSS') || loadActiveIn(node, 'FIRE');
 }
 
 /**
@@ -2255,24 +2303,33 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     const subModes = Object.fromEntries(
       OPERATING_MODES.map((m) => [m, { p: 0, qB: 0, qA: 0 }])
     ) as Record<OperatingMode, { p: number; qB: number; qA: number }>;
+    // Phần tải PCCC trong chế độ Cháy (không nhân dự phòng phát triển)
+    const subPccc = { p: 0, q: 0 };
 
+    const modeOpts = { fireKeepsEssential: settings.fireScenario === 'KEEP_ESSENTIAL' };
+    const devReserve = Math.max(0, Math.min(1, (settings.developmentReservePercent ?? 0) / 100));
     for (const msbUnit of msbList) {
       totalMsbCount++;
       const rootMsb = msbUnit.rootMsb;
       // Tổng hợp phụ tải theo từng CHẾ ĐỘ VẬN HÀNH (Bình thường / Cháy / Mất lưới — engine/operatingModes.ts).
       // Mỗi lộ lấy chế độ có S lớn nhất (bao) để chọn CB, cáp, sụt áp.
-      const activity = computeLoadActivity(rootMsb);
+      const activity = computeLoadActivity(rootMsb, modeOpts);
       const aggByMode = {} as Record<OperatingMode, Record<string, AggregatedLoad>>;
       for (const m of OPERATING_MODES) {
         aggByMode[m] = {};
         aggregateLoads(rootMsb, settings, aggByMode[m], (id) => activity.get(id)?.[m] ?? true);
       }
+      // Riêng tải PCCC trong chế độ Cháy — không nhân dự phòng phát triển
+      const loadRoles = computeLoadRoles(rootMsb);
+      const pcccAgg: Record<string, AggregatedLoad> = {};
+      aggregateLoads(rootMsb, settings, pcccAgg, (id) => loadRoles.get(id) === 'FIRE' && (activity.get(id)?.FIRE ?? false));
       const aggMap: Record<string, AggregatedLoad> = {};
       const governingModeById: Record<string, OperatingMode> = {};
       for (const id of Object.keys(aggByMode.NORMAL)) {
         let gov: OperatingMode = 'NORMAL';
         for (const m of OPERATING_MODES) {
-          if (aggByMode[m][id].apparentKva > aggByMode[gov][id].apparentKva + 1e-9) gov = m;
+          // So theo dòng (∝ S; riêng tải Ksd = 0 có dòng lộ riêng dù S cộng lên tủ = 0)
+          if (aggByMode[m][id].designCurrentA > aggByMode[gov][id].designCurrentA + 1e-9) gov = m;
         }
         aggMap[id] = aggByMode[gov][id];
         governingModeById[id] = gov;
@@ -2451,6 +2508,23 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         autoSelect: true,
       };
 
+      // Ksd (phụ tải) / Kdt (tủ) đã áp dụng — để bảng xuất giải thích Pđặt → Ptt
+      const stampK = (n: DistributionNode) => {
+        const r = msbNodesById[n.id];
+        if (r) {
+          if (n.kind === 'LOAD') {
+            r.kFactor = Number(loadKsd(n).toFixed(2));
+            r.kFactorKind = 'Ksd';
+            r.efficiency = Number(Math.max(0.5, Math.min(1, n.efficiency || 1)).toFixed(2));
+          } else {
+            r.kFactor = Number(clampPanelKdt(n.demandFactor).toFixed(2));
+            r.kFactorKind = 'Kdt';
+          }
+        }
+        n.children.forEach(stampK);
+      };
+      stampK(rootMsb);
+
       // Ghi chế độ vận hành quyết định cho từng lộ
       for (const [id, res] of Object.entries(msbNodesById)) {
         if (!aggByMode.NORMAL[id]) continue;
@@ -2470,6 +2544,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         rootMsb,
         aggMap,
         aggByMode,
+        pcccAgg,
+        devReserve,
         pBefore,
         qBefore,
         uLine,
@@ -2655,6 +2731,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         subModes[m].qB += msbModeLoads[m].qBeforeKvar;
         subModes[m].qA += msbModeLoads[m].qKvar;
       }
+      subPccc.p += pcccAgg[rootMsb.id]?.activeKw ?? 0;
+      subPccc.q += pcccAgg[rootMsb.id]?.reactiveKvar ?? 0;
 
       totalCapacitorKvar += capCalc.enabled ? capCalc.installedKvar : 0;
       if (genCalc.enabled) {
@@ -2700,9 +2778,19 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     const efficiencyPercent =
       subBeforeKw > 0 ? (subBeforeKw / (subBeforeKw + totalLossesKw)) * 100 : 100;
 
+    // S thiết kế = tải thực × (1 + dự phòng phát triển); tải PCCC (chế độ Cháy) không nhân dự phòng
+    const kRes = 1 + devReserve;
+    const designNormalKva = sOf(subModes.NORMAL) * kRes;
+    const fpP = Math.min(subModes.FIRE.p, subPccc.p);
+    const fpQ = Math.min(subModes.FIRE.qA, subPccc.q);
+    const designFireKva = Math.hypot((subModes.FIRE.p - fpP) * kRes + fpP, (subModes.FIRE.qA - fpQ) * kRes + fpQ);
+    const designTrKva = Math.max(designNormalKva, designFireKva);
     const trCatalog = TRANSFORMER_CATALOG[tr.type];
+    // Có dự phòng phát triển: MBA ≥ S thiết kế (bảng V5). Không có: tải ≤ 85%.
     const recTrSpec =
-      trCatalog.find((c) => (subAfterKva / c.kva) * 100 <= 85) ||
+      (devReserve > 0
+        ? trCatalog.find((c) => c.kva >= designTrKva - 1e-6)
+        : trCatalog.find((c) => (subAfterKva / c.kva) * 100 <= 85)) ||
       trCatalog[trCatalog.length - 1];
 
     const hasDisabledCap = msbList.some((m) => !m.capacitor.enabled);
@@ -2739,6 +2827,17 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         secondaryAction:
           recTrSpec.kva > tr.kva && hasDisabledCap
             ? { label: 'Bật Tủ bù giảm kVA', kind: 'ENABLE_CAPACITOR' }
+            : undefined,
+      });
+    } else if (devReserve > 0 && designTrKva > tr.kva + 1e-6) {
+      subTrIssues.push({
+        code: 'TR_HIGH_LOAD',
+        severity: 'WARNING',
+        message: `${sub.code}: MBA ${tr.kva}kVA chưa đủ dự phòng phát triển ${Math.round(devReserve * 100)}% (S thiết kế ${designTrKva.toFixed(1)} kVA).`,
+        recommendation: `Nâng MBA lên ${recTrSpec.kva}kVA hoặc giảm % dự phòng phát triển trong cài đặt dự án.`,
+        action:
+          recTrSpec.kva > tr.kva
+            ? { label: `Nâng MBA → ${recTrSpec.kva}kVA`, kind: 'SET_TRANSFORMER_KVA', valueNum: recTrSpec.kva }
             : undefined,
       });
     } else if (subAfterKva > 0 && loadingPercentAfter < 50 && recTrSpec.kva < tr.kva) {
@@ -2792,6 +2891,9 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       efficiencyPercent: Number(efficiencyPercent.toFixed(2)),
       modeLoads: trModeLoads,
       governingMode: trGoverningMode,
+      designKva: Number(designTrKva.toFixed(2)),
+      devReservePercent: Math.round(devReserve * 100),
+      fireKeepsEssential: modeOpts.fireKeepsEssential,
       feederResult: primaryFeeder,
       status: trStatus,
       issues: subTrIssues,
@@ -2876,4 +2978,12 @@ export function calculateSystem(project: Project): SystemCalculationResult {
 export function lookupTransformerSpec(type: 'OIL' | 'DRY', kva: number) {
   const list = TRANSFORMER_CATALOG[type];
   return list.find((item) => item.kva === kva) || list[0];
+}
+
+/** Ksd của phụ tải: 0 = thiết bị dự phòng (không cộng vào tủ), còn lại 0.1–1.2; trống → 1 */
+export function loadKsd(node: { demandFactor?: number }): number {
+  const k = node.demandFactor;
+  if (typeof k !== 'number' || !Number.isFinite(k)) return 1;
+  if (k <= 0) return 0;
+  return Math.max(0.1, Math.min(1.2, k));
 }

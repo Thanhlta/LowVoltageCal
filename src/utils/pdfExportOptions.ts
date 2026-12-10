@@ -114,6 +114,7 @@ export const SCHEDULE_COLUMN_DEFS: ScheduleColumnDef[] = [
   { key: 'code', label: 'Mã lộ', width: 115, align: 'left', mono: true, value: (r) => r.code },
   { key: 'name', label: 'Tên tủ / Phụ tải', width: 330, align: 'left', value: (r) => r.name },
   { key: 'installedKw', label: 'Pđặt (kW)', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => r.installedKw.toFixed(1) },
+  { key: 'kFactor', label: 'Ksd / Kdt', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => (r.kFactor !== undefined ? `${r.kFactorKind ?? ''} ${r.kFactor.toFixed(2)}` : '—') },
   { key: 'activeKw', label: 'Ptt (kW)', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => r.activePowerKw.toFixed(1) },
   { key: 'ib', label: 'Ib (A)', width: 105, align: 'right', mono: true, layer: 'power', value: (r) => r.designCurrentA.toFixed(1) },
   { key: 'cable', label: 'Cáp & Ống/Thang cáp', width: 335, align: 'left', mono: true, layer: 'cable', value: (r) => `${r.cableLabel} · ${r.raceway.shortLabel}` },

@@ -348,6 +348,13 @@ export interface ProjectSettings {
   lpsClass?: LpsClass;
   /** Tính chọn cuộn cắt Shunt Trip theo tín hiệu báo cháy (mặc định bật) */
   fireShuntTripEnabled?: boolean;
+  /** Dự phòng phát triển phụ tải (%) khi chọn MBA và MPĐ (VD 20%). Không áp cho tải PCCC */
+  developmentReservePercent?: number;
+  /**
+   * Kịch bản cháy: PCCC_ONLY = chỉ tải PCCC (+ luôn hoạt động) chạy;
+   * KEEP_ESSENTIAL = cắt HVAC, tải ưu tiên khác vẫn chạy (KB2b bảng phụ tải V5)
+   */
+  fireScenario?: 'PCCC_ONLY' | 'KEEP_ESSENTIAL';
 }
 
 export interface Project {
@@ -424,6 +431,11 @@ export interface CalculatedNodeResult {
   msbCode: string;
   /** Công suất đặt tổng hợp (kW) */
   installedKw: number;
+  /** Hệ số đã áp dụng: Ksd (phụ tải) hoặc Kdt (tủ) */
+  kFactor?: number;
+  kFactorKind?: 'Ksd' | 'Kdt';
+  /** Hiệu suất η của phụ tải (Pđặt / η) */
+  efficiency?: number;
   /** Công suất tính toán trước bù (kW, kVAr, kVA) */
   activePowerKw: number;
   reactivePowerKvar: number;
@@ -553,6 +565,11 @@ export interface TransformerCalculation {
   modeLoads?: Record<OperatingMode, ModeLoad>;
   /** Chế độ quyết định cỡ MBA (NORMAL hoặc FIRE) */
   governingMode?: OperatingMode;
+  /** S thiết kế chọn MBA (đã nhân dự phòng phát triển, trừ tải PCCC) */
+  designKva?: number;
+  devReservePercent?: number;
+  /** Kịch bản cháy KB2b (cắt HVAC, giữ tải ưu tiên khác) */
+  fireKeepsEssential?: boolean;
   cosPhiAfter: number;
   loadingPercentAfter: number;
   /** Tổn thất MBA tại tải hiện tại (kW) */
@@ -581,6 +598,13 @@ export interface CapacitorCalculation {
 }
 
 export interface GeneratorCalculation {
+  /** Tải MPĐ theo 2 kịch bản: GRID_LOSS = mất lưới không cháy; FIRE = mất lưới khi cháy (chỉ PCCC) */
+  caseLoads?: Record<'GRID_LOSS' | 'FIRE', ModeLoad>;
+  /** Kịch bản quyết định công suất MPĐ */
+  governingCase?: 'GRID_LOSS' | 'FIRE';
+  /** S thiết kế từng kịch bản (đã nhân dự phòng phát triển cho tải không phải PCCC) */
+  designCaseKva?: Record<'GRID_LOSS' | 'FIRE', number>;
+  devReservePercent?: number;
   enabled: boolean;
   unitCount: number;
   requiresSyncPanel: boolean;

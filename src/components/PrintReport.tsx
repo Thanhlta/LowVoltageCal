@@ -129,11 +129,11 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                         <ModeLoadTable
                           modeLoads={tr.modeLoads}
                           transformerKva={subCfg.transformer.kva}
-                          generatorKva={
-                            subCalc.msbs.reduce((s, m) => s + (m.generator.enabled ? m.generator.totalGenKva : 0), 0) ||
-                            undefined
-                          }
+                          generators={subCalc.msbs.map((m) => m.generator)}
                           governingMode={tr.governingMode}
+                          transformerDesignKva={tr.designKva}
+                          reservePercent={tr.devReservePercent}
+                          fireKeepsEssential={tr.fireKeepsEssential}
                         />
                       </td>
                     </tr>
@@ -333,6 +333,7 @@ export function PrintReport({ project, calc }: PrintReportProps) {
               <th className="border border-slate-600 p-1 text-left">Mã</th>
               <th className="border border-slate-600 p-1 text-left">Tên tủ / Phụ tải</th>
               <th className="border border-slate-600 p-1 text-right">Pđặt (kW)</th>
+              <th className="border border-slate-600 p-1 text-right">Ksd / Kdt</th>
               <th className="border border-slate-600 p-1 text-right">Ptt (kW)</th>
               <th className="border border-slate-600 p-1 text-right">Ib (A)</th>
               <th className="border border-slate-600 p-1 text-left">Cáp chọn</th>
@@ -361,6 +362,9 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                 </td>
                 <td className="border border-slate-300 p-1 text-right font-mono">
                   {row.installedKw.toFixed(1)}
+                </td>
+                <td className="border border-slate-300 p-1 text-right font-mono">
+                  {row.kFactor !== undefined ? `${row.kFactorKind ?? ''} ${row.kFactor.toFixed(2)}` : '—'}
                 </td>
                 <td className="border border-slate-300 p-1 text-right font-mono">
                   {row.activePowerKw.toFixed(1)}
