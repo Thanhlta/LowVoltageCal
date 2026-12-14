@@ -11,12 +11,14 @@ import {
   InsulationType,
   LoadCategory,
   LoadModeRole,
+  MotorStarter,
   PhaseConfig,
   Project,
   SystemCalculationResult,
 } from '../types/electrical';
 import { ensureProjectSubstations } from './treeHelpers';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
+import { isStarterEligible, parseMotorStarter } from './motorStarter';
 
 /** Màu nền dòng được cấp từ máy phát trong bảng tính Excel */
 export const GEN_FED_PANEL_FILL = 'FFFED7AA';
@@ -165,6 +167,14 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     description:
       'Vai trò của tải trong 3 chế độ Bình thường / Cháy / Mất lưới. Thường: chỉ chạy Bình thường. Ưu tiên: Bình thường + Mất lưới (MPĐ). PCCC: Cháy + Mất lưới. Luôn chạy: cả 3 chế độ (tủ báo cháy, chiếu sáng sự cố). Để trống → tự nhận theo Nhóm tải và cột Tải ưu tiên; ghi ở tủ DB → các tải bên trong kế thừa',
   },
+  {
+    key: 'starter',
+    header: 'Khởi động',
+    required: false,
+    example: 'DOL, S/D, VFD, SS, TPR hoặc để trống',
+    description:
+      'Bộ khởi động vẽ dưới CB trong sơ đồ nguyên lý: DOL trực tiếp, S/D sao–tam giác, VFD biến tần, SS khởi động mềm, TPR điều khiển thyristor (gia nhiệt). Chỉ áp dụng cho phụ tải động cơ / máy sản xuất (nhóm MOTOR, FIRE_PUMP, SMOKE_FAN); nhóm khác bỏ qua',
+  },
 ];
 
 /** Ô "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (hoặc mã NORMAL / PRIORITY / FIRE / ALWAYS) */
@@ -220,6 +230,8 @@ export interface ParsedExcelRow {
   priorityLoad?: boolean;
   /** Cột "Chế độ vận hành" (để trống → tự nhận theo nhóm tải / cột ưu tiên) */
   modeRole?: LoadModeRole;
+  /** Cột "Khởi động" (chỉ giữ cho phụ tải động cơ / máy sản xuất) */
+  starter?: MotorStarter;
   warning?: string;
 }
 
@@ -347,6 +359,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     { key: 'safetyFactor', width: 16 },
     { key: 'priorityLoad', width: 14 },
     { key: 'modeRole', width: 15 },
+    { key: 'starter', width: 12 },
   ];
 
   // Row 1: Title Banner (TPL Red)
@@ -389,8 +402,8 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   const sampleRows = [
     ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.9, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2, ''],
     ['MDB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2, ''],
-    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25, ''],
-    ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25, ''],
+    ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25, '', '', 'VFD'],
+    ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25, '', '', 'S/D'],
     ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 1.0, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2, ''],
     ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25, ''],
     ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2, ''],
@@ -428,7 +441,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
       if (colIdx === 17) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
         if (val) cell.font = { ...cell.font, bold: true, color: { argb: 'FFB91C1C' } };
-      } else if (colIdx === 18) {
+      } else if (colIdx === 18 || colIdx === 19) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
         if (val === 'PCCC') cell.font = { ...cell.font, bold: true, color: { argb: 'FFB91C1C' } };
       } else if (colIdx >= 6 && colIdx <= 9) {
@@ -489,6 +502,11 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
       type: 'list',
       allowBlank: true,
       formulae: ['"Thường,Ưu tiên,PCCC,Luôn chạy"'],
+    };
+    ws.getCell(r, 20).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"DOL,S/D,VFD,SS,TPR"'],
     };
   }
 
@@ -837,6 +855,9 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     const modeRole = parseModeRole(
       pickField(raw, ['Chế độ vận hành', 'Chế độ', 'Vai trò', 'Operating mode', 'Mode'])
     );
+    const starter = parseMotorStarter(
+      pickField(raw, ['Khởi động', 'Kiểu khởi động', 'Bộ khởi động', 'Starter', 'Starting method'])
+    );
 
     let rowWarning: string | undefined;
     if (kind === 'LOAD' && ratedPowerKw <= 0) {
@@ -868,6 +889,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
       groupingCircuits,
       priorityLoad: priorityLoad || undefined,
       modeRole,
+      starter: kind === 'LOAD' && isStarterEligible({ kind: 'LOAD', category }) ? starter : undefined,
       warning: rowWarning,
     });
   });
@@ -1065,6 +1087,7 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
       children: [],
       ...(row.priorityLoad ? { priorityLoad: true } : {}),
       ...(row.modeRole ? { modeRole: row.modeRole } : {}),
+      ...(row.starter ? { starter: row.starter } : {}),
     };
     attach(row, loadNode);
   });

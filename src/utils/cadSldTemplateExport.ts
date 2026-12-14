@@ -26,6 +26,7 @@ import {
 import { BREAKER_BRAND_LABELS } from '../data/standards';
 import type {
   GeneratorConfig,
+  IncomerRelayMode,
   NodeKind,
   CalculatedNodeResult,
   DistributionNode,
@@ -45,6 +46,8 @@ import { clampPanelKdt } from '../engine/demandFactor';
 import { bmsMeterOf } from './bmsMeter';
 import { isPriorityFed, PRIORITY_CABLE_ACI } from './priorityStyle';
 import { isPriorityNode } from '../engine/calculator';
+import { MOTOR_STARTER_INFO, MOTOR_STARTERS, starterOf } from './motorStarter';
+import { IncomerRelay, resolveIncomerRelay } from './incomerRelay';
 
 // ---------------- Lớp theo bản vẽ mẫu ----------------
 export const TPL_LAYERS = {
@@ -98,6 +101,14 @@ const BUS_W = 4.6;
 const LABEL_COL_W = 206;
 const FIRST_COL_X = LABEL_COL_W + P / 2;
 const MAX_FEEDERS_PER_SHEET = 14;
+/** Tỷ lệ lộ dự phòng không gian vẽ cuối thanh cái tủ MDB/DB (theo bản vẽ mẫu: 20%) */
+const SPARE_SPACE_RATIO = 0.2;
+/** Đỉnh khung tủ nhánh có đầu vào (đủ chỗ cho đèn pha, đồng hồ, relay) */
+const SUB_INCOMER_ENC_TOP = 480;
+/** Đỉnh khung tủ MSB: trên hàng đèn báo pha + cầu chì 3x6A (y ≈ 445, chữ tới ≈ 470) */
+const MSB_ENC_TOP = 510;
+/** Ô bộ khởi động dưới CB lộ ra (dưới đường FIRE ALARM y = -123, trên biến dòng MCT) */
+const STARTER_BOX = { top: -133, bot: -158 };
 /** Các mốc dọc (thanh cái y = 0, trục y hướng lên) */
 const Y = {
   feederNo: 20,
@@ -319,6 +330,106 @@ function drawEarth(r: Recorder, x: number, y: number) {
   r.line(x - 4, y - 26, x + 4, y - 26, TPL_LAYERS.THIETBI);
 }
 
+/** Điểm nối (chấm tròn nhỏ) trên đường dây */
+function drawJunction(r: Recorder, x: number, y: number) {
+  r.circle(x, y, 2.2, TPL_LAYERS.THIETBI);
+}
+
+/** Cầu chì nằm ngang (chữ nhật) từ x1 → x2 tại cao độ y, chữ ghi phía trên */
+function drawFuseH(r: Recorder, x1: number, x2: number, y: number, label: string) {
+  r.rect(Math.min(x1, x2), y - 5, Math.max(x1, x2), y + 5, TPL_LAYERS.THIETBI);
+  r.text((x1 + x2) / 2, y + 9, 12, label, TPL_LAYERS.TEXT, { at: A.BottomCenter });
+}
+
+/** Đèn báo (vòng tròn có dấu chéo) */
+function drawLamp(r: Recorder, x: number, y: number, rad = 8) {
+  const L = TPL_LAYERS;
+  r.circle(x, y, rad, L.THIETBI);
+  const d = rad * 0.707;
+  r.line(x - d, y - d, x + d, y + d, L.THIETBI);
+  r.line(x - d, y + d, x + d, y - d, L.THIETBI);
+}
+
+/**
+ * Đèn báo pha R-Y-B lấy từ đường dây đầu vào qua cầu chì (theo bản vẽ mẫu).
+ * side = -1: vẽ sang trái, +1: sang phải. Trả về hoành độ đầu ra cầu chì (để lấy áp cho đồng hồ).
+ */
+function drawPhaseLamps(r: Recorder, x: number, y: number, side: 1 | -1, fuseLabel: string): number {
+  const L = TPL_LAYERS;
+  drawJunction(r, x, y);
+  r.line(x, y, x + side * 28, y, L.THIETBI);
+  drawFuseH(r, x + side * 28, x + side * 60, y, fuseLabel);
+  const lampXs = [92, 122, 152].map((d) => x + side * d);
+  r.line(x + side * 60, y, lampXs[2], y, L.THIETBI);
+  ['R', 'Y', 'B'].forEach((ph, i) => {
+    drawLamp(r, lampXs[i], y);
+    r.text(lampXs[i], y + 13, 12, ph, L.TEXT, { at: A.BottomCenter });
+  });
+  return x + side * 72;
+}
+
+/**
+ * Bảo vệ & đo lường đầu vào MSB (MBA hoặc MPĐ) theo bản vẽ mẫu: đèn báo pha qua cầu chì 3x6A,
+ * 4xPCT → relay EF/OC & UV/OV (áp qua cầu chì 3x6A), MCT → Power Meter (áp 0-500V qua cầu chì 3x6A).
+ * side: phía vẽ relay / đồng hồ (-1 trái, +1 phải); chữ biến dòng ghi phía đối diện.
+ */
+function drawMsbIncomerProtection(r: Recorder, x: number, inA: number, side: 1 | -1, mctCount: number) {
+  const L = TPL_LAYERS;
+  const s = side;
+  const opp = s < 0 ? A.MiddleLeft : A.MiddleRight;
+  // Đèn báo pha phía trên ACB
+  drawPhaseLamps(r, x, 445, s, '3x6A');
+  // 4xPCT → relay
+  drawCt(r, x - s * 4, 281, 13);
+  r.text(x - s * 54, 286, 12, '4xPCT', L.TEXT, { at: opp });
+  r.text(x - s * 54, 266, 12, `${inA}/5A`, L.TEXT, { at: opp });
+  r.rect(x + s * 52, 267, x + s * 129, 293, L.THIETBI);
+  r.text(x + s * 90.5, 280, 16, 'EF/OC', L.TEXT, { at: A.MiddleCenter });
+  r.rect(x + s * 142, 267, x + s * 220, 293, L.THIETBI);
+  r.text(x + s * 181, 280, 16, 'UV/OV', L.TEXT, { at: A.MiddleCenter });
+  r.line(x + s * 9, 281, x + s * 52, 281, L.THIETBI);
+  r.line(x + s * 129, 280, x + s * 142, 280, L.THIETBI);
+  // Áp cho relay UV/OV qua cầu chì 3x6A
+  drawJunction(r, x, 240);
+  r.line(x, 240, x + s * 28, 240, L.THIETBI);
+  drawFuseH(r, x + s * 28, x + s * 60, 240, '3x6A');
+  r.pline(
+    [
+      [x + s * 60, 240],
+      [x + s * 181, 240],
+      [x + s * 181, 267],
+    ],
+    L.THIETBI
+  );
+  // Áp cho Power Meter 0-500V qua cầu chì 3x6A
+  drawJunction(r, x, 180);
+  r.line(x, 180, x + s * 28, 180, L.THIETBI);
+  drawFuseH(r, x + s * 28, x + s * 60, 180, '3x6A');
+  r.text(x - s * 20, 180, 12, '0-500V', L.TEXT, { at: opp });
+  r.pline(
+    [
+      [x + s * 60, 180],
+      [x + s * 170, 180],
+      [x + s * 170, 105],
+    ],
+    L.THIETBI
+  );
+  // MCT → Power Meter
+  drawCt(r, x - s * 4, 124, 13);
+  r.text(x - s * 63, 128, 12, `${mctCount}xMCT`, L.TEXT, { at: opp });
+  r.text(x - s * 63, 108, 12, `${inA}/5A`, L.TEXT, { at: opp });
+  r.rect(x + s * 76, 58, x + s * 189, 105, L.THIETBI);
+  r.text(x + s * 132.5, 81.5, 12, 'Power Meter', L.TEXT, { at: A.MiddleCenter });
+  r.pline(
+    [
+      [x + s * 9, 124],
+      [x + s * 132.5, 124],
+      [x + s * 132.5, 105],
+    ],
+    L.THIETBI
+  );
+}
+
 /** Tách nhãn cáp: phần pha/trung tính và dây PE riêng như bản vẽ mẫu */
 export function splitCableLabel(
   cableLabel: string,
@@ -380,6 +491,8 @@ interface SheetContext {
   panelKind: NodeKind;
   /** Cấu hình MPĐ của MSB — tô đỏ chữ cáp lộ ưu tiên */
   gen?: GeneratorConfig;
+  /** Bảng dưới gọn (tủ MDB/DB): NAME / LOAD TYPE / một dòng "~xx kW" */
+  compact?: boolean;
 }
 
 function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetContext) {
@@ -418,7 +531,18 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
     r.line(x + 24.5, -63, x + 24.5, FIRE_ALARM_Y, L.FIRE);
   }
 
-  r.line(x, Y.cbBot - 3, x, Y.panelTop, L.DAY);
+  // Bộ khởi động (động cơ / máy sản xuất): ô DOL / S/D / VFD … ngay dưới CB, đường dây xuyên qua ô
+  const starter = col.kind === 'NODE' ? starterOf(col.node) : undefined;
+  if (starter) {
+    r.line(x, Y.cbBot - 3, x, STARTER_BOX.top, L.DAY);
+    r.rect(x - 22, STARTER_BOX.bot, x + 22, STARTER_BOX.top, L.THIETBI);
+    r.text(x, (STARTER_BOX.top + STARTER_BOX.bot) / 2, 13, MOTOR_STARTER_INFO[starter].tag, L.TEXT, {
+      at: A.MiddleCenter,
+    });
+    r.line(x, STARTER_BOX.bot, x, Y.panelTop, L.DAY);
+  } else {
+    r.line(x, Y.cbBot - 3, x, Y.panelTop, L.DAY);
+  }
 
   // Biến dòng & đồng hồ đa năng (ô tích "Đồng hồ đa năng MM → BMS" của từng lộ)
   const meter = bmsMeterOf(col.kind === 'NODE' ? col.node : undefined, ctx.panelKind, inA);
@@ -467,16 +591,23 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
     );
   }
 
-  // Ô bảng thông số (block "KHUNG MSB")
+  // Ô bảng thông số (block "KHUNG MSB"); tủ MDB/DB: bảng gọn một dòng công suất "~xx kW"
   const x1 = x - 69;
   const x2 = x + 68.5;
-  for (const [yt, yb] of [
-    [Y.tTop, Y.tName],
-    [Y.tName, Y.tLoad],
-    [Y.tLoad, Y.tCap],
-    [Y.tCap, Y.tDf],
-    [Y.tDf, Y.tBot],
-  ] as const) {
+  const rowsY = ctx.compact
+    ? ([
+        [Y.tTop, Y.tName],
+        [Y.tName, Y.tLoad],
+        [Y.tLoad, Y.tCap],
+      ] as const)
+    : ([
+        [Y.tTop, Y.tName],
+        [Y.tName, Y.tLoad],
+        [Y.tLoad, Y.tCap],
+        [Y.tCap, Y.tDf],
+        [Y.tDf, Y.tBot],
+      ] as const);
+  for (const [yt, yb] of rowsY) {
     r.rect(x1, yb, x2, yt, L.KHUNG);
   }
   let name = '';
@@ -492,9 +623,15 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
     name = col.node.code;
     loadType = col.node.name.toUpperCase();
     const v = demandRowValues(col.node, col.res);
-    capacity = fmt(v.capacityKw);
-    df = fmt(v.df);
-    demand = fmt(v.demandKw);
+    if (ctx.compact) {
+      // Phụ tải: công suất đặt; tủ nhánh: công suất tính toán (theo bản vẽ mẫu "~30KW")
+      const kw = col.node.kind === 'LOAD' ? v.capacityKw : v.demandKw;
+      capacity = kw === undefined ? '' : `~${fmt(kw, 1)}kW`;
+    } else {
+      capacity = fmt(v.capacityKw);
+      df = fmt(v.df);
+      demand = fmt(v.demandKw);
+    }
   }
   // Tên tủ / tên tải: tự xuống dòng + thu nhỏ chữ để nằm gọn trong ô (không tràn ra ngoài)
   const nameFit = fitCellText(name, 15, x2 - x1 - 10, Y.tTop - Y.tName - 8);
@@ -506,11 +643,12 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
     width: Y.tName - Y.tLoad - 10,
   });
   r.text(x, (Y.tLoad + Y.tCap) / 2, 15, capacity, L.TEXT, { at: A.MiddleCenter });
+  if (ctx.compact) return;
   r.text(x, (Y.tCap + Y.tDf) / 2, 15, df, L.TEXT, { at: A.MiddleCenter });
   r.text(x, (Y.tDf + Y.tBot) / 2, 15, demand, L.TEXT, { at: A.MiddleCenter });
 }
 
-function drawTableHeader(r: Recorder) {
+function drawTableHeader(r: Recorder, compact = false) {
   const L = TPL_LAYERS;
   const rows: [number, number, string, boolean][] = [
     [Y.tTop, Y.tName, 'NAME PANEL', false],
@@ -519,7 +657,7 @@ function drawTableHeader(r: Recorder) {
     [Y.tCap, Y.tDf, 'Demand factor (DF)', false],
     [Y.tDf, Y.tBot, 'Demand Capacity (kW)', false],
   ];
-  for (const [yt, yb, label, vertical] of rows) {
+  for (const [yt, yb, label, vertical] of compact ? rows.slice(0, 3) : rows) {
     r.rect(0, yb, LABEL_COL_W, yt, L.KHUNG);
     r.text(LABEL_COL_W / 2, (yt + yb) / 2, 15, label, L.TEXT, {
       at: A.MiddleCenter,
@@ -604,30 +742,13 @@ function drawTransformerIncomer(
     r.text(x - 12, 612, 12, cab.pe, L.TEXT, { at: A.MiddleRight });
   }
   drawAcb(r, x, `ACB.${index}`, feeder?.selectedBreakerInA ?? 0, feeder?.selectedBreakerIcuKa ?? 0);
-  // Bảo vệ & đo lường
+  // Cuộn cắt ST của ACB MBA (theo bản vẽ mẫu)
+  r.rect(x - 54, 349, x - 28, 369, L.THIETBI);
+  r.text(x - 41, 359, 10, 'ST', L.THIETBI, { at: A.MiddleCenter });
+  r.line(x - 28, 359, x - 3, 359, L.THIETBI);
+  // Bảo vệ & đo lường: đèn pha, relay UV/OV – EF/OC, Power Meter (phía trái)
   const inA = feeder?.selectedBreakerInA ?? 0;
-  drawCt(r, x + 4, 281, 13);
-  r.text(x + 54, 286, 12, '4xPCT', L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 54, 266, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
-  r.rect(x - 220, 267, x - 142, 293, L.THIETBI);
-  r.text(x - 181, 280, 16, 'UV/OV', L.TEXT, { at: A.MiddleCenter });
-  r.rect(x - 129, 267, x - 52, 293, L.THIETBI);
-  r.text(x - 90.5, 280, 16, 'EF/OC', L.TEXT, { at: A.MiddleCenter });
-  r.line(x - 9, 281, x - 52, 281, L.THIETBI);
-  r.line(x - 129, 280, x - 142, 280, L.THIETBI);
-  drawCt(r, x + 4, 124, 13);
-  r.text(x + 63, 128, 12, '5xMCT', L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 63, 108, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
-  r.rect(x - 189, 58, x - 76, 105, L.THIETBI);
-  r.text(x - 132.5, 81.5, 12, 'Power Meter', L.TEXT, { at: A.MiddleCenter });
-  r.pline(
-    [
-      [x - 9, 124],
-      [x - 132.5, 124],
-      [x - 132.5, 105],
-    ],
-    L.THIETBI
-  );
+  drawMsbIncomerProtection(r, x, inA, -1, 5);
   r.pline(
     [
       [x, 334],
@@ -669,8 +790,7 @@ function drawGeneratorIncomer(
     { at: A.MiddleCenter }
   );
   r.circle(x, 790, 36, L.THIETBI);
-  r.text(x, 798, 21, 'G', L.TEXT, { at: A.MiddleCenter });
-  r.text(x, 776, 15, '~', L.TEXT, { at: A.MiddleCenter });
+  r.text(x, 790, 17, 'GENS', L.TEXT, { at: A.MiddleCenter });
   r.line(x, 754, x, 383, L.CABLE);
   const cableLabel = gen.requiresSyncPanel ? gen.syncCableLabel : gen.unitCableLabel;
   const cableRes = gen.requiresSyncPanel ? gen.syncCable : gen.unitCable;
@@ -681,9 +801,8 @@ function drawGeneratorIncomer(
   const inA = gen.interlockGenBreakerInA;
   const genType = gen.interlockGenBreakerType === 'ACB' ? 'ACB' : 'MCCB';
   drawAcb(r, x, `${genType}.${index}`, inA, gen.interlockGenBreakerIcuKa, genType);
-  drawCt(r, x + 4, 281, 13);
-  r.text(x + 54, 286, 12, '4xPCT', L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 54, 266, 12, `${inA}/5A`, L.TEXT, { at: A.MiddleLeft });
+  // Bảo vệ & đo lường giống phía MBA, vẽ sang phải (theo bản vẽ mẫu)
+  drawMsbIncomerProtection(r, x, inA, 1, 3);
   r.pline(
     [
       [x, 334],
@@ -885,6 +1004,8 @@ interface PanelJob {
   isMsb: boolean;
   parentCode?: string;
   feederNoInParent?: number;
+  /** Điện áp dây hệ thống (V) — ghi dưới tên tủ */
+  lineV: number;
 }
 
 function collectPanelJobs(
@@ -912,6 +1033,7 @@ function collectPanelJobs(
           isMsb: node.id === msbUnit.rootMsb.id,
           parentCode: parent?.code,
           feederNoInParent: parent ? parent.children.indexOf(node) + 1 : undefined,
+          lineV: project.settings.voltageLineV || 380,
         });
         for (const ch of node.children) if (ch.kind !== 'LOAD') visit(ch, node);
       };
@@ -919,6 +1041,167 @@ function collectPanelJobs(
     }
   }
   return jobs;
+}
+
+/**
+ * Kiểu đo lường / bảo vệ đầu vào tủ nhánh (bảng quy tắc đã thống nhất):
+ *  - Tủ MDB hoặc CB tổng là ACB: đèn pha + MCT → MM + relay OC/EF – OV/UV/PF (qua PCT).
+ *  - Tủ DB / DB-MCC, CB tổng MCCB: đèn pha + Vôn kế (VS) + Ampe kế (AS qua MCT), không relay.
+ * Relay có thể chọn tay ở từng tủ (node.incomerRelay): không dùng / ELR qua ZCT / OC/EF qua PCT.
+ */
+export function subIncomerStyle(
+  panelKind: NodeKind,
+  breakerType: string,
+  relayMode?: IncomerRelayMode
+): { meter: 'MM' | 'VA'; relay: IncomerRelay } {
+  const big = panelKind === 'MDB' || breakerType === 'ACB';
+  return { meter: big ? 'MM' : 'VA', relay: resolveIncomerRelay(panelKind, breakerType, relayMode) };
+}
+
+/** Công tắc chọn (VS/AS): vòng tròn nhỏ có gạch chéo */
+function drawSelector(r: Recorder, x: number, y: number, label: string) {
+  const L = TPL_LAYERS;
+  r.circle(x, y, 5, L.THIETBI);
+  r.line(x - 6, y - 6, x + 6, y + 6, L.THIETBI);
+  r.text(x, y + 8, 9, label, L.TEXT, { at: A.BottomCenter });
+}
+
+/**
+ * Đầu vào tủ nhánh theo bản vẽ mẫu (MDB-F1 / F1-OSD-MAU-01A): mũi tên "FROM …", cáp, đèn báo pha qua
+ * cầu chì, MCT + đồng hồ (MM hoặc V/A), CB tổng (ACB kèm relay qua PCT), SPD qua MCCB cạnh CB tổng.
+ * Trả về hoành độ mép phải lớn nhất của phần vẽ (để nới khung tủ).
+ */
+function drawSubPanelIncomer(r: Recorder, x: number, job: PanelJob, spd: CalculatedNodeResult['spd']): number {
+  const L = TPL_LAYERS;
+  const { panel, res } = job;
+  const from = `FROM ${job.parentCode ?? ''}${job.feederNoInParent ? ` (LỘ ${job.feederNoInParent})` : ''}`;
+  r.text(x, 830, 17, from, L.TEXT, { at: A.BottomCenter });
+  r.solid(
+    [
+      [x - 9, 822],
+      [x + 9, 822],
+      [x, 798],
+    ],
+    L.EQUIP
+  );
+  r.line(x, 798, x, 333, L.CABLE);
+  let rightMost = x + 170;
+  if (!res) return rightMost;
+  const type = breakerTypeText(res);
+  const inA = res.selectedBreakerInA;
+  const style = subIncomerStyle(panel.kind, type, panel.incomerRelay);
+  const cab = splitCableLabel(res.cableLabel, res.peSectionMm2, panel.cable?.lengthM);
+  r.text(x - 57, 650, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90 });
+  r.text(x - 29, 650, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90 });
+
+  // Đèn báo pha R-Y-B qua cầu chì
+  const fuseOut = drawPhaseLamps(r, x, 445, 1, 'Fuse');
+  drawJunction(r, fuseOut, 445);
+
+  // MCT + đồng hồ
+  drawCt(r, x - 4, 385, 10);
+  r.text(x - 22, 395, 11, 'MCT', L.TEXT, { at: A.MiddleRight });
+  r.text(x - 22, 377, 11, `${inA}/5A`, L.TEXT, { at: A.MiddleRight });
+  if (style.meter === 'MM') {
+    r.rect(x + 110, 372, x + 150, 398, L.THIETBI);
+    r.text(x + 130, 385, 12, 'MM', L.TEXT, { at: A.MiddleCenter });
+    r.line(x + 6, 385, x + 110, 385, L.THIETBI);
+    r.pline(
+      [
+        [fuseOut, 445],
+        [fuseOut, 415],
+        [x + 130, 415],
+        [x + 130, 398],
+      ],
+      L.THIETBI
+    );
+  } else {
+    // Vôn kế qua công tắc chọn VS (áp lấy sau cầu chì), Ampe kế qua AS (dòng từ MCT)
+    r.pline(
+      [
+        [fuseOut, 445],
+        [fuseOut, 415],
+        [x + 87, 415],
+      ],
+      L.THIETBI
+    );
+    drawSelector(r, x + 92, 415, 'VS');
+    r.line(x + 97, 415, x + 112, 415, L.THIETBI);
+    r.circle(x + 122, 415, 10, L.THIETBI);
+    r.text(x + 122, 415, 11, 'V', L.TEXT, { at: A.MiddleCenter });
+    r.line(x + 6, 385, x + 87, 385, L.THIETBI);
+    drawSelector(r, x + 92, 385, 'AS');
+    r.line(x + 97, 385, x + 112, 385, L.THIETBI);
+    r.circle(x + 122, 385, 10, L.THIETBI);
+    r.text(x + 122, 385, 11, 'A', L.TEXT, { at: A.MiddleCenter });
+  }
+
+  // CB tổng: chữ bên phải (bên trái dành cho relay)
+  drawCb(r, x, 330, 270);
+  r.text(x + 28, 320, 15, `${type}-${breakerPoles(panel, type)}`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + 28, 300, 15, `${inA}A`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + 28, 280, 15, `${res.selectedBreakerIcuKa}kA`, L.TEXT, { at: A.MiddleLeft });
+  r.line(x, 267, x, 0, L.DAY);
+
+  if (style.relay !== 'NONE') {
+    // Cảm biến (PCT hoặc ZCT) → relay → tác động cắt CB tổng
+    if (style.relay === 'ELR') {
+      // Biến dòng thứ tự không ZCT ôm cả 3 pha + N
+      r.circle(x, 240, 10, L.THIETBI);
+      r.text(x + 16, 240, 11, 'ZCT', L.TEXT, { at: A.MiddleLeft });
+    } else {
+      drawCt(r, x - 4, 240, 10);
+      r.text(x + 16, 240, 11, 'PCT', L.TEXT, { at: A.MiddleLeft });
+    }
+    r.rect(x - 150, 285, x - 50, 315, L.THIETBI);
+    r.text(x - 100, 300, style.relay === 'ELR' ? 13 : 10, style.relay === 'ELR' ? 'ELR' : 'OC/EF\\POV/UV/PF', L.TEXT, {
+      at: A.MiddleCenter,
+    });
+    r.line(x - 50, 300, x - 10, 300, L.THIETBI);
+    r.solid(
+      [
+        [x - 2, 300],
+        [x - 11, 304.5],
+        [x - 11, 295.5],
+      ],
+      L.THIETBI
+    );
+    r.pline(
+      [
+        [x - (style.relay === 'ELR' ? 10 : 14), 240],
+        [x - 100, 240],
+        [x - 100, 285],
+      ],
+      L.THIETBI
+    );
+  }
+
+  if (spd) {
+    // SPD qua MCCB bảo vệ, nằm ngang bên phải đường vào
+    const y = 200;
+    drawJunction(r, x, y);
+    r.line(x, y, x + 67, y, L.DAY);
+    r.circle(x + 70, y, 3, L.THIETBI);
+    r.circle(x + 114, y, 3, L.THIETBI);
+    r.arc(x + 92, y + 10, 24, -152, -27, L.THIETBI);
+    r.text(x + 92, y + 22, 11, `MCCB ${spd.backupInA}A`, L.TEXT, { at: A.BottomCenter });
+    r.line(x + 117, y, x + 150, y, L.DAY);
+    r.rect(x + 150, y - 11, x + 200, y + 11, L.THIETBI);
+    r.text(x + 175, y, 12, '> <', L.TEXT, { at: A.MiddleCenter });
+    r.line(x + 200, y, x + 225, y, L.DAY);
+    r.line(x + 225, y - 12, x + 225, y + 12, L.THIETBI);
+    r.line(x + 231, y - 8, x + 231, y + 8, L.THIETBI);
+    r.line(x + 237, y - 4, x + 237, y + 4, L.THIETBI);
+    const t = spd.type === 'T1+T2' ? 'TYPE 1+2' : spd.type === 'T2' ? 'TYPE 2' : 'TYPE 3';
+    const lines = [
+      `SPD ${spd.poles} ${t}`,
+      spd.iimpKa ? `Iimp = ${spd.iimpKa}kA (10/350µs)` : `In = ${spd.inKa}kA (8/20µs)`,
+      `Imax = ${spd.imaxKa}kA (8/20µs)`,
+    ];
+    lines.forEach((s, i) => r.text(x + 150, 262 - i * 16, 11, s, L.TEXT, { at: A.MiddleLeft }));
+    rightMost = Math.max(rightMost, x + 320);
+  }
+  return rightMost;
 }
 
 function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): TemplateSldSheet[] {
@@ -946,7 +1229,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
   }
   if (slices.length === 0) slices.push([]);
 
-  const ctx: SheetContext = { panelKind: panel.kind, gen: job.msbUnit.generator };
+  const ctx: SheetContext = { panelKind: panel.kind, gen: job.msbUnit.generator, compact: !isMsb };
 
   return slices.map((slice, sIdx) => {
     const r = new Recorder();
@@ -964,12 +1247,49 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     );
     const lastColX = colX.length > 0 ? colX[colX.length - 1] : FIRST_COL_X;
     const cap = first && hasCap && msbCalc ? msbCalc.capacitor : undefined;
-    const capX = spd ? -270 : -190;
-    const busLeft = cap ? capX - 50 : spd ? -170 : -40;
+    // MSB: SPD là một nhánh bên trái thanh cái; tủ MDB/DB: SPD vẽ cạnh CB tổng đầu vào (theo mẫu)
+    const spdLeft = isMsb ? spd : undefined;
+    const spdIncomer = isMsb ? undefined : spd;
+    const capX = spdLeft ? -270 : -190;
+    const busLeft = cap ? capX - 50 : spdLeft ? -170 : -40;
     if (cap && msbCalc) drawCapacitorPanel(r, capX, cap, job.msbUnit.capacitor.detunedReactor);
 
-    drawTableHeader(r);
+    drawTableHeader(r, ctx.compact);
     slice.forEach((col, i) => drawFeederColumn(r, colX[i], col, ctx));
+
+    // Lộ dự phòng không gian (chỉ ký hiệu CB, không số lộ / cáp) cuối thanh cái tủ MDB/DB
+    const isLastSlice = sIdx === slices.length - 1;
+    const spareCount = !isMsb && isLastSlice ? Math.max(1, Math.ceil(columns.length * SPARE_SPACE_RATIO)) : 0;
+    const spareXs = Array.from({ length: spareCount }, (_, k) => lastColX + P * 0.85 + k * P * 0.55);
+    if (spareXs.length > 0) {
+      for (const sx of spareXs) {
+        r.line(sx, 0, sx, Y.cbTop, L.DAY);
+        drawCb(r, sx, Y.cbTop, Y.cbBot);
+      }
+      const bx1 = spareXs[0] - 25;
+      const bx2 = spareXs[spareXs.length - 1] + 25;
+      const by = -165;
+      r.pline(
+        [
+          [bx1, by + 10],
+          [bx1, by],
+          [bx2, by],
+          [bx2, by + 10],
+        ],
+        L.THIETBI
+      );
+      r.line((bx1 + bx2) / 2, by, (bx1 + bx2) / 2, by - 8, L.THIETBI);
+      const pct = Math.round(SPARE_SPACE_RATIO * 100);
+      r.text((bx1 + bx2) / 2, by - 14, 9, `DỰ PHÒNG KHÔNG GIAN ${pct}%\\PSPACE DỰ PHÒNG ${pct}%`, L.TEXT, {
+        at: A.TopCenter,
+      });
+    }
+    const contentLastX = spareXs.length > 0 ? spareXs[spareXs.length - 1] : lastColX;
+
+    // Chú thích bộ khởi động (chỉ các loại có trên tờ)
+    const startersHere = MOTOR_STARTERS.filter((s) =>
+      slice.some((col) => col.kind === 'NODE' && starterOf(col.node) === s)
+    );
     if (splitHere && coupler) {
       drawBusCouplerAcb(r, couplerX, 'ACB.3', coupler.breakerFrameA, coupler.breakerInA, coupler.breakerIcuKa);
       if (nonPrioCount > 0) {
@@ -977,7 +1297,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
       }
       r.text(couplerX + P * 0.75, 150, 12, 'PHÂN ĐOẠN ƯU TIÊN (MBA / MPĐ)', L.ETEXT, { at: A.MiddleLeft });
     }
-    if (spd && res) drawSpdColumn(r, -95, res);
+    if (spdLeft && res) drawSpdColumn(r, -95, res);
 
     // Đường tín hiệu FIRE ALARM chung nối các cuộn cắt ST
     const stXs = slice
@@ -1001,7 +1321,9 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
       r.text(xDown - 10, -246, 8, `ST: ${stXs.length} lộ cắt khi báo cháy`, L.TEXT, { at: A.MiddleRight });
     }
 
-    let busRight = lastColX + P * 0.75;
+    let busRight = contentLastX + (spareXs.length > 0 ? P * 0.45 : P * 0.75);
+    /** Mép phải khung tủ (có thể rộng hơn thanh cái khi đầu vào có SPD) */
+    let encRightExtra = 0;
     const titleSuffix = slices.length > 1 ? ` (PHẦN ${sIdx + 1}/${slices.length})` : '';
 
     if (isMsb && first) {
@@ -1011,9 +1333,22 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
       if (genEnabled && msbCalc) {
         const xG = xT + P * 3.2;
         drawGeneratorIncomer(r, xG, msbCalc.generator, 2);
-        busRight = xG + P * 0.9;
+        // chừa chỗ cho relay / Power Meter vẽ bên phải đầu vào MPĐ
+        busRight = xG + P * 1.65;
         r.line(xT + 8, 359, xG - 8, 359, L.CABLE, { lt: 'DASHED' });
-        r.text((xT + xG) / 2, 372, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleCenter });
+        r.text((xT + xG) / 2, 346, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleCenter });
+        // Cáp tín hiệu từ MPĐ về bộ liên động
+        r.pline(
+          [
+            [xG - 14, 754],
+            [xG - 14, 400],
+            [(xT + xG) / 2, 400],
+            [(xT + xG) / 2, 359],
+          ],
+          L.CABLE,
+          { lt: 'DASHED' }
+        );
+        r.text((xT + xG) / 2 + 10, 410, 10, 'SIGNAL CABLE', L.TEXT, { at: A.BottomLeft });
         if (splitHere) {
           // Liên động ACB liên lạc với cặp ACB MBA / MPĐ (theo mẫu)
           const xm = (xT + xG) / 2;
@@ -1044,22 +1379,9 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
       }
     } else if (first) {
       // Đầu vào tủ nhánh: cáp & CB từ tủ cấp trên
-      const xIn = lastColX + P * 1.6;
+      const xIn = contentLastX + (spareXs.length > 0 ? P * 1.3 : P * 1.6);
       busRight = xIn + P * 0.75;
-      r.text(xIn, 540, 15, `TỪ ${job.parentCode ?? ''}${job.feederNoInParent ? ` (LỘ ${job.feederNoInParent})` : ''}`, L.TEXT, {
-        at: A.MiddleCenter,
-      });
-      r.line(xIn, 520, xIn, 180, L.CABLE);
-      if (res) {
-        const cab = splitCableLabel(res.cableLabel, res.peSectionMm2, panel.cable?.lengthM);
-        r.text(xIn - 57, 350, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90 });
-        r.text(xIn - 29, 350, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90 });
-        drawCb(r, xIn, 180, 120);
-        r.text(xIn - 6, 168, 15, `${breakerTypeText(res)}-${breakerPoles(panel, breakerTypeText(res))}`, L.TEXT, { at: A.MiddleRight });
-        r.text(xIn - 6, 148, 15, `${res.selectedBreakerInA}A`, L.TEXT, { at: A.MiddleRight });
-        r.text(xIn - 6, 128, 15, `${res.selectedBreakerIcuKa}kA`, L.TEXT, { at: A.MiddleRight });
-      }
-      r.line(xIn, 117, xIn, 0, L.DAY);
+      encRightExtra = drawSubPanelIncomer(r, xIn, job, spdIncomer) - busRight;
     } else {
       r.text(busRight, 60, 15, `NỐI TIẾP THANH CÁI ${panel.code} (PHẦN ${sIdx}/${slices.length})`, L.ETEXT, {
         at: A.MiddleRight,
@@ -1084,15 +1406,35 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
         { w: BUS_W }
       );
     }
-    const encTop = isMsb && first ? 450 : first ? 230 : 120;
-    r.rect(busLeft - 30, -242, busRight + 30, encTop, L.FRAME, { color: Colors.Red, lt: 'DASHED' });
-    // Tên tủ: góc trên bên trái trong khung tủ
-    r.text(busLeft - 30 + 16, encTop - 24, 19, panel.code, L.TEXT, { at: A.MiddleLeft });
+    const encTop = Math.max(
+      isMsb && first ? MSB_ENC_TOP : first ? SUB_INCOMER_ENC_TOP : 120,
+      startersHere.length > 0 ? 150 + startersHere.length * 28 : 0
+    );
+    const encLeft = busLeft - 30;
+    r.rect(encLeft, -242, busRight + 30 + Math.max(0, encRightExtra), encTop, L.FRAME, {
+      color: Colors.Red,
+      lt: 'DASHED',
+    });
+    // Tên tủ & điện áp: góc trên bên trái trong khung tủ
+    r.text(encLeft + 16, encTop - 24, 19, panel.code, L.TEXT, { at: A.MiddleLeft });
+    r.text(encLeft + 16, encTop - 48, 15, `(${job.lineV}V)`, L.TEXT, { at: A.MiddleLeft });
+    // Tiếp địa vỏ tủ: mép trái khung
+    r.line(encLeft, -200, encLeft - 22, -200, L.THIETBI);
+    drawEarth(r, encLeft - 22, -200);
+    r.text(encLeft - 30, -232, 12, 'E', L.TEXT, { at: A.MiddleRight });
+    // Bảng chú thích bộ khởi động
+    startersHere.forEach((s, i) => {
+      const ly = encTop - 100 - i * 28;
+      const lx = FIRST_COL_X - P / 2 + 10;
+      r.rect(lx, ly - 11, lx + 48, ly + 11, L.THIETBI);
+      r.text(lx + 24, ly, 12, MOTOR_STARTER_INFO[s].tag, L.TEXT, { at: A.MiddleCenter });
+      r.text(lx + 60, ly, 12, MOTOR_STARTER_INFO[s].legend, L.TEXT, { at: A.MiddleLeft });
+    });
     if (res) {
-      // Dòng thông số tủ: ngay dưới tên tủ, góc trên bên trái trong khung
+      // Dòng thông số tủ: dưới tên tủ, góc trên bên trái trong khung
       r.text(
-        busLeft - 30 + 16,
-        encTop - 52,
+        encLeft + 16,
+        encTop - 72,
         12,
         `${panel.code}: P = ${fmt(res.activePowerKw)} kW · Ib = ${fmt(res.designCurrentA, 1)} A · Ik3 = ${fmt(res.ik3MaxKa)} kA · ΔU = ${fmt(res.cumulativeDropPercent)}%`,
         L.ETEXT,

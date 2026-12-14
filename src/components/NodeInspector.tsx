@@ -27,6 +27,9 @@ import {
 import { getNodeSafetyFactor, lookupTransformerSpec } from '../engine/calculator';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
 import { bmsMeterOf } from '../utils/bmsMeter';
+import { isStarterEligible, MOTOR_STARTER_INFO, MOTOR_STARTERS } from '../utils/motorStarter';
+import { INCOMER_RELAY_DESC, INCOMER_RELAY_LABEL, resolveIncomerRelay } from '../utils/incomerRelay';
+import { breakerTypeText } from '../utils/breakerText';
 import {
   AtsInterlockType,
   BreakerBrand,
@@ -41,6 +44,8 @@ import {
   GeneratorOperationMode,
   InstallationMethod,
   LoadCategory,
+  MotorStarter,
+  IncomerRelayMode,
   PhaseConfig,
   Project,
   RacewayCalculationResult,
@@ -2487,6 +2492,32 @@ export function NodeInspector({
             </div>
           )}
 
+          {isStarterEligible(node) && (
+            <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded">
+              <div>
+                <div className="text-xs font-semibold text-slate-800">Bộ khởi động</div>
+                <div className="text-[11px] text-slate-500">Vẽ ô dưới CB trong sơ đồ nguyên lý (DXF)</div>
+              </div>
+              <select
+                value={node.starter ?? ''}
+                onChange={(e) =>
+                  onUpdateNode(node.id, (n) => ({
+                    ...n,
+                    starter: (e.target.value || undefined) as MotorStarter | undefined,
+                  }))
+                }
+                className="text-xs border border-slate-300 rounded px-2 py-1 bg-white"
+              >
+                <option value="">— Không vẽ —</option>
+                {MOTOR_STARTERS.map((s) => (
+                  <option key={s} value={s}>
+                    {MOTOR_STARTER_INFO[s].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {node.kind !== 'MSB' &&
             (() => {
               const parentKind = res.parentId ? calc.nodesById[res.parentId]?.kind : undefined;
@@ -2551,6 +2582,38 @@ export function NodeInspector({
               )}
             </div>
           )}
+
+          {(node.kind === 'MDB' || node.kind === 'DB') &&
+            (() => {
+              const eff = resolveIncomerRelay(node.kind, breakerTypeText(res), node.incomerRelay);
+              return (
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-800">Relay bảo vệ đầu vào</div>
+                    <select
+                      value={node.incomerRelay ?? 'AUTO'}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          incomerRelay: e.target.value === 'AUTO' ? undefined : (e.target.value as IncomerRelayMode),
+                        }))
+                      }
+                      className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      {(Object.keys(INCOMER_RELAY_LABEL) as IncomerRelayMode[]).map((m) => (
+                        <option key={m} value={m}>
+                          {INCOMER_RELAY_LABEL[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {INCOMER_RELAY_DESC[eff]}
+                    {(node.incomerRelay ?? 'AUTO') === 'AUTO' ? ' · đang theo mặc định (MDB / CB tổng ACB → OC/EF)' : ''}
+                  </div>
+                </div>
+              );
+            })()}
 
           {node.kind !== 'LOAD' && project.settings.spdEnabled !== false && (
             <div className="p-2.5 bg-slate-50 border border-slate-200 rounded space-y-1.5">

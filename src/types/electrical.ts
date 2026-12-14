@@ -22,6 +22,18 @@ export interface ModeLoad {
 
 export type FireShuntTripMode = 'AUTO' | 'ON' | 'OFF';
 
+/**
+ * Bộ khởi động / điều khiển trên lộ động cơ hoặc máy sản xuất (vẽ ô dưới CB trong sơ đồ DXF):
+ * DOL trực tiếp · SD sao–tam giác · VFD biến tần · SOFT khởi động mềm · TPR điều khiển thyristor (gia nhiệt).
+ */
+export type MotorStarter = 'DOL' | 'SD' | 'VFD' | 'SOFT' | 'TPR';
+
+/**
+ * Relay bảo vệ đầu vào tủ nhánh: AUTO (MDB / CB tổng ACB → OC/EF, tủ DB → không) · NONE ·
+ * ELR relay dòng rò qua ZCT · OCEF relay OC/EF – OV/UV/PF qua PCT.
+ */
+export type IncomerRelayMode = 'AUTO' | 'NONE' | 'ELR' | 'OCEF';
+
 export type PhaseConfig = '3P' | '1P_L1' | '1P_L2' | '1P_L3';
 
 export type ConductorMaterial = 'Cu' | 'Al';
@@ -175,6 +187,10 @@ export interface DistributionNode {
   bmsMeter?: boolean;
   /** Cuộn cắt Shunt Trip theo báo cháy cho lộ này: AUTO (mặc định) / ON / OFF */
   fireShuntTripMode?: FireShuntTripMode;
+  /** Bộ khởi động (chỉ cho phụ tải nhóm động cơ / máy sản xuất); bỏ trống = không vẽ */
+  starter?: MotorStarter;
+  /** Relay bảo vệ đầu vào tủ nhánh MDB/DB (vẽ trong sơ đồ nguyên lý); bỏ trống = AUTO */
+  incomerRelay?: IncomerRelayMode;
   /** Chống sét lan truyền tại tủ (chỉ áp dụng cho tủ, mặc định AUTO) */
   spdMode?: SpdMode;
   /** Cấu hình thanh cái tổng (dành cho tủ MSB) */
