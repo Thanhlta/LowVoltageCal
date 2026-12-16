@@ -3,8 +3,19 @@ name: Build Windows EXE (LowVoltageCal)
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+    paths-ignore:
+      - '**.md'
+      - '**.dwg'
+      - '**.bak'
+
+# Push liên tiếp: hủy bản build cũ đang chạy, chỉ giữ bản mới nhất
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows-exe:
@@ -25,6 +36,9 @@ jobs:
       - name: Install web dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Run tests
+        run: npm test
+
       - name: Build web bundle
         run: npm run build
 
@@ -42,7 +56,8 @@ jobs:
       - name: Upload EXE artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: LowVoltageCal-Windows-EXE
+          name: LowVoltageCal-Windows-EXE-${{ github.ref_name }}-${{ github.sha }}
           path: |
             release/*.exe
           if-no-files-found: error
+          retention-days: 30
