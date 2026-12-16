@@ -13,6 +13,14 @@ import {
   ExcelParseResult,
   parseLoadExcelFile,
 } from '../utils/excelImportExport';
+import type { DistributionNode } from '../types/electrical';
+
+/** Tổng P đặt các phụ tải bên dưới (kW) */
+function installedKwOf(nodes: DistributionNode[]): number {
+  const sum = (ns: DistributionNode[]): number =>
+    ns.reduce((acc, n) => acc + (n.kind === 'LOAD' ? n.ratedPowerKw : sum(n.children)), 0);
+  return Number(sum(nodes).toFixed(1));
+}
 
 interface ExcelImportModalProps {
   open: boolean;
@@ -250,6 +258,17 @@ export function ExcelImportModal({
                             {parseResult.totalInstalledKw} kW
                           </strong>
                         </div>
+                        {parseResult.msbGroups.length > 1 && (
+                          <div className="text-xs text-slate-700 font-mono tabular-nums mt-0.5">
+                            {parseResult.msbGroups.length} tủ MSB → {parseResult.msbGroups.length} trạm biến áp:{' '}
+                            {parseResult.msbGroups
+                              .map(
+                                (g, i) =>
+                                  `TBA-0${i + 1} ↔ ${g.code} (${g.children.length} lộ, ${installedKwOf(g.children)} kW)`
+                              )
+                              .join(' · ')}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <button
@@ -298,7 +317,9 @@ export function ExcelImportModal({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1 pl-5">
-                        Thay thế danh sách tủ & tải của "{activeProjectName}", giữ cấu hình MBA hiện có.
+                        {parseResult.msbGroups.length > 1
+                          ? `Thay danh sách tủ & tải của các MSB trùng mã trong "${activeProjectName}"; MSB chưa có sẽ được thêm trạm biến áp mới. Giữ cấu hình MBA hiện có.`
+                          : `Thay thế danh sách tủ & tải của "${activeProjectName}", giữ cấu hình MBA hiện có.`}
                       </p>
                     </label>
 

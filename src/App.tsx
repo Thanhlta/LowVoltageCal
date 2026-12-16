@@ -23,10 +23,7 @@ import {
   DEFAULT_GENERATOR,
   PRESET_PROJECTS,
 } from './data/presets';
-import {
-  BREAKER_BRAND_LABELS,
-  TRANSFORMER_CATALOG,
-} from './data/standards';
+import { BREAKER_BRAND_LABELS } from './data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from './data/tplLogo';
 import { autoFixProject, type AutoFixReport } from './engine/autoFix';
 import { calculateSystem } from './engine/calculator';
@@ -35,7 +32,6 @@ import {
   BreakerBrand,
   DistributionNode,
   Project,
-  SubstationUnit,
 } from './types/electrical';
 import { exportSldToDxf } from './utils/cadExport';
 import {
@@ -48,6 +44,7 @@ import {
   ExcelParseResult,
   exportProjectToXlsx,
 } from './utils/excelImportExport';
+import { buildProjectFromExcel, replaceIntoProject } from './utils/excelImportApply';
 import { exportProjectJson, exportProjectToCsv } from './utils/exportUtils';
 import { loadCodePrefixForParent } from './utils/nodeKind';
 import { exportProjectToPdf } from './utils/pdfExport';
@@ -470,77 +467,36 @@ export default function App() {
     newProjectName?: string
   ) => {
     if (mode === 'REPLACE_CURRENT') {
-      const { substation, msb } = resolveTargetMsb();
-      handleUpdateProject((p) => ({
-        ...p,
-        substations: updateSubstationById(
-          ensureProjectSubstations(p),
-          substation.id,
-          (s) => ({
-            ...s,
-            msbs: s.msbs.map((m) =>
-              m.id === msb.id
-                ? {
-                    ...m,
-                    rootMsb: {
-                      ...m.rootMsb,
-                      children: result.childrenTree,
-                    },
-                  }
-                : m
-            ),
-          })
-        ),
-      }));
+      const { msb } = resolveTargetMsb();
+      // Tính trước trên dự án hiện tại để báo kết quả (updater của setState chạy trễ)
+      const preview = replaceIntoProject(syncLegacyProjectFields(activeProject), result, msb.id);
+      handleUpdateProject((p) => replaceIntoProject(p, result, msb.id).project);
       setSelection({ type: 'NODE', nodeId: msb.rootMsb.id });
       setExcelModalOpen(false);
+      const added =
+        preview.added.length > 0 ? ` · thêm trạm biến áp mới cho ${preview.added.join(', ')}` : '';
       showToast(
-        `Đã nhập ${result.dbCount} tủ DB và ${result.loadCount} phụ tải vào ${msb.rootMsb.code}.`
+        `Đã nhập ${result.dbCount} tủ DB và ${result.loadCount} phụ tải vào ${
+          preview.replaced.length > 0 ? preview.replaced.join(', ') : msb.rootMsb.code
+        }${added}.`
       );
       return;
     }
 
-    const blank = createBlankProject();
-    const estS = result.totalInstalledKw * 0.95;
-    const targetKva = estS / 0.7;
-    const oilList = TRANSFORMER_CATALOG.OIL;
-    const pickedSpec =
-      oilList.find((s) => s.kva >= targetKva) || oilList[oilList.length - 1];
-
-    const blankSubs = ensureProjectSubstations(blank);
-    const updatedSub: SubstationUnit = {
-      ...blankSubs[0],
-      transformer: {
-        ...blankSubs[0].transformer,
-        kva: pickedSpec.kva,
-        ukPercent: pickedSpec.ukPercent,
-        p0Watts: pickedSpec.p0Watts,
-        pkWatts: pickedSpec.pkWatts,
-        name: `TBA-01 — ${pickedSpec.kva}kVA 22/0.4kV`,
-      },
-      msbs: [
-        {
-          ...blankSubs[0].msbs[0],
-          rootMsb: {
-            ...blankSubs[0].msbs[0].rootMsb,
-            children: result.childrenTree,
-          },
-        },
-      ],
-    };
-
-    const created = syncLegacyProjectFields({
-      ...blank,
-      name: newProjectName?.trim() || 'Dự án nhập từ Excel',
-      substations: [updatedSub],
-    });
+    const created = buildProjectFromExcel(
+      result,
+      newProjectName?.trim() || 'Dự án nhập từ Excel'
+    );
+    const createdSubs = ensureProjectSubstations(created);
 
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.id);
     setSelection(getDefaultSelection(created));
     setExcelModalOpen(false);
     showToast(
-      `Đã tạo dự án mới (${pickedSpec.kva}kVA) với ${result.loadCount} lộ tải từ Excel.`
+      `Đã tạo dự án mới: ${createdSubs
+        .map((s) => `${s.code} ${s.transformer.kva}kVA → ${s.msbs.map((m) => m.rootMsb.code).join(', ')}`)
+        .join(' · ')} với ${result.loadCount} lộ tải từ Excel.`
     );
   };
 

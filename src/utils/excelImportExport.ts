@@ -37,8 +37,8 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     key: 'parentCode',
     header: 'Tủ cấp nguồn',
     required: false,
-    example: 'MSB-01, MDB-01 hoặc DB-SX',
-    description: 'Mã tủ cha cấp điện. Để trống → gắn vào tủ gần nhất phía trên (phụ tải → DB/MDB, DB → MDB, MDB → MSB); ghi MSB → nối thẳng MSB',
+    example: 'TBA-01 (dòng MSB), MSB-01, MDB-01 hoặc DB-SX',
+    description: 'Mã tủ cha cấp điện. Để trống → gắn vào tủ gần nhất phía trên (phụ tải → DB/MDB, DB → MDB, MDB → MSB); ghi mã MSB (MSB-01, MSB-02…) → nối thẳng thanh cái MSB đó. Ở dòng khai báo MSB (Loại = MSB) ghi mã trạm biến áp cấp cho MSB: nhiều MSB cùng mã TBA → chung 1 trạm; để trống → mỗi MSB một trạm riêng',
   },
   {
     key: 'code',
@@ -58,8 +58,8 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     key: 'kind',
     header: 'Loại',
     required: false,
-    example: 'MDB, DB hoặc LOAD',
-    description: 'MDB = Tủ phân phối chính; DB = Tủ phân phối nhánh; LOAD = Phụ tải. Để trống → nhận theo tiền tố mã (MDB-/DB-), P đặt = 0 → DB, còn lại LOAD',
+    example: 'MSB, MDB, DB hoặc LOAD',
+    description: 'MSB = Tủ tổng (dòng khai báo, P đặt = 0, "Tủ cấp nguồn" = mã TBA); MDB = Tủ phân phối chính; DB = Tủ phân phối nhánh; LOAD = Phụ tải. Để trống → nhận theo tiền tố mã (MSB-/MDB-/DB-), P đặt = 0 → DB, còn lại LOAD',
   },
   {
     key: 'category',
@@ -235,9 +235,26 @@ export interface ParsedExcelRow {
   warning?: string;
 }
 
+/** Một tủ tổng MSB đọc từ file (theo cột "Tủ cấp nguồn" = MSB-x hoặc dòng Loại = MSB) */
+export interface ExcelMsbGroup {
+  /** Mã MSB như ghi trong file (vd "MSB-1") */
+  code: string;
+  name?: string;
+  /**
+   * Mã trạm biến áp cấp cho MSB này — ghi ở cột "Tủ cấp nguồn" của dòng khai báo MSB (Loại = MSB).
+   * Nhiều MSB cùng mã TBA → dùng chung 1 trạm; để trống → mỗi MSB một trạm riêng.
+   */
+  substationCode?: string;
+  /** Các tủ / phụ tải nối thẳng thanh cái MSB này */
+  children: DistributionNode[];
+}
+
 export interface ExcelParseResult {
   rows: ParsedExcelRow[];
+  /** Mọi nút cấp 1 của tất cả MSB (giữ tương thích); dùng msbGroups để tách theo MSB */
   childrenTree: DistributionNode[];
+  /** Danh sách MSB theo thứ tự xuất hiện; ≥ 2 nhóm → mỗi MSB một trạm biến áp */
+  msbGroups: ExcelMsbGroup[];
   warnings: string[];
   mdbCount: number;
   dbCount: number;
@@ -375,7 +392,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   ws.mergeCells('A2:S2');
   const noteCell = ws.getCell('A2');
   noteCell.value =
-    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát. Cột "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (để trống → tự nhận theo Nhóm tải).';
+    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát. Cột "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (để trống → tự nhận theo Nhóm tải). Nhiều tủ tổng: khai báo mỗi MSB một dòng Loại = MSB, cột "Tủ cấp nguồn" ghi trạm (TBA-01, TBA-02…) — cùng mã TBA = chung trạm.';
   noteCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
   noteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -400,6 +417,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   });
 
   const sampleRows = [
+    ['TBA-01', 'MSB-01', 'Tủ phân phối tổng MSB-01', 'MSB', 'OTHER', '3P', 0, 1, 0.85, 1, 'Cu', 'XLPE', 'E', 12, 35, 1, 1.2, ''],
     ['MSB-01', 'MDB-01', 'Tủ phân phối chính Khu sản xuất', 'MDB', 'OTHER', '3P', 0, 0.9, 0.85, 1, 'Cu', 'XLPE', 'E', 20, 35, 1, 1.2, ''],
     ['MDB-01', 'DB-SX1', 'Tủ động lực Xưởng sản xuất 1', 'DB', 'OTHER', '3P', 0, 0.8, 0.85, 1, 'Cu', 'XLPE', 'E', 45, 35, 2, 1.2, ''],
     ['DB-SX1', 'F1.1', 'Dây chuyền ép nhựa số 1', 'LOAD', 'MOTOR', '3P', 75, 0.8, 0.82, 0.92, 'Cu', 'XLPE', 'E', 30, 35, 2, 1.25, '', '', 'VFD'],
@@ -420,7 +438,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     const vals: (string | number)[] = [...rowVals, ...Array(Math.max(0, EXCEL_COLUMNS_SPEC.length - rowVals.length)).fill('')];
     const r = ws.getRow(5 + rowIdx);
     r.height = 22;
-    const isDb = vals[3] === 'DB' || vals[3] === 'MDB';
+    const isDb = vals[3] === 'DB' || vals[3] === 'MDB' || vals[3] === 'MSB';
 
     vals.forEach((val, colIdx) => {
       const cell = r.getCell(colIdx + 1);
@@ -466,7 +484,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     ws.getCell(r, 4).dataValidation = {
       type: 'list',
       allowBlank: true,
-      formulae: ['"MDB,DB,LOAD"'],
+      formulae: ['"MSB,MDB,DB,LOAD"'],
     };
     ws.getCell(r, 5).dataValidation = {
       type: 'list',
@@ -902,6 +920,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
   return {
     rows: parsedRows,
     childrenTree: built.topLevel,
+    msbGroups: built.msbGroups,
     warnings,
     mdbCount: built.mdbCount,
     dbCount: built.dbCount,
@@ -913,16 +932,49 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
 function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
   const uidBase = Date.now().toString(36);
 
-  // Mã MSB (khai báo bằng dòng Loại = MSB hoặc mặc định) → nối thẳng thanh cái MSB
-  const rootAliases = new Set(['msb', 'msb01', 'msbt1']);
-  let rootCode = 'MSB-01';
-  rows.forEach((r) => {
-    if (r.kind === 'MSB') {
-      rootAliases.add(normalizeStr(r.code));
-      if (rootCode === 'MSB-01') rootCode = r.code;
+  // Tủ tổng MSB: mỗi mã MSB khác nhau (MSB-1, MSB-2…) là một thanh cái riêng → một nhóm riêng.
+  // Khóa nhóm bỏ số 0 đứng đầu để "MSB-01" ≡ "MSB-1" ≡ "MSB01"; "MSB" trơn = MSB đầu tiên.
+  const msbKey = (norm: string) => norm.replace(/(\D)0+(\d)/g, '$1$2');
+  const isRootCode = (norm: string) => norm.startsWith('msb');
+  const msbGroups: ExcelMsbGroup[] = [];
+  const msbGroupByKey = new Map<string, ExcelMsbGroup>();
+  const ensureMsbGroup = (rawCode: string, name?: string): ExcelMsbGroup => {
+    const norm = normalizeStr(rawCode);
+    if (norm === 'msb' && msbGroups.length > 0) return msbGroups[0];
+    const key = msbKey(norm || 'msb1');
+    let g = msbGroupByKey.get(key);
+    if (!g) {
+      g = { code: norm === 'msb' || !norm ? 'MSB-01' : rawCode.trim(), children: [] };
+      msbGroupByKey.set(key, g);
+      msbGroups.push(g);
     }
+    if (name && !g.name) g.name = name;
+    return g;
+  };
+  // Khai báo trước các dòng Loại = MSB để giữ đúng thứ tự, tên tủ & trạm biến áp cấp nguồn
+  rows.forEach((r) => {
+    if (r.kind !== 'MSB') return;
+    const g = ensureMsbGroup(r.code, r.name);
+    const tba = r.parentCodeRaw.trim();
+    if (!tba) return;
+    if (isRootCode(normalizeStr(tba))) {
+      warnings.push(`Dòng ${r.rowIndex} (${r.code}): "Tủ cấp nguồn" của MSB phải là mã trạm biến áp (vd TBA-01), không phải "${tba}" — coi như trạm riêng.`);
+      return;
+    }
+    if (g.substationCode && normalizeStr(g.substationCode) !== normalizeStr(tba)) {
+      warnings.push(`Dòng ${r.rowIndex} (${r.code}): MSB đã khai báo trạm ${g.substationCode}, bỏ qua ${tba}.`);
+      return;
+    }
+    g.substationCode = tba;
   });
-  const isRootCode = (norm: string) => rootAliases.has(norm) || norm.startsWith('msb');
+  /** MSB đang xét theo thứ tự dòng (dòng khai báo MSB hoặc lần ghi "Tủ cấp nguồn" = MSB gần nhất) */
+  let currentMsb: ExcelMsbGroup | null = null;
+  const contextMsb = () => currentMsb ?? msbGroups[0] ?? ensureMsbGroup('MSB-01');
+  const msbOfTopLevel = new Map<DistributionNode, ExcelMsbGroup>();
+  const pushTopLevel = (node: DistributionNode, group: ExcelMsbGroup) => {
+    topLevel.push(node);
+    msbOfTopLevel.set(node, group);
+  };
 
   const cableOf = (row: ParsedExcelRow) => ({
     ...DEFAULT_CABLE,
@@ -988,10 +1040,14 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
     const childKind = row.kind as 'MDB' | 'DB' | 'LOAD';
     const normParent = normalizeStr(row.parentCodeRaw);
     let parent: DistributionNode | null = null;
+    let msbGroup: ExcelMsbGroup | null = null;
 
     if (normParent) {
       row.parentSource = 'explicit';
-      if (!isRootCode(normParent)) {
+      if (isRootCode(normParent)) {
+        msbGroup = ensureMsbGroup(row.parentCodeRaw);
+        currentMsb = msbGroup;
+      } else {
         let target = panelsByCode.get(normParent);
         if (!target) {
           // Tủ cha chưa khai báo → tự tạo DB nối thẳng MSB
@@ -1013,9 +1069,10 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
           panelsByCode.set(normParent, target);
           kindOfNode.set(autoNode, 'DB');
           parentOf.set(autoNode, null);
-          topLevel.push(autoNode);
+          const autoMsb = contextMsb();
+          pushTopLevel(autoNode, autoMsb);
           warnings.push(
-            `Tự động khởi tạo tủ phân phối "${row.parentCodeRaw}" (nối thẳng MSB) vì không có dòng khai báo tủ này.`
+            `Tự động khởi tạo tủ phân phối "${row.parentCodeRaw}" (nối thẳng ${autoMsb.code}) vì không có dòng khai báo tủ này.`
           );
         }
         if (isSelfOrDescendant(target.node, child)) {
@@ -1047,13 +1104,21 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
     }
 
     parentOf.set(child, parent);
-    row.parentCode = parent ? parent.code : rootCode;
-    if (parent) parent.children.push(child);
-    else topLevel.push(child);
+    if (parent) {
+      parent.children.push(child);
+      row.parentCode = parent.code;
+    } else {
+      const group = msbGroup ?? contextMsb();
+      pushTopLevel(child, group);
+      row.parentCode = group.code;
+    }
   };
 
   rows.forEach((row, idx) => {
     if (row.kind === 'MSB') {
+      currentMsb = ensureMsbGroup(row.code, row.name);
+      // Sang khu vực MSB mới: dòng để trống "Tủ cấp nguồn" không được suy ra tủ của MSB trước
+      recentPanels.length = 0;
       row.parentCode = '';
       row.parentSource = 'default';
       return;
@@ -1118,8 +1183,12 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
   let dbCount = 0;
   panelsByCode.forEach((p) => (p.kind === 'MDB' ? mdbCount++ : dbCount++));
 
+  topLevel.forEach((node) => (msbOfTopLevel.get(node) ?? contextMsb()).children.push(node));
+  if (msbGroups.length === 0) ensureMsbGroup('MSB-01');
+
   return {
     topLevel,
+    msbGroups,
     mdbCount,
     dbCount,
     loadCount,
