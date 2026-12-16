@@ -1,4 +1,4 @@
-import { ALLOWED_CHILD_KINDS, isPanelKind, NODE_KIND_LABEL } from './nodeKind';
+import { ALLOWED_CHILD_KINDS, INFERRED_CHILD_KINDS, isPanelKind, NODE_KIND_LABEL } from './nodeKind';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { DEFAULT_BREAKER, DEFAULT_CABLE } from '../data/presets';
@@ -38,7 +38,7 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     header: 'Tủ cấp nguồn',
     required: false,
     example: 'TBA-01 (dòng MSB), MSB-01, MDB-01 hoặc DB-SX',
-    description: 'Mã tủ cha cấp điện. Để trống → gắn vào tủ gần nhất phía trên (phụ tải → DB/MDB, DB → MDB, MDB → MSB); ghi mã MSB (MSB-01, MSB-02…) → nối thẳng thanh cái MSB đó. Ở dòng khai báo MSB (Loại = MSB) ghi mã trạm biến áp cấp cho MSB: nhiều MSB cùng mã TBA → chung 1 trạm; để trống → mỗi MSB một trạm riêng',
+    description: 'Mã tủ cha cấp điện. Cấp tủ: TBA → MSB → MDB hoặc DB → DB (tủ phụ tải) / phụ tải → phụ tải; DB cấp tiếp DB con (tủ AHU, tủ điều khiển…) thì ghi rõ mã DB cha. Để trống → gắn vào tủ gần nhất phía trên (phụ tải → DB/MDB, DB → MDB, MDB → MSB; không tự suy ra DB con); ghi mã MSB (MSB-01, MSB-02…) → nối thẳng thanh cái MSB đó. Ở dòng khai báo MSB (Loại = MSB) ghi mã trạm biến áp cấp cho MSB: nhiều MSB cùng mã TBA → chung 1 trạm; để trống → mỗi MSB một trạm riêng',
   },
   {
     key: 'code',
@@ -59,7 +59,7 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     header: 'Loại',
     required: false,
     example: 'MSB, MDB, DB hoặc LOAD',
-    description: 'MSB = Tủ tổng (dòng khai báo, P đặt = 0, "Tủ cấp nguồn" = mã TBA); MDB = Tủ phân phối chính; DB = Tủ phân phối nhánh; LOAD = Phụ tải. Để trống → nhận theo tiền tố mã (MSB-/MDB-/DB-), P đặt = 0 → DB, còn lại LOAD',
+    description: 'MSB = Tủ tổng (dòng khai báo, P đặt = 0, "Tủ cấp nguồn" = mã TBA); MDB = Tủ phân phối chính (dưới MSB); DB = Tủ phân phối nhánh / tủ phụ tải (dưới MSB, MDB hoặc DB khác); LOAD = Phụ tải. Để trống → nhận theo tiền tố mã (MSB-/MDB-/DB-), P đặt = 0 → DB, còn lại LOAD',
   },
   {
     key: 'category',
@@ -392,7 +392,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   ws.mergeCells('A2:S2');
   const noteCell = ws.getCell('A2');
   noteCell.value =
-    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát. Cột "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (để trống → tự nhận theo Nhóm tải). Nhiều tủ tổng: khai báo mỗi MSB một dòng Loại = MSB, cột "Tủ cấp nguồn" ghi trạm (TBA-01, TBA-02…) — cùng mã TBA = chung trạm.';
+    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát. Cột "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (để trống → tự nhận theo Nhóm tải). Nhiều tủ tổng: khai báo mỗi MSB một dòng Loại = MSB, cột "Tủ cấp nguồn" ghi trạm (TBA-01, TBA-02…) — cùng mã TBA = chung trạm. Tủ phụ tải con (vd tủ AHU cấp từ DB-HVAC): khai báo Loại = DB, "Tủ cấp nguồn" ghi mã DB cha.';
   noteCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
   noteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -424,6 +424,10 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     ['', 'F1.2', 'Máy nén khí trục vít 55kW (để trống → gắn DB-SX1 phía trên)', 'LOAD', 'MOTOR', '3P', 55, 0.85, 0.84, 0.93, 'Cu', 'XLPE', 'C', 25, 35, 1, 1.25, '', '', 'S/D'],
     ['MDB-01', 'DB-HVAC', 'Tủ Điều hòa & Thông gió', 'DB', 'HVAC', '3P', 0, 1.0, 0.86, 1, 'Cu', 'XLPE', 'E', 38, 35, 2, 1.2, ''],
     ['DB-HVAC', 'F2.1', 'Cụm máy Chiller giải nhiệt nước', 'LOAD', 'HVAC', '3P', 90, 0.85, 0.86, 0.94, 'Cu', 'XLPE', 'E', 22, 35, 1, 1.25, ''],
+    ['DB-HVAC', 'DB-AHU-01', 'Tủ điều khiển AHU-01 (tủ con cấp từ DB-HVAC)', 'DB', 'HVAC', '3P', 0, 1.0, 0.85, 1, 'Cu', 'XLPE', 'E', 25, 35, 1, 1.2, ''],
+    ['DB-AHU-01', 'AHU-01.P1', 'Quạt AHU-01', 'LOAD', 'HVAC', '3P', 4, 1.0, 0.85, 0.9, 'Cu', 'PVC', 'B2', 8, 35, 1, 1.25, '', '', 'VFD'],
+    ['DB-AHU-01', 'AHU-01.P2', 'Bơm coil AHU-01', 'LOAD', 'MOTOR', '1P_L1', 0.37, 1.0, 0.8, 0.8, 'Cu', 'PVC', 'B2', 8, 35, 1, 1.25, '', '', 'DOL'],
+    ['DB-AHU-01', 'AHU-01.CO', 'Điều khiển AHU-01', 'LOAD', 'OTHER', '1P_L2', 0.5, 1.0, 0.9, 1, 'Cu', 'PVC', 'B2', 8, 35, 1, 1.25, ''],
     ['MSB-01', 'DB-CS', 'Tủ Chiếu sáng & Ổ cắm văn phòng', 'DB', 'LIGHTING', '3P', 0, 0.9, 0.92, 1, 'Cu', 'XLPE', 'B2', 40, 35, 2, 1.2, ''],
     ['DB-CS', 'F3.1', 'Chiếu sáng LED nhà xưởng', 'LOAD', 'LIGHTING', '3P', 18, 0.95, 0.95, 1, 'Cu', 'XLPE', 'B2', 55, 35, 2, 1.2, 'x', ''],
     ['DB-CS', 'F3.2', 'Ổ cắm máy tính (Pha L1)', 'LOAD', 'SOCKET', '1P_L1', 5.5, 0.75, 0.9, 1, 'Cu', 'PVC', 'B1', 32, 35, 3, 1.25, ''],
@@ -1083,7 +1087,7 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
           parent = target.node;
           if (!ALLOWED_CHILD_KINDS[target.kind].includes(childKind)) {
             warnings.push(
-              `Dòng ${row.rowIndex} (${row.code}): ${childKind} nằm dưới ${target.kind} "${target.node.code}" không đúng cấp MSB → MDB → DB → Phụ tải.`
+              `Dòng ${row.rowIndex} (${row.code}): ${childKind} nằm dưới ${target.kind} "${target.node.code}" không đúng cấp MSB → MDB/DB → DB/Phụ tải → Phụ tải.`
             );
           }
         }
@@ -1093,7 +1097,7 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
       for (let i = recentPanels.length - 1; i >= 0; i--) {
         const cand = recentPanels[i];
         if (
-          ALLOWED_CHILD_KINDS[cand.kind].includes(childKind) &&
+          INFERRED_CHILD_KINDS[cand.kind].includes(childKind) &&
           !isSelfOrDescendant(cand.node, child)
         ) {
           parent = cand.node;
