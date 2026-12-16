@@ -14,11 +14,12 @@ import {
   parseLoadExcelFile,
 } from '../utils/excelImportExport';
 import type { DistributionNode } from '../types/electrical';
+import { isPowerLeaf } from '../utils/nodeKind';
 
 /** Tổng P đặt các phụ tải bên dưới (kW) */
 function installedKwOf(nodes: DistributionNode[]): number {
   const sum = (ns: DistributionNode[]): number =>
-    ns.reduce((acc, n) => acc + (n.kind === 'LOAD' ? n.ratedPowerKw : sum(n.children)), 0);
+    ns.reduce((acc, n) => acc + (isPowerLeaf(n) ? n.ratedPowerKw : sum(n.children)), 0);
   return Number(sum(nodes).toFixed(1));
 }
 

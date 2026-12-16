@@ -1,4 +1,5 @@
 import { markFireShuntTrip } from './fireShuntTrip';
+import { isPowerLeaf } from '../utils/nodeKind';
 import { PANEL_KDT_MIN, clampPanelKdt } from './demandFactor';
 import { assessGenProtection } from './genProtection';
 import {
@@ -78,7 +79,7 @@ export function getNodeSafetyFactor(node: DistributionNode): number {
     return Math.max(1.0, Math.min(2.5, node.safetyFactor));
   }
   if (
-    node.kind === 'LOAD' &&
+    isPowerLeaf(node) &&
     (node.phase !== '3P' ||
       node.category === 'MOTOR' ||
       node.category === 'HVAC' ||
@@ -213,7 +214,8 @@ function aggregateLoads(
   /** Tải có hoạt động trong chế độ đang xét (không truyền = mọi tải hoạt động) */
   isActive?: (loadId: string) => boolean
 ): AggregatedLoad {
-  if (node.kind === 'LOAD') {
+  // Phụ tải, hoặc tủ chưa có tải con nhưng có P đặt (tủ gộp tải) → tính theo P đặt của chính nút
+  if (isPowerLeaf(node)) {
     const on = !isActive || isActive(node.id) ? 1 : 0;
     const eff = Math.max(0.5, Math.min(1, node.efficiency || 1));
     const cosPhi = Math.max(0.4, Math.min(0.999, node.cosPhi || 0.85));
@@ -2566,7 +2568,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const stampK = (n: DistributionNode) => {
         const r = msbNodesById[n.id];
         if (r) {
-          if (n.kind === 'LOAD') {
+          if (isPowerLeaf(n)) {
             r.kFactor = Number(loadKsd(n).toFixed(2));
             r.kFactorKind = 'Ksd';
             r.efficiency = Number(Math.max(0.5, Math.min(1, n.efficiency || 1)).toFixed(2));

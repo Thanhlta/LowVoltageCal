@@ -1005,9 +1005,12 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
       code: row.code,
       name: row.name,
       kind: row.kind,
-      phase: '3P',
-      ratedPowerKw: 0,
-      efficiency: 1,
+      // Giữ thông số tải của dòng tủ: dùng khi tủ không có phụ tải con (tủ gộp tải, xem isLumpedPanel);
+      // tủ có tải con sẽ được trả về 3P / P = 0 sau khi dựng cây
+      phase: row.phase,
+      ratedPowerKw: row.ratedPowerKw,
+      efficiency: row.efficiency,
+      category: row.category,
       demandFactor: row.demandFactor,
       safetyFactor: row.safetyFactor ?? 1.2,
       cosPhi: row.cosPhi,
@@ -1161,10 +1164,58 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
     attach(row, loadNode);
   });
 
+  // Tủ không có phụ tải con: P đặt > 0 → tủ gộp tải (tính theo P đặt của chính tủ); P đặt = 0 → tủ trống.
+  // Tủ có phụ tải con: P đặt của dòng tủ bỏ qua (công suất cộng từ tải con).
+  const lumpedRows = new Set<ParsedExcelRow>();
+  const emptyPanels: string[] = [];
+  const ignoredPanelKw: string[] = [];
+  nodeOfRow.forEach((node, row) => {
+    if (row.kind === 'LOAD') return;
+    if (node.children.length === 0) {
+      if (row.ratedPowerKw > 0) {
+        lumpedRows.add(row);
+        totalInstalledKw += row.ratedPowerKw;
+        // Để trống hệ số → Ksd mặc định như phụ tải (0.8)
+        if (!row.demandFactorGiven) node.demandFactor = row.demandFactor = 0.8;
+      } else {
+        emptyPanels.push(row.code);
+      }
+      return;
+    }
+    if (row.ratedPowerKw > 0) ignoredPanelKw.push(`${row.code} (${row.ratedPowerKw} kW)`);
+    node.ratedPowerKw = 0;
+    node.phase = '3P';
+    node.efficiency = 1;
+    delete node.category;
+  });
+  if (lumpedRows.size > 0) {
+    const list = [...lumpedRows];
+    warnings.push(
+      `${list.length} tủ chưa có phụ tải con, tính theo P đặt của chính tủ: ${list
+        .slice(0, 6)
+        .map((r) => `${r.code}=${r.ratedPowerKw}kW`)
+        .join(', ')}${list.length > 6 ? '…' : ''}.`
+    );
+  }
+  if (emptyPanels.length > 0) {
+    warnings.push(
+      `${emptyPanels.length} tủ trống (không có phụ tải con, P đặt = 0): ${emptyPanels.slice(0, 6).join(', ')}${
+        emptyPanels.length > 6 ? '…' : ''
+      } — kiểm tra lại "Tủ cấp nguồn" hoặc nhập P đặt cho tủ.`
+    );
+  }
+  if (ignoredPanelKw.length > 0) {
+    warnings.push(
+      `P đặt ghi ở dòng tủ có phụ tải con không được dùng (công suất cộng từ tải con): ${ignoredPanelKw
+        .slice(0, 6)
+        .join(', ')}${ignoredPanelKw.length > 6 ? '…' : ''}.`
+    );
+  }
+
   // Tủ để trống Kdt (hoặc tủ tự tạo) → Kdt gợi ý 0.8–1.0 theo loại tải bên dưới
   // (Ksd đã nhập ở từng phụ tải nên không hạ Kdt tủ thêm nữa)
   nodeOfRow.forEach((node, row) => {
-    if (row.kind === 'LOAD' || row.demandFactorGiven) return;
+    if (row.kind === 'LOAD' || row.demandFactorGiven || lumpedRows.has(row)) return;
     node.demandFactor = suggestPanelKdt(node).value;
     row.demandFactor = node.demandFactor;
   });
@@ -1172,7 +1223,11 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
     if (p.node.id.startsWith('excel-autodb-')) p.node.demandFactor = suggestPanelKdt(p.node).value;
   });
   const lowKdt = rows.filter(
-    (r) => (r.kind === 'MDB' || r.kind === 'DB') && r.demandFactorGiven && r.demandFactor < PANEL_KDT_MIN
+    (r) =>
+      (r.kind === 'MDB' || r.kind === 'DB') &&
+      !lumpedRows.has(r) &&
+      r.demandFactorGiven &&
+      r.demandFactor < PANEL_KDT_MIN
   );
   if (lowKdt.length > 0) {
     warnings.push(

@@ -75,3 +75,51 @@ describe('Tủ DB con (DB cấp cho DB)', () => {
     expect(r.warnings.some((w) => w.includes('không đúng cấp'))).toBe(true);
   });
 });
+
+describe('Tủ chưa có phụ tải con (tủ gộp tải)', () => {
+  const build = (rows: (string | number)[][]) => {
+    const r = parseLoadMatrix([
+      ['Tủ cấp nguồn', 'Mã lộ / Mã tủ', 'Tên tủ / Phụ tải', 'Loại', 'P đặt (kW)', 'Số pha', 'Hệ số Ksd/Kdt', 'cos phi'],
+      ...rows,
+    ]);
+    const p = buildProjectFromExcel(r, 'x');
+    const calc = calculateSystem(p);
+    const mcc = ensureProjectSubstations(p)[0].msbs[0].rootMsb.children[0];
+    const res = (code: string) => calc.nodesById[mcc.children.find((c) => c.code === code)!.id];
+    return { r, calc, mcc, res };
+  };
+
+  it('DB không có tải con → tính theo P đặt của chính tủ, bằng phụ tải cùng thông số', () => {
+    const { r, res, calc, mcc } = build([
+      ['MSB-1', 'MCC', 'MCC AC', 'DB', 0, '3P', '', ''],
+      ['MCC', 'AHU-001', 'Tủ AHU (DB, chưa có tải con)', 'DB', 4, '3P', 0.8, 0.85],
+      ['MCC', 'AHU-002', 'AHU (LOAD)', 'LOAD', 4, '3P', 0.8, 0.85],
+    ]);
+    expect(r.totalInstalledKw).toBe(8);
+    expect(r.warnings.some((w) => w.includes('AHU-001=4kW'))).toBe(true);
+    expect(res('AHU-001').activePowerKw).toBeCloseTo(res('AHU-002').activePowerKw, 3);
+    expect(res('AHU-001').designCurrentA).toBeCloseTo(res('AHU-002').designCurrentA, 3);
+    expect(res('AHU-001').installedKw ?? 4).toBe(4);
+    // Tủ MCC cộng cả hai
+    expect(calc.nodesById[mcc.id].activePowerKw).toBeGreaterThan(res('AHU-002').activePowerKw * 1.5);
+  });
+
+  it('tủ gộp 1 pha giữ đúng pha', () => {
+    const { res } = build([
+      ['MSB-1', 'MCC', 'MCC', 'DB', 0, '3P', '', ''],
+      ['MCC', 'DB-1P', 'Tủ 1 pha', 'DB', 2, '1P_L2', 1, 0.9],
+    ]);
+    expect(res('DB-1P').phaseCurrentsA?.L2 ?? res('DB-1P').designCurrentA).toBeGreaterThan(0);
+  });
+
+  it('DB trống (P = 0) → cảnh báo tủ trống; tủ có tải con → P dòng tủ bỏ qua và báo', () => {
+    const { r } = build([
+      ['MSB-1', 'MCC', 'MCC', 'DB', 50, '3P', '', ''],
+      ['MCC', 'L1', 'Tải', 'LOAD', 10, '3P', '', ''],
+      ['MCC', 'DB-TRONG', 'Tủ trống', 'DB', 0, '3P', '', ''],
+    ]);
+    expect(r.totalInstalledKw).toBe(10);
+    expect(r.warnings.some((w) => w.includes('tủ trống') && w.includes('DB-TRONG'))).toBe(true);
+    expect(r.warnings.some((w) => w.includes('MCC (50 kW)'))).toBe(true);
+  });
+});

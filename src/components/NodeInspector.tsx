@@ -26,6 +26,7 @@ import {
 } from '../data/standards';
 import { getNodeSafetyFactor, lookupTransformerSpec } from '../engine/calculator';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
+import { isPowerLeaf } from '../utils/nodeKind';
 import { bmsMeterOf } from '../utils/bmsMeter';
 import { isStarterEligible, MOTOR_STARTER_INFO, MOTOR_STARTERS } from '../utils/motorStarter';
 import { INCOMER_RELAY_DESC, INCOMER_RELAY_LABEL, resolveIncomerRelay } from '../utils/incomerRelay';
@@ -430,7 +431,7 @@ export function NodeInspector({
           onUpdateNode(tid, (msbRoot) => {
             const singleLoads: { id: string; kw: number }[] = [];
             const collect = (n: DistributionNode) => {
-              if (n.kind === 'LOAD' && n.phase !== '3P') {
+              if (isPowerLeaf(n) && n.phase !== '3P') {
                 singleLoads.push({ id: n.id, kw: n.ratedPowerKw * n.demandFactor });
               }
               n.children.forEach(collect);
@@ -2070,6 +2071,8 @@ export function NodeInspector({
     ? { ...DEFAULT_UPS_CONFIG, ...node.ups }
     : DEFAULT_UPS_CONFIG;
   const isLoad = node.kind === 'LOAD';
+  /** Tủ MDB/DB chưa có phụ tải con: nhập P đặt, Ksd… cho chính tủ (tủ gộp tải) */
+  const panelAsLoad = (node.kind === 'MDB' || node.kind === 'DB') && node.children.length === 0;
   const effectiveCable =
     node.kind === 'MSB' && substation.msbs.length === 1
       ? substation.transformer.feederCable
@@ -2168,8 +2171,15 @@ export function NodeInspector({
             </div>
           </div>
 
-          {isLoad ? (
+          {isLoad || panelAsLoad ? (
             <>
+              {panelAsLoad && (
+                <div className="p-2 rounded border border-amber-200 bg-amber-50 text-[11px] leading-snug text-amber-900">
+                  Tủ chưa có phụ tải con — tính như một phụ tải theo P đặt, Ksd, cos φ, η, số pha bên dưới
+                  {node.ratedPowerKw > 0 ? '' : ' (P đặt = 0: tủ trống, chưa có công suất)'}. Khi thêm phụ tải
+                  con, công suất tủ sẽ cộng từ các tải con.
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-500 mb-1">
@@ -2222,16 +2232,17 @@ export function NodeInspector({
                   </label>
                   <input
                     type="number"
-                    min={0.1}
+                    min={panelAsLoad ? 0 : 0.1}
                     max={2000}
                     step={0.5}
                     value={round4(node.ratedPowerKw)}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const minKw = panelAsLoad ? 0 : 0.1;
                       onUpdateNode(node.id, (n) => ({
                         ...n,
-                        ratedPowerKw: Math.max(0.1, Number(e.target.value) || 0.1),
-                      }))
-                    }
+                        ratedPowerKw: Math.max(minKw, Number(e.target.value) || minKw),
+                      }));
+                    }}
                     className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
                   />
                 </div>

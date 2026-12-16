@@ -7,6 +7,7 @@
  * MPĐ chọn theo max(TH1 mất lưới không cháy, TH2 mất lưới khi cháy = chế độ FIRE); cáp / CB mỗi lộ theo chế độ có dòng lớn nhất mà lộ đó hoạt động.
  */
 import type { DistributionNode, LoadModeRole, OperatingMode } from '../types/electrical';
+import { isPowerLeaf } from '../utils/nodeKind';
 
 export const OPERATING_MODES: OperatingMode[] = ['NORMAL', 'FIRE', 'GRID_LOSS'];
 
@@ -42,7 +43,7 @@ export function isFireCategory(node: DistributionNode): boolean {
  */
 export function resolveModeRole(node: DistributionNode, inherited?: LoadModeRole): LoadModeRole {
   if (node.modeRole) return node.modeRole;
-  if (node.kind === 'LOAD' && isFireCategory(node)) return 'FIRE';
+  if (isPowerLeaf(node) && isFireCategory(node)) return 'FIRE';
   if (node.priorityLoad) return 'PRIORITY';
   return inherited ?? 'NORMAL';
 }
@@ -63,7 +64,7 @@ export function loadActiveIn(
   if (typeof ov === 'boolean') return ov;
   const role = resolveModeRole(node, inherited);
   // KB2b: khi cháy chỉ cắt HVAC (AHU, quạt, điều hòa) — tải ưu tiên khác (chiếu sáng, UPS, thiết bị) vẫn chạy
-  if (mode === 'FIRE' && role === 'PRIORITY' && opts?.fireKeepsEssential && node.kind === 'LOAD')
+  if (mode === 'FIRE' && role === 'PRIORITY' && opts?.fireKeepsEssential && isPowerLeaf(node))
     return node.category !== 'HVAC';
   return ROLE_MODE_MATRIX[role][mode];
 }
@@ -75,7 +76,7 @@ export function computeLoadActivity(
 ): Map<string, Record<OperatingMode, boolean>> {
   const out = new Map<string, Record<OperatingMode, boolean>>();
   const visit = (n: DistributionNode, inherited?: LoadModeRole) => {
-    if (n.kind === 'LOAD') {
+    if (isPowerLeaf(n)) {
       out.set(n.id, {
         NORMAL: loadActiveIn(n, 'NORMAL', inherited, opts),
         FIRE: loadActiveIn(n, 'FIRE', inherited, opts),
@@ -97,7 +98,7 @@ export function branchActiveIn(
   mode: OperatingMode,
   activity: Map<string, Record<OperatingMode, boolean>>
 ): boolean {
-  if (node.kind === 'LOAD') return activity.get(node.id)?.[mode] ?? false;
+  if (isPowerLeaf(node)) return activity.get(node.id)?.[mode] ?? false;
   return node.children.some((c) => branchActiveIn(c, mode, activity));
 }
 
@@ -105,7 +106,7 @@ export function branchActiveIn(
 export function computeLoadRoles(root: DistributionNode): Map<string, LoadModeRole> {
   const out = new Map<string, LoadModeRole>();
   const visit = (n: DistributionNode, inherited?: LoadModeRole) => {
-    if (n.kind === 'LOAD') {
+    if (isPowerLeaf(n)) {
       out.set(n.id, resolveModeRole(n, inherited));
       return;
     }

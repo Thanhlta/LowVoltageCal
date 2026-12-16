@@ -11,6 +11,31 @@ export function isPanelKind(kind: NodeKind): boolean {
   return kind !== 'LOAD';
 }
 
+/**
+ * Tủ MDB/DB chưa khai báo phụ tải con nhưng có P đặt > 0 ("tủ gộp tải", vd tủ AHU chưa chi tiết):
+ * tính như một phụ tải theo P đặt, Ksd, cos φ, hiệu suất, số pha của chính tủ.
+ */
+export function isLumpedPanel(node: {
+  kind: NodeKind;
+  children: unknown[];
+  ratedPowerKw: number;
+}): boolean {
+  return (
+    (node.kind === 'MDB' || node.kind === 'DB') &&
+    node.children.length === 0 &&
+    node.ratedPowerKw > 0
+  );
+}
+
+/** Nút mang công suất trực tiếp: phụ tải, hoặc tủ gộp tải (xem isLumpedPanel) */
+export function isPowerLeaf(node: {
+  kind: NodeKind;
+  children: unknown[];
+  ratedPowerKw: number;
+}): boolean {
+  return node.kind === 'LOAD' || isLumpedPanel(node);
+}
+
 /** Tủ cấp dưới MSB (MDB hoặc DB) — vẽ & tính như một tủ nhánh */
 export function isSubPanelKind(kind: NodeKind): boolean {
   return kind === 'MDB' || kind === 'DB';

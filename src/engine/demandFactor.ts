@@ -12,6 +12,7 @@
  * người thiết kế khóa giá trị).
  */
 import type { DistributionNode, LoadCategory } from '../types/electrical';
+import { isPowerLeaf } from '../utils/nodeKind';
 
 /** Kdt tủ nên nằm trong khoảng này khi Ksd đã nhập ở phụ tải */
 export const PANEL_KDT_MIN = 0.8;
@@ -24,7 +25,7 @@ export function clampPanelKdt(v: number | undefined): number {
 
 function collectLoads(node: DistributionNode, out: DistributionNode[]): DistributionNode[] {
   for (const ch of node.children) {
-    if (ch.kind === 'LOAD') out.push(ch);
+    if (isPowerLeaf(ch)) out.push(ch);
     else collectLoads(ch, out);
   }
   return out;
