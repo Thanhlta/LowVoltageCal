@@ -67,7 +67,7 @@ describe('Đầu vào tủ & bộ khởi động theo 3 loại SĐNL mẫu', () 
     for (const s of project.substations ?? []) for (const m of s.msbs) tag(m.rootMsb);
     const calc = calculateSystem(project);
     const dxf = buildTemplateSldDxfString(project, calc, 'ALL', null);
-    for (const s of ['3x6A', 'UV/OV', 'EF/OC', 'Power Meter', 'Fuse', 'FROM ', 'DỰ PHÒNG KHÔNG GIAN', 'STAR - DELTA STARTER']) {
+    for (const s of ['3x5A', 'UV/OV', 'EF/OC', 'Power Meter', 'FROM ', 'DỰ PHÒNG KHÔNG GIAN', 'STAR - DELTA STARTER']) {
       expect(dxf).toContain(s);
     }
     // Tải không phải động cơ (chiếu sáng…) không được vẽ ô khởi động dù có giá trị

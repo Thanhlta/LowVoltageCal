@@ -256,10 +256,16 @@ function formatCableLabel(
   return `${prefix}${build} ${cores}${sectionMm2}${neutralPart}${pePart}mm²${suffix}`;
 }
 
+/** Nhãn busway trên sơ đồ / bảng: "Busway Cu 1250A 3P+N+PE (Icw 65kA)"; loại chống cháy thêm "chống cháy (Fire Rated)" */
+export function buswayLabel(material: string, ratedA: number, icwKa: number, fireRated?: boolean): string {
+  return `Busway ${fireRated ? 'chống cháy (Fire Rated) ' : ''}${material} ${ratedA}A 3P+N+PE (Icw ${icwKa}kA)`;
+}
+
 /**
  * Cáp chống cháy: mọi lộ cấp tải phải chạy khi CHÁY theo vai trò (tải PCCC, tải luôn chạy — tủ báo cháy,
  * chiếu sáng sự cố) và các tủ chứa tải đó → ghi Cu/XLPE/PVC-Fr (QCVN 06:2022 — mạch PCCC phải duy trì khi cháy).
- * Xét theo vai trò thuần (không theo kịch bản "giữ tải thiết yếu khi cháy"). Busway / lộ dự phòng bỏ qua.
+ * Xét theo vai trò thuần (không theo kịch bản "giữ tải thiết yếu khi cháy"). Lộ dự phòng bỏ qua.
+ * Busway: chế độ AUTO → đổi sang busway chống cháy (Fire Rated); OFF → cảnh báo; ON đã ghi sẵn khi tính.
  */
 export function markFireResistantCables(
   rootMsb: DistributionNode,
@@ -272,7 +278,28 @@ export function markFireResistantCables(
       const fr = branchActiveIn(ch, 'FIRE', activity);
       if (res) {
         delete res.fireResistantCable;
-        if (fr && res.cableLabel && !res.isSpare && !res.cableLabel.startsWith('Busway')) {
+        if (fr && res.cableLabel && !res.isSpare && res.buswayRatingA) {
+          const mode = ch.cable?.buswayFireRated ?? 'AUTO';
+          if (mode === 'OFF') {
+            const code = 'BUSWAY_NOT_FIRE_RATED';
+            if (!res.issues.some((i) => i.code === code)) {
+              res.issues.push({
+                code,
+                severity: 'WARNING',
+                message: 'Lộ cấp tải PCCC / phải chạy khi cháy nhưng chọn busway thường.',
+                recommendation:
+                  'Dùng busway chống cháy (Fire Rated Busway — duy trì cấp điện khi cháy theo IEC 60331 / BS 6387 CWZ, QCVN 06:2022) hoặc để chế độ Tự động.',
+              });
+              if (res.status === 'PASS') res.status = 'WARNING';
+            }
+          } else {
+            res.fireResistantCable = true;
+            if (!res.buswayFireRated && res.buswayIcwKa !== undefined) {
+              res.buswayFireRated = true;
+              res.cableLabel = buswayLabel(ch.cable?.material ?? 'Cu', res.buswayRatingA, res.buswayIcwKa, true);
+            }
+          }
+        } else if (fr && res.cableLabel && !res.isSpare) {
           res.fireResistantCable = true;
           // "Cu/XLPE/PVC 4x16…" → "Cu/XLPE/PVC-Fr 4x16…" (giữ tiền tố số sợi "2×(")
           // cáp chống cháy luôn cách điện XLPE: "Cu/PVC 2x2.5…" cũng ghi Cu/XLPE/PVC-Fr
@@ -1448,12 +1475,13 @@ function evaluateSegment(params: {
     isSpare: isSpare || undefined,
     buswayRatingA: busway?.ratedA,
     buswayIcwKa: busway?.icwKa,
+    buswayFireRated: busway && cable.buswayFireRated === 'ON' ? true : undefined,
     neutralSectionMm2: isBusway || isSpare || params.noNeutral ? 0 : pickStandardNeutralSection(chosen.sectionMm2),
     peSectionMm2: isBusway || isSpare ? 0 : pickStandardPeSection(chosen.sectionMm2),
     cableLabel: isSpare
       ? ''
       : busway
-      ? `Busway ${cable.material} ${busway.ratedA}A 3P+N+PE (Icw ${busway.icwKa}kA)`
+      ? buswayLabel(cable.material, busway.ratedA, busway.icwKa, cable.buswayFireRated === 'ON')
       : formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase, category, params.noNeutral),
     deratingFactorK: isBusway ? buswayAmbientFactor(cable.ambientTempC) : kTotal,
     baseAmpacityA: chosen.baseAmpacityA,

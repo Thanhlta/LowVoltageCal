@@ -632,7 +632,9 @@ export function NodeInspector({
         {isBw && (
           <p className="mt-1 text-[10.5px] text-slate-500 leading-tight">
             Chỉ áp dụng lộ 3 pha. Iz = In busway × hệ số nhiệt độ (định mức 35°C); ổn định nhiệt kiểm tra theo Icw 1 s.
-            R, X lấy giá trị tham khảo trung bình các hãng — đối chiếu catalogue khi chốt hãng.
+            Lõi nhôm: R ≈ 1,6 × đồng cùng cấp dòng. Busway chống cháy (Fire Rated) dùng cho lộ cấp tải PCCC —
+            chế độ Tự động chọn loại này khi lộ phải chạy khi cháy. R, X lấy giá trị tham khảo trung bình các hãng —
+            đối chiếu catalogue khi chốt hãng.
           </p>
         )}
       </div>
@@ -640,7 +642,7 @@ export function NodeInspector({
       <div className="grid grid-cols-2 gap-2.5">
         <div>
           <label className="block text-[11px] font-medium text-slate-500 mb-1">
-            Lõi dẫn / Cách điện
+            {isBw ? 'Lõi thanh dẫn / Loại busway' : 'Lõi dẫn / Cách điện'}
           </label>
           <div className="grid grid-cols-2 gap-1.5">
             <select
@@ -656,6 +658,20 @@ export function NodeInspector({
               <option value="Cu">Đồng (Cu)</option>
               <option value="Al">Nhôm (Al)</option>
             </select>
+            {isBw ? (
+              <select
+                value={cable.buswayFireRated ?? 'AUTO'}
+                title="Busway chống cháy (Fire Rated Busway) — duy trì cấp điện khi cháy"
+                onChange={(e) =>
+                  onChange({ ...cable, buswayFireRated: e.target.value as 'AUTO' | 'ON' | 'OFF' })
+                }
+                className="px-2 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+              >
+                <option value="AUTO">Tự động (PCCC → chống cháy)</option>
+                <option value="OFF">Busway thường</option>
+                <option value="ON">Chống cháy (Fire Rated)</option>
+              </select>
+            ) : (
             <select
               value={cable.insulation}
               onChange={(e) =>
@@ -669,6 +685,7 @@ export function NodeInspector({
               <option value="XLPE">XLPE</option>
               <option value="PVC">PVC</option>
             </select>
+            )}
           </div>
         </div>
 
@@ -768,7 +785,8 @@ export function NodeInspector({
             >
               {BUSWAY_CATALOG.map((b) => (
                 <option key={b.ratedA} value={b.ratedA}>
-                  {b.ratedA} A · Icw {b.icwKa} kA · R {b.rCuMOhmM} mΩ/m (Cu)
+                  {b.ratedA} A · Icw {b.icwKa} kA · R{' '}
+                  {cable.material === 'Al' ? Number((b.rCuMOhmM * 1.6).toFixed(3)) : b.rCuMOhmM} mΩ/m ({cable.material})
                 </option>
               ))}
             </select>

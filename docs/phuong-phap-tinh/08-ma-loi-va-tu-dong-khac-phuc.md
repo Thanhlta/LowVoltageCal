@@ -24,6 +24,7 @@ Mã nguồn: `src/engine/calculator.ts`, `src/engine/autoFix.ts`, `src/engine/fi
 | | `VOLTAGE_DROP` | Lỗi | ΔU tích lũy > giới hạn | [04](04-chon-cap-va-sut-ap.md) |
 | | `VOLTAGE_DROP_NEAR` | Cảnh báo | ΔU tích lũy > 95% giới hạn | [04](04-chon-cap-va-sut-ap.md) |
 | | `CABLE_MIN_FLOOR_EXCESS` | Cảnh báo | Lộ cuối bị giữ ở "tiết diện tối thiểu" cũ, trong khi cáp nhỏ hơn vẫn đạt Iz, ổn định nhiệt, ΔU ≤ 95% giới hạn và Lmax. Tự động khắc phục bỏ mức tối thiểu đó | [04](04-chon-cap-va-sut-ap.md) |
+| | `BUSWAY_NOT_FIRE_RATED` | Cảnh báo | Lộ cấp tải PCCC / phải chạy khi cháy nhưng chọn busway thường. Chọn busway chống cháy (Fire Rated) hoặc để Tự động | [04](04-chon-cap-va-sut-ap.md) |
 | Bảo vệ | `MAG_TRIP` | Cảnh báo | Ik1 min < ngưỡng cắt từ | [06](06-bao-ve-va-chon-loc.md) |
 | | `SELECTIVITY` | Cảnh báo | tỷ số In < 1,6 | [06](06-bao-ve-va-chon-loc.md) |
 | | `FIRE_SHUNT_TRIP_ON_ESSENTIAL` | Cảnh báo | gắn shunt trip cho nhánh thiết yếu | [06](06-bao-ve-va-chon-loc.md) |

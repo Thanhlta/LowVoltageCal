@@ -138,6 +138,12 @@ Bảng tra (giá trị tham khảo trung bình LS / Schneider / Siemens — **c�
 | X (mΩ/m) | 0,040 | 0,030 | 0,025 | 0,021 | 0,017 | 0,014 | 0,012 | 0,010 | 0,008 | 0,007 | 0,006 |
 | Icw 1 s (kA) | 25 | 36 | 50 | 50 | 65 | 65 | 80 | 100 | 100 | 120 | 120 |
 
+**Lõi thanh dẫn và loại busway** (từ 17/12/2026). Khi chọn busway, ô "Lõi dẫn / Cách điện" đổi thành **Lõi thanh dẫn / Loại busway**:
+- Lõi **Đồng (Cu)** hoặc **Nhôm (Al)**. Nhôm cùng cấp dòng có R ≈ 1,6 × đồng, nên sụt áp lớn hơn. Nhãn ghi "Busway Cu …" hoặc "Busway Al …".
+- Loại **Tự động** (mặc định): lộ phải chạy khi cháy (cùng tiêu chí cáp chống cháy, mục 7a) dùng **busway chống cháy (Fire Rated Busway)**, duy trì cấp điện khi cháy theo IEC 60331 / BS 6387 CWZ. Nhãn ghi "Busway chống cháy (Fire Rated) Cu 1250A 3P+N+PE (Icw 65kA)", chữ màu đỏ như cáp chống cháy. Lộ khác dùng busway thường.
+- **Chống cháy (Fire Rated)**: luôn dùng loại chống cháy. **Busway thường**: lộ cấp tải PCCC báo cảnh báo `BUSWAY_NOT_FIRE_RATED`.
+- R, X, Icw của busway chống cháy tạm lấy như busway thường. Cần đối chiếu catalogue hãng, vì busway chống cháy thường có vỏ / lớp cách nhiệt dày hơn và có thể phải giảm dòng.
+
 **Lưu ý khi so sánh**: busway gọn, lắp nhanh, dễ rẽ nhánh, nhưng R của busway thường **lớn hơn** bó 6–8 sợi cáp song song đã được nâng cỡ vì sụt áp.
 
 Ví dụ Promea, 8 lộ đang đi ≥ 3 sợi/pha, chuyển sang busway: vẫn 0 lỗi, cấp busway phần lớn bằng In CB. Riêng MDB-F2.1 (Ib 1.924 A, CB 2.500 A) phải lên busway 4.000 A để giữ trần sụt áp; cáp đang là 8 × 240 mm². Với tuyến dài, nên so sánh cả chi phí trước khi chọn.
@@ -160,7 +166,7 @@ Ví dụ Promea, 8 lộ đang đi ≥ 3 sợi/pha, chuyển sang busway: vẫn 0
 
 - Lộ phải duy trì cấp điện khi cháy dùng cáp chống cháy, ghi **Cu/XLPE/PVC-Fr** (QCVN 06:2022). Gồm: tải PCCC (bơm chữa cháy, quạt hút khói / tăng áp, lộ chế độ PCCC), tải luôn chạy (tủ báo cháy, chiếu sáng sự cố) và mọi tủ cấp tới các tải đó.
 - Xét theo vai trò tải. Kịch bản "giữ tải thiết yếu khi cháy" không làm tải ưu tiên thành cáp chống cháy.
-- Cáp chống cháy luôn ghi cách điện XLPE, kể cả khi lộ chọn PVC. Cỡ cáp vẫn tính như cáp thường. Busway và lộ dự phòng không đổi.
+- Cáp chống cháy luôn ghi cách điện XLPE, kể cả khi lộ chọn PVC. Cỡ cáp vẫn tính như cáp thường. Lộ dự phòng không đổi. Lộ đi busway dùng busway chống cháy (mục 7).
 - Bản vẽ SLD / PDF / CAD: **chỉ chữ cáp chống cháy (tải PCCC) màu đỏ**. Tải ưu tiên chạy MPĐ nhưng không phải PCCC giữ màu như tải thường.
 
 ## 8. Lộ dự phòng (Spare)

@@ -105,7 +105,7 @@ const MAX_FEEDERS_PER_SHEET = 14;
 const SPARE_SPACE_RATIO = 0.2;
 /** Đỉnh khung tủ nhánh có đầu vào (đủ chỗ cho đèn pha, đồng hồ, relay) */
 const SUB_INCOMER_ENC_TOP = 480;
-/** Đỉnh khung tủ MSB: trên hàng đèn báo pha + cầu chì 3x6A (y ≈ 445, chữ tới ≈ 470) */
+/** Đỉnh khung tủ MSB: trên hàng đèn báo pha + cầu chì 3x5A (y ≈ 445, chữ tới ≈ 470) */
 const MSB_ENC_TOP = 510;
 /** Ô bộ khởi động dưới CB lộ ra (dưới đường FIRE ALARM y = -123, trên biến dòng MCT) */
 const STARTER_BOX = { top: -133, bot: -158 };
@@ -279,6 +279,20 @@ class Recorder {
   flush(dxf: DxfWriter, dx: number, dy: number) {
     for (const op of this.ops) op(dxf, dx, dy);
   }
+
+  /** Chép toàn bộ hình của bản ghi khác vào đây, dời (ox, oy) — dùng ghép nhiều tủ MSB trên một tờ */
+  append(other: Recorder, ox: number, oy = 0) {
+    const mv = (pts: [number, number][]) => pts.map(([x, y]) => [x + ox, y + oy] as [number, number]);
+    for (const p of other.prims) {
+      if (p.k === 'pl' || p.k === 'solid') this.prims.push({ ...p, pts: mv(p.pts) });
+      else this.prims.push({ ...p, x: p.x + ox, y: p.y + oy });
+    }
+    for (const op of other.ops) this.ops.push((dxf, dx, dy) => op(dxf, dx + ox, dy + oy));
+    if (other.minX <= other.maxX) {
+      this.ext(other.minX + ox, other.minY + oy);
+      this.ext(other.maxX + ox, other.maxY + oy);
+    }
+  }
 }
 
 const A = MTextAttachmentPoint;
@@ -369,8 +383,8 @@ function drawPhaseLamps(r: Recorder, x: number, y: number, side: 1 | -1, fuseLab
 }
 
 /**
- * Bảo vệ & đo lường đầu vào MSB (MBA hoặc MPĐ) theo bản vẽ mẫu: đèn báo pha qua cầu chì 3x6A,
- * 4xPCT → relay EF/OC & UV/OV (áp qua cầu chì 3x6A), MCT → Power Meter (áp 0-500V qua cầu chì 3x6A).
+ * Bảo vệ & đo lường đầu vào MSB (MBA hoặc MPĐ) theo bản vẽ mẫu: đèn báo pha qua cầu chì 3x5A,
+ * 4xPCT → relay EF/OC & UV/OV (áp qua cầu chì 3x5A), MCT → Power Meter (áp 0-500V qua cầu chì 3x5A).
  * side: phía vẽ relay / đồng hồ (-1 trái, +1 phải); chữ biến dòng ghi phía đối diện.
  */
 function drawMsbIncomerProtection(r: Recorder, x: number, inA: number, side: 1 | -1, mctCount: number) {
@@ -378,7 +392,7 @@ function drawMsbIncomerProtection(r: Recorder, x: number, inA: number, side: 1 |
   const s = side;
   const opp = s < 0 ? A.MiddleLeft : A.MiddleRight;
   // Đèn báo pha phía trên ACB
-  drawPhaseLamps(r, x, 445, s, '3x6A');
+  drawPhaseLamps(r, x, 445, s, '3x5A');
   // 4xPCT → relay
   drawCt(r, x - s * 4, 281, 13);
   r.text(x - s * 54, 286, 12, '4xPCT', L.TEXT, { at: opp });
@@ -389,10 +403,10 @@ function drawMsbIncomerProtection(r: Recorder, x: number, inA: number, side: 1 |
   r.text(x + s * 181, 280, 16, 'UV/OV', L.TEXT, { at: A.MiddleCenter });
   r.line(x + s * 9, 281, x + s * 52, 281, L.THIETBI);
   r.line(x + s * 129, 280, x + s * 142, 280, L.THIETBI);
-  // Áp cho relay UV/OV qua cầu chì 3x6A
+  // Áp cho relay UV/OV qua cầu chì 3x5A
   drawJunction(r, x, 240);
   r.line(x, 240, x + s * 28, 240, L.THIETBI);
-  drawFuseH(r, x + s * 28, x + s * 60, 240, '3x6A');
+  drawFuseH(r, x + s * 28, x + s * 60, 240, '3x5A');
   r.pline(
     [
       [x + s * 60, 240],
@@ -401,10 +415,10 @@ function drawMsbIncomerProtection(r: Recorder, x: number, inA: number, side: 1 |
     ],
     L.THIETBI
   );
-  // Áp cho Power Meter 0-500V qua cầu chì 3x6A
+  // Áp cho Power Meter 0-500V qua cầu chì 3x5A
   drawJunction(r, x, 180);
   r.line(x, 180, x + s * 28, 180, L.THIETBI);
-  drawFuseH(r, x + s * 28, x + s * 60, 180, '3x6A');
+  drawFuseH(r, x + s * 28, x + s * 60, 180, '3x5A');
   r.text(x - s * 20, 180, 12, '0-500V', L.TEXT, { at: opp });
   r.pline(
     [
@@ -1130,7 +1144,7 @@ function drawSubPanelIncomer(r: Recorder, x: number, job: PanelJob, spd: Calcula
   r.text(x - 29, 650, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90, color: inColor });
 
   // Đèn báo pha R-Y-B qua cầu chì
-  const fuseOut = drawPhaseLamps(r, x, 445, 1, 'Fuse');
+  const fuseOut = drawPhaseLamps(r, x, 445, 1, '3x5A');
   drawJunction(r, fuseOut, 445);
 
   // MCT + đồng hồ
@@ -1734,13 +1748,62 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
   return { title: `SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG ${ss.code}`, rec: r };
 }
 
+/** Số tủ MSB đặt cạnh nhau trên một tờ khi dự án có nhiều MSB */
+const MSB_PER_SHEET = 2;
+/** Khe giữa hai tủ MSB đặt cạnh nhau (đơn vị bản vẽ) */
+const MSB_SIDE_GAP = P * 2;
+
+/**
+ * Dự án nhiều tủ MSB: ghép từng cặp MSB lên cùng một tờ, đặt cạnh nhau (thẳng hàng thanh cái y = 0),
+ * sau đó là các tờ tủ nhánh của các MSB đó. MSB phải chia nhiều tờ (quá nhiều lộ) giữ tờ riêng.
+ */
+function arrangeMsbSheetsSideBySide(
+  built: { job: PanelJob; sheets: TemplateSldSheet[] }[]
+): TemplateSldSheet[] {
+  const groups: { msb: { code: string; sheets: TemplateSldSheet[] }; rest: TemplateSldSheet[] }[] = [];
+  const byMsb = new Map<string, (typeof groups)[number]>();
+  for (const { job, sheets } of built) {
+    let g = byMsb.get(job.msbUnit.id);
+    if (!g) {
+      g = { msb: { code: job.msbUnit.rootMsb.code, sheets: [] }, rest: [] };
+      byMsb.set(job.msbUnit.id, g);
+      groups.push(g);
+    }
+    if (job.isMsb) g.msb.sheets.push(...sheets);
+    else g.rest.push(...sheets);
+  }
+  const out: TemplateSldSheet[] = [];
+  for (let i = 0; i < groups.length; i += MSB_PER_SHEET) {
+    const batch = groups.slice(i, i + MSB_PER_SHEET);
+    const mergeable = batch.length > 1 && batch.every((g) => g.msb.sheets.length === 1);
+    if (mergeable) {
+      const rec = new Recorder();
+      let x = 0;
+      batch.forEach((g, k) => {
+        const src = g.msb.sheets[0].rec;
+        const ox = k === 0 ? 0 : x - src.minX;
+        rec.append(src, ox);
+        x = src.maxX + ox + MSB_SIDE_GAP;
+      });
+      out.push({
+        title: `SƠ ĐỒ NGUYÊN LÝ TỦ ĐIỆN TỔNG ${batch.map((g) => g.msb.code).join(' & ')}`,
+        rec,
+      });
+    } else {
+      for (const g of batch) out.push(...g.msb.sheets);
+    }
+    for (const g of batch) out.push(...g.rest);
+  }
+  return out;
+}
+
 export function planTemplateSldSheets(
   project: Project,
   calc: SystemCalculationResult,
   filterSubstationId = 'ALL'
 ): TemplateSldSheet[] {
-  const sheets = collectPanelJobs(project, calc, filterSubstationId).flatMap((job) =>
-    buildPanelSheets(job, calc)
+  const sheets = arrangeMsbSheetsSideBySide(
+    collectPanelJobs(project, calc, filterSubstationId).map((job) => ({ job, sheets: buildPanelSheets(job, calc) }))
   );
   // Tờ tủ hòa đồng bộ dùng chung: đặt trước các tờ MSB khi xuất toàn dự án hoặc trạm có MSB thành viên
   const ss = calc.sharedSync;

@@ -95,6 +95,11 @@ export interface CableInput {
   conductor?: 'CABLE' | 'BUSWAY';
   /** Cấp dòng busway chọn tay (A), dùng khi autoSelect = false */
   buswayRatingA?: number;
+  /**
+   * Busway chống cháy (Fire Rated Busway — duy trì cấp điện khi cháy, IEC 60331 / BS 6387 CWZ):
+   * AUTO (mặc định) = tự dùng loại chống cháy khi lộ cấp tải PCCC / luôn chạy khi cháy; ON = luôn; OFF = busway thường.
+   */
+  buswayFireRated?: 'AUTO' | 'ON' | 'OFF';
 }
 
 export interface BreakerInput {
@@ -625,6 +630,8 @@ export interface CalculatedNodeResult {
   /** Lộ dùng busway: cấp dòng và Icw 1 s */
   buswayRatingA?: number;
   buswayIcwKa?: number;
+  /** Busway chống cháy (Fire Rated) */
+  buswayFireRated?: boolean;
   selectedRuns: number;
   neutralSectionMm2: number;
   peSectionMm2: number;

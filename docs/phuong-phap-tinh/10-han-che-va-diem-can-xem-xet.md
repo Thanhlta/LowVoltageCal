@@ -62,6 +62,7 @@ Các quy tắc sau là lựa chọn thiết kế của công ty, cần nêu rõ 
 | 16/12/2026 | Bỏ cáp 400 mm²; tuyến lớn ưu tiên nhiều sợi ≤ 300 mm². |
 | 17/12/2026 | Thêm tùy chọn dự án bỏ qua kiểm tra sụt áp lộ cuối chiếu sáng / ổ cắm (04 §3a). |
 | 17/12/2026 | Lộ động cơ 3 pha có bộ khởi động / biến tần ghi cáp 3C+E (không trung tính) thay cho 4C (04 §5); chiller (nhận theo tên) bỏ qua bộ khởi động, giữ 4C+E. |
+| 17/12/2026 | Busway: chọn lõi Đồng / Nhôm và loại busway (Tự động / thường / chống cháy Fire Rated). Mặc định lộ cấp tải PCCC đi busway chống cháy, chữ đỏ (trước ghi busway thường, không đổi theo PCCC). Xuất CAD / PDF dự án nhiều MSB: 2 tủ MSB đặt cạnh nhau trên cùng một tờ, rồi tới các tờ tủ nhánh của chúng; MSB phải chia nhiều tờ giữ tờ riêng. |
 | 17/12/2026 | Mọi ACB ghi 4P (trước ghi 3P); ABB Emax 2 chọn đúng khung E1.2 / E2.2 / E4.2 / E6.2 theo In. |
 | 16/12/2026 | Nút "Xóa tiết diện tối thiểu" để chọn lại cáp sau khi phương pháp tính thay đổi. |
 | 16/12/2026 | Kat mặc định theo dự án (1,00 / 1,25 / 1,10), Excel để trống Kat thì theo dự án; CB cấp tủ ≥ CB lộ ra lớn nhất (xét nhiều cấp). |
