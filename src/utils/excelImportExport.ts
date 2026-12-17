@@ -19,6 +19,7 @@ import {
 import { ensureProjectSubstations } from './treeHelpers';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
 import { isNoStarterCell, isStarterEligible, parseMotorStarter, suggestMotorStarter } from './motorStarter';
+import { transformerModeRows } from './transformerModeRows';
 
 /** Màu nền dòng được cấp từ máy phát trong bảng tính Excel */
 export const GEN_FED_PANEL_FILL = 'FFFED7AA';
@@ -1579,6 +1580,45 @@ export async function exportProjectToXlsx(
         horizontal: i >= 3 && i <= 7 ? 'right' : i === 0 ? 'left' : 'center',
       };
     });
+
+    // Tải theo kịch bản vận hành (như bảng Nguồn điện trong PDF): MBA Bình thường / Cháy, MPĐ Mất lưới / Mất lưới khi cháy
+    const modeRows = transformerModeRows(
+      tr,
+      subCfg.transformer.kva,
+      subCalc.msbs.map((m) => m.generator)
+    );
+    for (const mr of modeRows) {
+      const vals: (string | number)[] = [
+        `   ↳ ${mr.label}`,
+        mr.source || 'MBA',
+        mr.source ? mr.source.replace(/^MPĐ /, '') : `${subCfg.transformer.kva} kVA`,
+        '',
+        '',
+        Number(mr.pKw.toFixed(1)),
+        '',
+        Number(mr.sKva.toFixed(1)),
+        mr.cosPhi !== null ? Number(mr.cosPhi.toFixed(2)) : '—',
+        `${mr.loadingPercent !== null ? `${mr.loadingPercent.toFixed(1)}%` : '—'} · ${mr.note}`,
+      ];
+      const modeRow = ws1.getRow(nextRow++);
+      modeRow.height = 18;
+      vals.forEach((v, i) => {
+        const c = modeRow.getCell(i + 1);
+        c.value = v;
+        c.font = {
+          name: 'Calibri',
+          size: 10,
+          italic: i === 0,
+          bold: i === 9 && mr.governing,
+          color: { argb: i === 9 && mr.governing ? 'FFB91C1C' : 'FF334155' },
+        };
+        c.border = THIN_BORDER;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal: i === 5 || i === 7 ? 'right' : i === 0 || i === 9 ? 'left' : 'center',
+        };
+      });
+    }
 
     for (const msbCalc of subCalc.msbs) {
       const busbar = msbCalc.busbar;

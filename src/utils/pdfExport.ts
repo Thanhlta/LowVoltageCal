@@ -1,4 +1,4 @@
-import { sumGenCases } from '../components/ModeLoadTable';
+import { transformerModeRows as buildTransformerModeRows } from './transformerModeRows';
 import { isPanelKind } from './nodeKind';
 import { jsPDF } from 'jspdf';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
@@ -400,33 +400,16 @@ function transformerModeRows(
   trKva: number,
   gens: GeneratorCalculation[]
 ): string[][] {
-  if (!tr.modeLoads) return [];
-  const row = (label: string, src: string, x: ModeLoad, cap: number, note: string) => [
-    `   ↳ ${label}`,
-    src,
+  return buildTransformerModeRows(tr, trKva, gens).map((r) => [
+    `   ↳ ${r.label}`,
+    r.source,
     '',
-    `${x.pKw.toFixed(1)}`,
-    `${x.sKva.toFixed(1)} kVA`,
-    x.sKva > 0 ? `${x.cosPhi.toFixed(2)}` : '—',
-    cap > 0 ? `${((x.sKva / cap) * 100).toFixed(1)}%` : '—',
-    note,
-  ];
-  const res = tr.devReservePercent ?? 0;
-  const fireLbl = tr.fireKeepsEssential ? 'Cháy (còn lưới, KB2b cắt HVAC)' : 'Cháy (còn lưới, chỉ PCCC)';
-  const tkNote = (s?: number) => (res > 0 && s !== undefined ? ` · S TK +${res}% = ${s.toFixed(1)} kVA` : '');
-  const out = [
-    row('Bình thường', '', tr.modeLoads.NORMAL, trKva, tr.governingMode === 'NORMAL' ? `MBA — QUYẾT ĐỊNH cỡ MBA${tkNote(tr.designKva)}` : 'MBA'),
-    row(fireLbl, '', tr.modeLoads.FIRE, trKva, tr.governingMode === 'FIRE' ? `MBA — QUYẾT ĐỊNH cỡ MBA${tkNote(tr.designKva)}` : 'MBA'),
-  ];
-  const g = sumGenCases(gens);
-  if (g.cases) {
-    const src = `MPĐ ${g.totalKva} kVA`;
-    out.push(
-      row('Mất lưới, không cháy', src, g.cases.GRID_LOSS, g.totalKva, (g.governing === 'GRID_LOSS' ? 'MPĐ — QUYẾT ĐỊNH cỡ MPĐ' : 'MPĐ') + tkNote(g.designKva?.GRID_LOSS)),
-      row(tr.fireKeepsEssential ? 'Mất lưới khi cháy (KB2b)' : 'Mất lưới khi cháy (chỉ PCCC)', src, g.cases.FIRE, g.totalKva, (g.governing === 'FIRE' ? 'MPĐ — QUYẾT ĐỊNH cỡ MPĐ' : 'MPĐ') + tkNote(g.designKva?.FIRE))
-    );
-  }
-  return out;
+    `${r.pKw.toFixed(1)}`,
+    `${r.sKva.toFixed(1)} kVA`,
+    r.cosPhi !== null ? `${r.cosPhi.toFixed(2)}` : '—',
+    r.loadingPercent !== null ? `${r.loadingPercent.toFixed(1)}%` : '—',
+    r.note,
+  ]);
 }
 function drawTableDataRow(
   ctx: CanvasRenderingContext2D,
