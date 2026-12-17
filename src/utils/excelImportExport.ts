@@ -1974,6 +1974,8 @@ export async function exportProjectToXlsx(
   // ==================== SHEET 2: BẢNG PHỤ TẢI, CÁP, CB, SỤT ÁP & NGẮN MẠCH ====================
   const ws2 = wb.addWorksheet('Bang_phu_tai_Cap_CB', {
     views: [{ state: 'frozen', ySplit: 6 }],
+    // Group theo cấp tủ: nút +/− nằm ở dòng tủ (phía trên các lộ con)
+    properties: { outlineProperties: { summaryBelow: false, summaryRight: false } },
   });
 
   ws2.columns = [
@@ -2068,9 +2070,18 @@ export async function exportProjectToXlsx(
     c.border = HEADER_BORDER;
   });
 
+  // Cấp của mỗi dòng trong cây (MSB = 0, lộ ra MSB = 1, …) → outline (group) Excel, tối đa 7 cấp
+  const depthById = new Map<string, number>();
+  for (const n of calc.orderedNodes) {
+    const parentDepth = n.parentId !== null ? depthById.get(n.parentId) : undefined;
+    depthById.set(n.nodeId, parentDepth === undefined ? 0 : parentDepth + 1);
+  }
+
   calc.orderedNodes.forEach((row, idx) => {
     const r = ws2.getRow(7 + idx);
     r.height = 22;
+    const depth = depthById.get(row.nodeId) ?? 0;
+    if (depth > 0) r.outlineLevel = Math.min(7, depth);
     const isPanel = isPanelKind(row.kind);
     const kindLabel = row.fedByGenerator
       ? `${NODE_KIND_LABEL[row.kind]} (MPĐ)`
@@ -2165,11 +2176,16 @@ export async function exportProjectToXlsx(
         }
       } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 16 || isStatusCol) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      } else if (cIdx === 2) {
+        // Tên tủ / phụ tải thụt lề theo cấp
+        cell.alignment = { vertical: 'middle', horizontal: 'left', indent: Math.min(depth, 6) * 2 };
       } else {
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
       }
     });
   });
+
+  ws2.properties.outlineLevelRow = Math.min(7, Math.max(0, ...depthById.values()));
 
   // Chú thích màu dưới bảng
   if (calc.orderedNodes.some((n) => n.fedByGenerator)) {
