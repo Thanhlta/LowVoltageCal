@@ -26,6 +26,7 @@ Dự án
 | U dây / U pha | 400 V / 230 V | |
 | Giới hạn sụt áp tải động lực | 5% | Chỉnh trong "Thông tin dự án" (1–10%) |
 | Giới hạn sụt áp chiếu sáng | 3% | |
+| Bỏ qua kiểm tra sụt áp lộ chiếu sáng / ổ cắm | tắt | xem 04 §3a |
 | Hãng CB | Schneider | ảnh hưởng tên thiết bị và đường I²t |
 | SPD | bật | |
 | Hệ chống sét ngoài | không | quyết định SPD Type 1+2 tại MSB |

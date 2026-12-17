@@ -16,8 +16,24 @@ export const MOTOR_STARTERS = Object.keys(MOTOR_STARTER_INFO) as MotorStarter[];
  * và nhóm Điều hòa / Thông gió (HVAC: quạt, AHU, bơm nước lạnh…). HVAC chỉ nhận khi chọn tay /
  * ghi trong Excel — không tự chọn (máy lạnh cục bộ có bộ điều khiển riêng).
  */
-export function isStarterEligible(node: Pick<DistributionNode, 'kind' | 'category'> | undefined): boolean {
+/**
+ * Chiller: cấp nguồn đến tủ điều khiển riêng của chiller (bộ khởi động nằm trong máy)
+ * → không gắn bộ khởi động trên lộ, cáp cấp nguồn 4C+E như tủ.
+ */
+export function isChillerName(name: string | undefined): boolean {
+  const s = String(name ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+  return /chiller|may lam lanh nuoc|lam lanh nuoc trung tam/.test(s);
+}
+
+export function isStarterEligible(
+  node: (Pick<DistributionNode, 'kind' | 'category'> & { name?: string }) | undefined
+): boolean {
   if (!node || node.kind !== 'LOAD') return false;
+  if (isChillerName(node.name)) return false;
   return (
     node.category === 'MOTOR' ||
     node.category === 'FIRE_PUMP' ||
@@ -61,8 +77,13 @@ export function isNoStarterCell(val: unknown): boolean {
  *  - Động cơ / máy sản xuất: ≤ 7,5 kW DOL; ≤ 45 kW S/D; > 45 kW SS (khởi động mềm).
  * Nhóm tải khác không gắn bộ khởi động.
  */
-export function suggestMotorStarter(category: string | undefined, ratedKw: number): MotorStarter | undefined {
+export function suggestMotorStarter(
+  category: string | undefined,
+  ratedKw: number,
+  name?: string
+): MotorStarter | undefined {
   if (!(ratedKw > 0)) return undefined;
+  if (isChillerName(name)) return undefined;
   if (category === 'FIRE_PUMP' || category === 'SMOKE_FAN') return ratedKw <= 11 ? 'DOL' : 'SD';
   if (category === 'MOTOR') return ratedKw <= 7.5 ? 'DOL' : ratedKw <= 45 ? 'SD' : 'SOFT';
   return undefined;

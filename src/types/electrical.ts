@@ -491,6 +491,11 @@ export interface ProjectSettings {
   voltagePhaseV: number; // 230V
   maxDropPowerPercent: number; // 5%
   maxDropLightingPercent: number; // 3%
+  /**
+   * Bỏ qua kiểm tra sụt áp các lộ cuối chiếu sáng / ổ cắm: chọn cáp theo Iz + ổn định nhiệt,
+   * không báo lỗi ΔU, tuyến cấp trên không chừa ngân sách ΔU cho các lộ này (vẫn tính ΔU để tham khảo).
+   */
+  skipDropLightingSocket?: boolean;
   standardLabel: string;
   breakerBrand?: BreakerBrand;
   /** Tính chọn chống sét lan truyền SPD cho các tủ (mặc định bật) */
@@ -686,6 +691,8 @@ export interface CalculatedNodeResult {
   segmentDropPercent: number;
   cumulativeDropPercent: number;
   allowedDropPercent: number;
+  /** Lộ chiếu sáng / ổ cắm được bỏ qua kiểm tra sụt áp (tùy chọn dự án) */
+  dropCheckSkipped?: boolean;
   /** Tiết diện tối thiểu ổn định nhiệt (mm2) */
   minThermalSectionMm2: number;
   /** Năng lượng I²t (A²s) dùng kiểm tra nhiệt k²S² ≥ I²t */

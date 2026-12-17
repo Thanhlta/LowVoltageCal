@@ -79,6 +79,7 @@ export function ProjectInfoModal({
     project.settings.maxDropLightingPercent
   );
   const [spdEnabled, setSpdEnabled] = useState(project.settings.spdEnabled !== false);
+  const [skipDropLS, setSkipDropLS] = useState(!!project.settings.skipDropLightingSocket);
   const [hasExternalLps, setHasExternalLps] = useState(!!project.settings.hasExternalLps);
   const [fireShuntTripEnabled, setFireShuntTripEnabled] = useState(project.settings.fireShuntTripEnabled !== false);
   const [lpsClass, setLpsClass] = useState<LpsClass>(project.settings.lpsClass ?? 'III');
@@ -105,6 +106,7 @@ export function ProjectInfoModal({
     setMaxDropPower(project.settings.maxDropPowerPercent);
     setMaxDropLight(project.settings.maxDropLightingPercent);
     setSpdEnabled(project.settings.spdEnabled !== false);
+    setSkipDropLS(!!project.settings.skipDropLightingSocket);
     setHasExternalLps(!!project.settings.hasExternalLps);
     setFireShuntTripEnabled(project.settings.fireShuntTripEnabled !== false);
     setLpsClass(project.settings.lpsClass ?? 'III');
@@ -145,6 +147,7 @@ export function ProjectInfoModal({
         breakerBrand,
         maxDropPowerPercent: Math.max(1, Math.min(10, Number(maxDropPower) || 5)),
         maxDropLightingPercent: Math.max(1, Math.min(10, Number(maxDropLight) || 3)),
+        skipDropLightingSocket: skipDropLS,
         spdEnabled,
         hasExternalLps,
         fireShuntTripEnabled,
@@ -393,6 +396,20 @@ export function ProjectInfoModal({
                 onChange={(e) => setMaxDropLight(Number(e.target.value))}
                 className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
               />
+            </div>
+            <div className="col-span-full">
+              <label className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={skipDropLS}
+                  onChange={(e) => setSkipDropLS(e.target.checked)}
+                />
+                Bỏ qua kiểm tra sụt áp các lộ chiếu sáng / ổ cắm
+              </label>
+              <div className="text-[11px] text-slate-500">
+                Lộ cuối loại Chiếu sáng / Ổ cắm chọn cáp theo Iz và ổn định nhiệt, không báo lỗi sụt áp; tuyến cấp lên tủ
+                không chừa ngân sách sụt áp cho các lộ này. ΔU vẫn được tính để tham khảo; vẫn kiểm tra ngắn mạch, Lmax.
+              </div>
             </div>
             <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">
               <div className="font-semibold text-slate-700">Hệ số an toàn chọn CB (Kat mặc định)</div>

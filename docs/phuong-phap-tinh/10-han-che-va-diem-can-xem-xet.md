@@ -60,6 +60,8 @@ Các quy tắc sau là lựa chọn thiết kế của công ty, cần nêu rõ 
 |---|---|
 | 16/12/2026 | Chia ngân sách sụt áp theo cấp (trước đây tuyến cấp tủ dùng hết ngân sách → lộ cuối phóng cáp). |
 | 16/12/2026 | Bỏ cáp 400 mm²; tuyến lớn ưu tiên nhiều sợi ≤ 300 mm². |
+| 17/12/2026 | Thêm tùy chọn dự án bỏ qua kiểm tra sụt áp lộ cuối chiếu sáng / ổ cắm (04 §3a). |
+| 17/12/2026 | Lộ động cơ 3 pha có bộ khởi động / biến tần ghi cáp 3C+E (không trung tính) thay cho 4C (04 §5); chiller (nhận theo tên) bỏ qua bộ khởi động, giữ 4C+E. |
 | 16/12/2026 | Nút "Xóa tiết diện tối thiểu" để chọn lại cáp sau khi phương pháp tính thay đổi. |
 | 16/12/2026 | Kat mặc định theo dự án (1,00 / 1,25 / 1,10), Excel để trống Kat thì theo dự án; CB cấp tủ ≥ CB lộ ra lớn nhất (xét nhiều cấp). |
 | 17/12/2026 | Cáp chống cháy: lộ cấp tải PCCC / luôn chạy và tủ chứa chúng ghi Cu/XLPE/PVC-Fr (trước ghi Cu/XLPE như tải thường). Chữ cáp đỏ trên SLD / PDF / CAD chỉ dành cho cáp chống cháy; trước đây tô đỏ mọi lộ ưu tiên chạy MPĐ. Promea: 47 lộ đổi sang cáp chống cháy. |

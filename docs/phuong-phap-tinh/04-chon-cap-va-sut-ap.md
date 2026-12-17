@@ -54,6 +54,17 @@ trần đoạn   = max(phần đều, sàn)
 - **Sàn:** khi cấp trên đã dùng gần hết giới hạn, đoạn dưới không phóng cáp lên cỡ khổng lồ. Phần mềm chọn cáp hợp lý và **báo lỗi sụt áp** để người thiết kế xử lý tuyến cấp phía trên.
 - **Không đạt trần với cả số sợi tối đa:** nới dần trần ×1,5, ×2, ×3 (không vượt phần còn lại) và chọn phương án gần mục tiêu nhất.
 
+## 3a. Tùy chọn bỏ qua sụt áp lộ chiếu sáng / ổ cắm
+
+Thông tin dự án → "Bỏ qua kiểm tra sụt áp các lộ chiếu sáng / ổ cắm" (mặc định tắt). Khi bật, áp dụng cho **lộ cuối** (phụ tải không có lộ con) thuộc nhóm Chiếu sáng hoặc Ổ cắm:
+
+- Tự chọn cáp: phương án rẻ nhất đạt Iz ≥ In CB và ổn định nhiệt, không xét trần ΔU.
+- Không báo lỗi / cảnh báo sụt áp (VOLTAGE_DROP, VOLTAGE_DROP_NEAR). ΔU đoạn và tích lũy vẫn tính, hiển thị "(bỏ qua kiểm tra)".
+- Chia ngân sách (§3): các lộ này không tính là một cấp và không kéo giới hạn nhánh về 3%. Tủ chỉ có lộ đèn / ổ cắm được xem như lộ cuối với giới hạn động lực.
+- Vẫn kiểm tra ngắn mạch, ổn định nhiệt, cắt từ / Lmax (lộ ổ cắm có RCD 30 mA thì theo RCD).
+
+Dùng khi tuyến lộ cuối chưa có chiều dài thực tế hoặc sụt áp lộ đèn / ổ cắm được kiểm tra riêng ở bản vẽ chiếu sáng.
+
 ## 4. Thuật toán tự chọn cáp
 
 1. **Phương án ứng viên:** mọi tổ hợp tiết diện × số sợi, từ 1 sợi đến số sợi tối đa.
@@ -88,6 +99,8 @@ trần đoạn   = max(phần đều, sàn)
 - 1 pha: `2xS+1E PE`.
 - 3 pha có S < 50: `4xS+1E PE`.
 - 3 pha có S ≥ 50: `3xS+1xN+1E PE`.
+- Lộ động cơ 3 pha qua bộ khởi động / biến tần (bơm, quạt, AHU, chiller… có ô "Khởi động" DOL, S/D, VFD, SS, TPR): không có trung tính → `3xS+1E PE` (3C+E) với mọi tiết diện, N = 0.
+- Riêng **chiller** (tên chứa "chiller" / "máy làm lạnh nước"): cấp nguồn đến tủ điều khiển riêng của chiller nên không gắn bộ khởi động trên lộ (bỏ qua cả khi ô "Khởi động" có ghi), cáp ghi như tủ: 4C+E, hoặc `3xS+1xN+1E` khi ≥ 50 mm².
 - Nhiều sợi song song: `n×(...)`.
 
 ## 6. Cáp máy phát và cáp tủ bù

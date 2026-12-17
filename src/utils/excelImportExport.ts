@@ -874,7 +874,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     // Ô trống → tự chọn theo nhóm tải & công suất; ghi "Không" / "-" → không gắn bộ khởi động
     const starterAuto =
       !starterGiven && !isNoStarterCell(starterCell) && kind === 'LOAD'
-        ? suggestMotorStarter(category, ratedPowerKw)
+        ? suggestMotorStarter(category, ratedPowerKw, nameRaw)
         : undefined;
     const starter = starterGiven ?? starterAuto;
     if (starterAuto) autoStarterCount++;
@@ -909,7 +909,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
       groupingCircuits,
       priorityLoad: priorityLoad || undefined,
       modeRole,
-      starter: kind === 'LOAD' && isStarterEligible({ kind: 'LOAD', category }) ? starter : undefined,
+      starter: kind === 'LOAD' && isStarterEligible({ kind: 'LOAD', category, name: nameRaw }) ? starter : undefined,
       warning: rowWarning,
     });
   });

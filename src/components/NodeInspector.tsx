@@ -2681,7 +2681,7 @@ export function NodeInspector({
                 ))}
               </select>
               {(() => {
-                const sug = suggestMotorStarter(node.category, node.ratedPowerKw ?? 0);
+                const sug = suggestMotorStarter(node.category, node.ratedPowerKw ?? 0, node.name);
                 return sug && sug !== node.starter ? (
                   <button
                     type="button"
@@ -2701,7 +2701,7 @@ export function NodeInspector({
               // Tự chọn bộ khởi động cho các tải động cơ / bơm / quạt bên dưới tủ chưa khai báo
               const missing: number[] = [0];
               const walk = (n: DistributionNode) => {
-                if (n.kind === 'LOAD' && !n.starter && suggestMotorStarter(n.category, n.ratedPowerKw ?? 0)) missing[0]++;
+                if (n.kind === 'LOAD' && !n.starter && suggestMotorStarter(n.category, n.ratedPowerKw ?? 0, n.name)) missing[0]++;
                 n.children.forEach(walk);
               };
               walk(node);
@@ -2709,7 +2709,7 @@ export function NodeInspector({
               const fill = (n: DistributionNode): DistributionNode => ({
                 ...n,
                 starter:
-                  n.kind === 'LOAD' && !n.starter ? suggestMotorStarter(n.category, n.ratedPowerKw ?? 0) ?? n.starter : n.starter,
+                  n.kind === 'LOAD' && !n.starter ? suggestMotorStarter(n.category, n.ratedPowerKw ?? 0, n.name) ?? n.starter : n.starter,
                 children: n.children.map(fill),
               });
               return (
@@ -3535,7 +3535,11 @@ export function NodeInspector({
           <div className="flex justify-between">
             <span className="text-slate-500">Trung tính N / Tiếp địa PE</span>
             <span className="font-mono tabular-nums font-medium text-slate-700">
-              N: {res.selectedRuns > 1 ? `${res.selectedRuns}×` : ''}1×{res.neutralSectionMm2}mm² · PE:{' '}
+              N:{' '}
+              {res.neutralSectionMm2 > 0
+                ? `${res.selectedRuns > 1 ? `${res.selectedRuns}×` : ''}1×${res.neutralSectionMm2}mm²`
+                : '—'}{' '}
+              · PE:{' '}
               {res.selectedRuns > 1 ? `${res.selectedRuns}×` : ''}1×{res.peSectionMm2}mm²
             </span>
           </div>
@@ -3573,7 +3577,8 @@ export function NodeInspector({
           <div className="flex justify-between">
             <span className="text-slate-500">Sụt áp đoạn / tích lũy</span>
             <span className="font-mono tabular-nums font-medium">
-              {res.segmentDropPercent}% / {res.cumulativeDropPercent}% (≤{res.allowedDropPercent}%)
+              {res.segmentDropPercent}% / {res.cumulativeDropPercent}%{' '}
+              {res.dropCheckSkipped ? '(bỏ qua kiểm tra)' : `(≤${res.allowedDropPercent}%)`}
             </span>
           </div>
           <div className="flex justify-between">

@@ -273,7 +273,7 @@ export function LoadScheduleTable({
                         <>
                           <div>{row.cableLabel}</div>
                           <div className="text-[10.5px] text-slate-500">
-                            N={row.neutralSectionMm2}mm² · PE={row.peSectionMm2}mm²
+                            N={row.neutralSectionMm2 > 0 ? `${row.neutralSectionMm2}mm²` : '—'} · PE={row.peSectionMm2}mm²
                           </div>
                         </>
                       )}

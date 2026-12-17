@@ -30,6 +30,7 @@ import {
   UPS_BATTERY_DISCHARGE_FACTOR,
 } from '../data/standards';
 import { selectSpd } from './spd';
+import { starterOf } from '../utils/motorStarter';
 import { mccbLetThroughI2t } from '../data/letThrough';
 import { OPERATING_MODES, branchActiveIn, computeLoadActivity, computeLoadRoles, loadActiveIn } from './operatingModes';
 import {
@@ -237,12 +238,14 @@ function formatCableLabel(
   sectionMm2: number,
   runs: number,
   isSinglePhase: boolean,
-  category?: DistributionNode['category']
+  category?: DistributionNode['category'],
+  /** Lộ động cơ qua bộ khởi động / biến tần (DOL, S/D, VFD, SS, TPR): không có trung tính → 3C+E */
+  noNeutral = false
 ): string {
   const pe = pickStandardPeSection(sectionMm2);
-  const cores = isSinglePhase ? '2x' : sectionMm2 >= 50 ? '3x' : '4x';
+  const cores = isSinglePhase ? '2x' : sectionMm2 >= 50 || noNeutral ? '3x' : '4x';
   const neutralPart =
-    !isSinglePhase && sectionMm2 >= 50
+    !isSinglePhase && !noNeutral && sectionMm2 >= 50
       ? `+1x${pickStandardNeutralSection(sectionMm2)}`
       : '';
   const pePart = `+1E${pe}`;
@@ -443,13 +446,32 @@ function aggregateLoads(
  * ngân sách nhánh = giới hạn nhỏ nhất của các tải bên dưới (có chiếu sáng → giới hạn chiếu sáng).
  * Lộ cuối (phụ tải / tủ gộp tải) dùng toàn bộ phần còn lại.
  */
-function makeDropBudget(settings: { maxDropPowerPercent: number; maxDropLightingPercent: number }) {
+export function isDropCheckSkipped(
+  node: Pick<DistributionNode, 'kind' | 'category' | 'children'>,
+  settings: { skipDropLightingSocket?: boolean }
+): boolean {
+  return (
+    !!settings.skipDropLightingSocket &&
+    node.kind === 'LOAD' &&
+    node.children.length === 0 &&
+    (node.category === 'LIGHTING' || node.category === 'SOCKET')
+  );
+}
+
+function makeDropBudget(settings: {
+  maxDropPowerPercent: number;
+  maxDropLightingPercent: number;
+  skipDropLightingSocket?: boolean;
+}) {
   const depthMemo = new Map<DistributionNode, number>();
   const allowMemo = new Map<DistributionNode, number>();
+  /** Lộ chiếu sáng / ổ cắm bỏ qua ΔU → không tính là một cấp cần chừa ngân sách */
+  const counted = (n: DistributionNode) => n.children.filter((c) => !isDropCheckSkipped(c, settings));
   const depth = (n: DistributionNode): number => {
     const hit = depthMemo.get(n);
     if (hit !== undefined) return hit;
-    const d = n.children.length === 0 ? 0 : 1 + Math.max(...n.children.map(depth));
+    const kids = counted(n);
+    const d = kids.length === 0 ? 0 : 1 + Math.max(...kids.map(depth));
     depthMemo.set(n, d);
     return d;
   };
@@ -458,12 +480,15 @@ function makeDropBudget(settings: { maxDropPowerPercent: number; maxDropLighting
     if (hit !== undefined) return hit;
     // Tủ có tải chiếu sáng → tuyến cấp phải chừa ngân sách theo giới hạn chiếu sáng
     // (sụt áp đã mất ở tuyến trên không thể bù bằng cách tăng cáp lộ đèn)
+    const kids = counted(n);
     const v =
       n.children.length === 0
         ? n.category === 'LIGHTING'
           ? settings.maxDropLightingPercent
           : settings.maxDropPowerPercent
-        : Math.min(...n.children.map(minAllowed));
+        : kids.length === 0
+          ? settings.maxDropPowerPercent
+          : Math.min(...kids.map(minAllowed));
     allowMemo.set(n, v);
     return v;
   };
@@ -528,6 +553,10 @@ function evaluateSegment(params: {
   upsCalc?: UpsCalculationResult;
   /** Loại phụ tải (lộ ổ cắm → bắt buộc RCD 30mA) */
   category?: DistributionNode['category'];
+  /** Bỏ qua kiểm tra sụt áp (lộ chiếu sáng / ổ cắm khi bật tùy chọn dự án): chọn cáp theo Iz + ổn định nhiệt */
+  skipDropCheck?: boolean;
+  /** Lộ động cơ 3 pha qua bộ khởi động / biến tần: cáp 3 lõi + PE, không có trung tính */
+  noNeutral?: boolean;
 }): CalculatedNodeResult {
   const {
     nodeId,
@@ -772,6 +801,9 @@ function evaluateSegment(params: {
     // Trần có thể lớn hơn phần còn lại khi cấp trên đã dùng gần hết → chấp nhận báo lỗi thay vì phóng cáp
     // Không đạt trần → nới dần (×1.5, ×2, ×3) để vẫn chọn phương án gần mục tiêu nhất (thêm sợi song song)
     // thay vì nhảy thẳng tới phương án rẻ nhất trong toàn bộ ngân sách.
+    if (params.skipDropCheck) {
+      return pickCheapest(() => true) ?? computeCableMetrics(CABLE_TABLE[CABLE_TABLE.length - 1].sectionMm2, maxRuns);
+    }
     const segCap = segmentDropCapPercent;
     const pickRelaxed = (cap: number) => {
       for (const f of [1, 1.5, 2, 3]) {
@@ -895,7 +927,7 @@ function evaluateSegment(params: {
           m.sectionMm2 * runs >= minSecTotal
         ) {
           return {
-            text: formatCableLabel(cable, m.sectionMm2, m.runs, isSinglePhase, category),
+            text: formatCableLabel(cable, m.sectionMm2, m.runs, isSinglePhase, category, params.noNeutral),
             iz: m.correctedAmpacityA,
             sectionMm2: m.sectionMm2,
             runs: m.runs,
@@ -1054,7 +1086,9 @@ function evaluateSegment(params: {
     });
   }
 
-  if (cumulativeDropPercent > allowedDropPercent && upstreamDropPercent >= allowedDropPercent - 0.2) {
+  if (params.skipDropCheck) {
+    // Tùy chọn dự án: bỏ qua kiểm tra sụt áp lộ chiếu sáng / ổ cắm — không báo lỗi / cảnh báo ΔU
+  } else if (cumulativeDropPercent > allowedDropPercent && upstreamDropPercent >= allowedDropPercent - 0.2) {
     // Nguyên nhân nằm ở cấp trên: tăng cáp lộ này không thể đưa ΔU về ngưỡng
     issues.push({
       code: 'VOLTAGE_DROP',
@@ -1107,7 +1141,7 @@ function evaluateSegment(params: {
       severity: 'WARNING',
       message: `Sụt áp tích lũy ${cumulativeDropPercent.toFixed(2)}% tiệm cận giới hạn ${allowedDropPercent}%.`,
       recommendation: nextRow
-        ? `Nếu tuyến thực tế dài hơn hoặc dự kiến tăng tải, nên tăng 1 cấp tiết diện lên ${formatCableLabel(cable, nextRow.sectionMm2, chosen.runs, isSinglePhase, category)} để dư biên độ sụt áp.`
+        ? `Nếu tuyến thực tế dài hơn hoặc dự kiến tăng tải, nên tăng 1 cấp tiết diện lên ${formatCableLabel(cable, nextRow.sectionMm2, chosen.runs, isSinglePhase, category, params.noNeutral)} để dư biên độ sụt áp.`
         : `Kiểm tra lại chiều dài thực tế tuyến cáp hoặc tăng số sợi song song để giữ biên độ sụt áp an toàn.`,
       action: nextRow
         ? {
@@ -1413,13 +1447,13 @@ function evaluateSegment(params: {
     isSpare: isSpare || undefined,
     buswayRatingA: busway?.ratedA,
     buswayIcwKa: busway?.icwKa,
-    neutralSectionMm2: isBusway || isSpare ? 0 : pickStandardNeutralSection(chosen.sectionMm2),
+    neutralSectionMm2: isBusway || isSpare || params.noNeutral ? 0 : pickStandardNeutralSection(chosen.sectionMm2),
     peSectionMm2: isBusway || isSpare ? 0 : pickStandardPeSection(chosen.sectionMm2),
     cableLabel: isSpare
       ? ''
       : busway
       ? `Busway ${cable.material} ${busway.ratedA}A 3P+N+PE (Icw ${busway.icwKa}kA)`
-      : formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase, category),
+      : formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase, category, params.noNeutral),
     deratingFactorK: isBusway ? buswayAmbientFactor(cable.ambientTempC) : kTotal,
     baseAmpacityA: chosen.baseAmpacityA,
     correctedAmpacityA: chosen.correctedAmpacityA,
@@ -1463,6 +1497,7 @@ function evaluateSegment(params: {
     segmentDropPercent: isSpare ? 0 : Number(chosen.segmentDropPercent.toFixed(2)),
     cumulativeDropPercent: Number((isSpare ? upstreamDropPercent : cumulativeDropPercent).toFixed(2)),
     allowedDropPercent,
+    dropCheckSkipped: params.skipDropCheck || undefined,
     minThermalSectionMm2: Number(minThermalSectionMm2.toFixed(1)),
     thermalI2t: Math.round(thermalI2t || Math.pow(minThermalSectionMm2 * thermalK, 2)),
     thermalI2tBasis:
@@ -2996,6 +3031,8 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
             allowedDropPercent: allowedDrop,
             segmentDropCapPercent: dropBudget.segmentCap(child, parentResult.cumulativeDropPercent),
             isLeaf: child.children.length === 0,
+            skipDropCheck: isDropCheckSkipped(child, settings),
+            noNeutral: !isSinglePhaseSupply(child) && !!starterOf(child),
             minBreakerInA: child.children.length > 0 ? outgoingBreakerFloorA(child) : undefined,
             projectBreakerBrand,
             upsCalc: childUpsCalc,
