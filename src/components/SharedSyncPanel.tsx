@@ -1,5 +1,6 @@
 import { GENERATOR_RATINGS_KVA } from '../data/standards';
-import type { Project, SharedSyncConfig, SystemCalculationResult } from '../types/electrical';
+import { sharedSyncMembers } from '../engine/calculator';
+import type { Project, SharedSyncConfig, SharedSyncMember, SystemCalculationResult } from '../types/electrical';
 import { ensureProjectSubstations } from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
 
@@ -10,8 +11,8 @@ interface Props {
 }
 
 /**
- * Tủ hòa đồng bộ (SYNC) dùng chung cho 2 MSB: n tổ MPĐ hòa lên thanh cái SYNC, 2 lộ ra
- * → MSB ưu tiên / MSB không ưu tiên. Công suất tổ máy chọn theo kịch bản vận hành nặng nhất.
+ * Tủ hòa đồng bộ (SYNC) dùng chung cho 2 MSB trở lên: n tổ MPĐ hòa lên thanh cái SYNC, mỗi MSB một lộ ra.
+ * MPĐ chỉ cấp tải ưu tiên + tải luôn chạy + PCCC của từng MSB; tải không ưu tiên không tính.
  */
 export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
   const msbs = ensureProjectSubstations(project).flatMap((s) =>
@@ -22,17 +23,37 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
   const cfg: SharedSyncConfig = project.sharedSync ?? {
     enabled: false,
     code: 'SYNC-01',
-    priorityMsbId: msbs[0].id,
-    nonPriorityMsbId: msbs[1].id,
-    nonPriorityOnGridLoss: false,
+    members: msbs.map((m, i) => ({ msbId: m.id, cableLengthM: 30 + 30 * i })),
     unitCount: 2,
     unitKva: 1000,
     autoSelect: true,
-    priorityCableLengthM: 30,
-    nonPriorityCableLengthM: 60,
   };
+  const members = sharedSyncMembers(cfg);
   const set = (patch: Partial<SharedSyncConfig>) =>
     onUpdateProject((p) => ({ ...p, sharedSync: { ...cfg, ...p.sharedSync, ...patch } }));
+  /** Ghi danh sách thành viên mới (bỏ các trường cũ 2 MSB) */
+  const setMembers = (list: SharedSyncMember[]) =>
+    set({
+      members: list,
+      priorityMsbId: undefined,
+      nonPriorityMsbId: undefined,
+      nonPriorityOnGridLoss: undefined,
+      priorityCableLengthM: undefined,
+      nonPriorityCableLengthM: undefined,
+      priorityConductor: undefined,
+      nonPriorityConductor: undefined,
+    });
+  const toggle = (id: string, on: boolean) =>
+    setMembers(
+      on
+        ? [...members, { msbId: id, cableLengthM: 30 }].sort(
+            (a, b) => msbs.findIndex((m) => m.id === a.msbId) - msbs.findIndex((m) => m.id === b.msbId)
+          )
+        : members.filter((m) => m.msbId !== id)
+    );
+  const patchMember = (id: string, patch: Partial<SharedSyncMember>) =>
+    setMembers(members.map((m) => (m.msbId === id ? { ...m, ...patch } : m)));
+
   const r = calc.sharedSync;
   const input = 'w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded';
   const lbl = 'block text-[11px] font-medium text-slate-500 mb-1';
@@ -42,11 +63,11 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Tủ hòa đồng bộ dùng chung 2 MSB {cfg.enabled ? `(${cfg.code})` : ''}
+            Tủ hòa đồng bộ dùng chung nhiều MSB {cfg.enabled ? `(${cfg.code})` : ''}
           </h2>
           <p className="text-xs text-slate-500">
-            n tổ MPĐ hòa lên thanh cái SYNC, 2 lộ ra (ACB / MCCB): 1 lộ → MSB ưu tiên, 1 lộ → MSB không ưu tiên. Tổ máy
-            chọn theo trạng thái vận hành nặng nhất của các lộ đang đóng.
+            n tổ MPĐ hòa lên thanh cái SYNC, mỗi MSB một lộ ra (ACB / MCCB). MPĐ chỉ cấp tải ưu tiên, tải luôn chạy và tải
+            PCCC của từng MSB — tải không ưu tiên không tính, không dự phòng công suất.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -82,56 +103,16 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                   ))}
                 </select>
               </div>
-              <div>
-                <label className={lbl}>MSB ưu tiên</label>
-                <select className={input} value={cfg.priorityMsbId} onChange={(e) => set({ priorityMsbId: e.target.value })}>
-                  {msbs.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className={lbl}>MSB không ưu tiên</label>
-                <select className={input} value={cfg.nonPriorityMsbId} onChange={(e) => set({ nonPriorityMsbId: e.target.value })}>
-                  {msbs.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <div className="col-span-2">
-                <label className={lbl}>Khi mất lưới (không cháy)</label>
+                <label className={lbl}>Dẫn điện tổ máy → SYNC</label>
                 <select
                   className={input}
-                  value={cfg.nonPriorityOnGridLoss ? 'BOTH' : 'PRIORITY'}
-                  onChange={(e) => set({ nonPriorityOnGridLoss: e.target.value === 'BOTH' })}
+                  value={cfg.unitConductor ?? 'CABLE'}
+                  onChange={(e) => set({ unitConductor: e.target.value as 'CABLE' | 'BUSWAY' })}
                 >
-                  <option value="PRIORITY">Chỉ cấp MSB ưu tiên (lộ không ưu tiên mở)</option>
-                  <option value="BOTH">Cấp cả 2 MSB (đóng cả 2 lộ)</option>
+                  <option value="CABLE">Cáp</option>
+                  <option value="BUSWAY">Busway</option>
                 </select>
-              </div>
-              <div>
-                <label className={lbl}>Cáp SYNC → MSB ưu tiên (m)</label>
-                <input
-                  type="number"
-                  min={3}
-                  className={input}
-                  value={cfg.priorityCableLengthM}
-                  onChange={(e) => set({ priorityCableLengthM: Math.max(3, Number(e.target.value) || 3) })}
-                />
-              </div>
-              <div>
-                <label className={lbl}>Cáp SYNC → MSB không ưu tiên (m)</label>
-                <input
-                  type="number"
-                  min={3}
-                  className={input}
-                  value={cfg.nonPriorityCableLengthM}
-                  onChange={(e) => set({ nonPriorityCableLengthM: Math.max(3, Number(e.target.value) || 3) })}
-                />
               </div>
               <label className="col-span-2 inline-flex items-center gap-2 text-xs text-slate-700">
                 <input type="checkbox" checked={cfg.autoSelect} onChange={(e) => set({ autoSelect: e.target.checked })} />
@@ -150,10 +131,52 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                 </div>
               )}
             </div>
+
+            <div>
+              <div className="text-[11px] font-semibold text-slate-700 mb-1">MSB dùng chung tủ SYNC · lộ SYNC → MSB</div>
+              <div className="space-y-1.5">
+                {msbs.map((m) => {
+                  const mem = members.find((x) => x.msbId === m.id);
+                  return (
+                    <div key={m.id} className="p-2 border border-slate-200 rounded">
+                      <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+                        <input type="checkbox" checked={!!mem} onChange={(e) => toggle(m.id, e.target.checked)} />
+                        <span className="font-mono">{m.label}</span>
+                      </label>
+                      {mem && (
+                        <div className="mt-1.5 grid grid-cols-2 gap-2">
+                          <div>
+                            <label className={lbl}>Lộ SYNC → MSB L (m)</label>
+                            <input
+                              type="number"
+                              min={3}
+                              className={input}
+                              value={mem.cableLengthM}
+                              onChange={(e) => patchMember(m.id, { cableLengthM: Math.max(3, Number(e.target.value) || 3) })}
+                            />
+                          </div>
+                          <div>
+                            <label className={lbl}>Dẫn điện</label>
+                            <select
+                              className={input}
+                              value={mem.conductor ?? 'CABLE'}
+                              onChange={(e) => patchMember(m.id, { conductor: e.target.value as 'CABLE' | 'BUSWAY' })}
+                            >
+                              <option value="CABLE">Cáp</option>
+                              <option value="BUSWAY">Busway</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
             <p className="text-[10.5px] text-slate-500 leading-tight">
-              MSB ưu tiên: MPĐ cấp các lộ đánh dấu "Tải ưu tiên (MPĐ)" + tải luôn chạy. MSB không ưu tiên khi đóng: cấp toàn
-              bộ tải. Khi cháy: tải PCCC của cả 2 MSB. cosφ, X''d, kích từ, bộ cắt và cáp tổ máy lấy theo cấu hình MPĐ của
-              MSB ưu tiên; ATS / ACB liên động theo cấu hình MPĐ của từng MSB.
+              Mỗi MSB: MPĐ cấp các lộ đánh dấu "Tải ưu tiên (MPĐ)" + tải luôn chạy khi mất lưới, tải PCCC khi cháy. Công
+              suất tổ máy theo kịch bản nặng hơn của tổng các MSB. CB, cáp / busway lộ SYNC → MSB và ATS theo tải ưu tiên /
+              PCCC của riêng MSB đó. cosφ, X''d, kích từ, bộ cắt và cáp tổ máy lấy theo cấu hình MPĐ của MSB đầu tiên.
             </p>
           </div>
 
@@ -186,8 +209,11 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
                     <th className="text-left p-2">Kịch bản vận hành</th>
-                    <th className="text-right p-2">Lộ → {r.priorityMsbCode}</th>
-                    <th className="text-right p-2">Lộ → {r.nonPriorityMsbCode}</th>
+                    {r.memberMsbCodes.map((c) => (
+                      <th key={c} className="text-right p-2">
+                        Lộ → {c}
+                      </th>
+                    ))}
                     <th className="text-right p-2">Tổng</th>
                     <th className="text-right p-2">Cỡ tổ máy cần</th>
                   </tr>
@@ -196,17 +222,17 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                   {r.scenarios.map((s) => (
                     <tr
                       key={s.key}
-                      className={`border-t border-slate-100 ${s.applies ? '' : 'text-slate-400'} ${
-                        s.key === r.governingCase ? 'font-semibold bg-red-50' : ''
-                      }`}
+                      className={`border-t border-slate-100 ${s.key === r.governingCase ? 'font-semibold bg-red-50' : ''}`}
                     >
                       <td className="p-2">
                         {s.label}
-                        {!s.applies && ' (phương án không chọn)'}
                         {s.key === r.governingCase && ' — quyết định'}
                       </td>
-                      <td className="p-2 text-right font-mono">{s.priorityKva} kVA</td>
-                      <td className="p-2 text-right font-mono">{s.nonPriorityKva} kVA</td>
+                      {s.perMsb.map((x) => (
+                        <td key={x.msbId} className="p-2 text-right font-mono">
+                          {x.kva} kVA
+                        </td>
+                      ))}
                       <td className="p-2 text-right font-mono">{s.totalKva} kVA</td>
                       <td className="p-2 text-right font-mono">
                         {s.unitCountAtMax
@@ -225,16 +251,14 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                     <th className="text-left p-2">Đóng khi</th>
                     <th className="text-right p-2">I max</th>
                     <th className="text-left p-2">CB lộ ra</th>
-                    <th className="text-left p-2">Cáp</th>
+                    <th className="text-left p-2">Cáp / busway</th>
                     <th className="text-left p-2">Chuyển nguồn tại MSB</th>
                   </tr>
                 </thead>
                 <tbody>
                   {r.outputs.map((o) => (
-                    <tr key={o.role} className="border-t border-slate-100">
-                      <td className="p-2 font-mono">
-                        → {o.msbCode} {o.role === 'PRIORITY' ? '(ưu tiên)' : '(không ưu tiên)'}
-                      </td>
+                    <tr key={o.msbId} className="border-t border-slate-100">
+                      <td className="p-2 font-mono">→ {o.msbCode}</td>
                       <td className="p-2">{o.energizedIn.join(', ')}</td>
                       <td className="p-2 text-right font-mono">{o.maxCurrentA} A</td>
                       <td className="p-2 font-mono">{o.breakerLabel}</td>
@@ -247,7 +271,7 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                 </tbody>
               </table>
 
-              {r.issues.map((i, k) => (
+              {[...r.issues, ...(r.memberIssues ?? [])].map((i, k) => (
                 <div
                   key={k}
                   className={`p-3 text-xs rounded border ${
@@ -261,7 +285,7 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
             </div>
           ) : (
             <div className="lg:col-span-2 p-4 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded">
-              Chọn 2 MSB khác nhau cho lộ ưu tiên và không ưu tiên.
+              Chọn ít nhất 2 MSB dùng chung tủ SYNC.
             </div>
           )}
         </div>

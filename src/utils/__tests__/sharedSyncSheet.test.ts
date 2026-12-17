@@ -7,14 +7,19 @@ import { buildTemplateSldDxfString, planTemplateSldSheets } from '../cadSldTempl
 import type { Project } from '../../types/electrical';
 
 const withSync = (enabled: boolean): Project => {
-  const p = PRESET_PROJECTS.find((x) => x.id === 'preset-multi-substation-tpl')!;
-  const msbs = ensureProjectSubstations(p).flatMap((s) => s.msbs);
+  const p: Project = structuredClone(PRESET_PROJECTS.find((x) => x.id === 'preset-multi-substation-tpl')!);
+  p.substations = ensureProjectSubstations(p);
+  const msbs = p.substations.flatMap((s) => s.msbs);
+  // Mỗi MSB có ít nhất 1 lộ ưu tiên (MPĐ chỉ cấp tải ưu tiên + PCCC)
+  msbs.forEach((m) => (m.rootMsb.children[0].priorityLoad = true));
   return {
     ...p,
     sharedSync: {
-      enabled, code: 'MSB-SYNC', priorityMsbId: msbs[0].id, nonPriorityMsbId: msbs[1].id,
-      nonPriorityOnGridLoss: true, unitCount: 2, unitKva: 500, autoSelect: true,
-      priorityCableLengthM: 30, nonPriorityCableLengthM: 60,
+      enabled, code: 'MSB-SYNC', unitCount: 2, unitKva: 500, autoSelect: true,
+      members: [
+        { msbId: msbs[0].id, cableLengthM: 30 },
+        { msbId: msbs[1].id, cableLengthM: 60 },
+      ],
     },
   };
 };
@@ -28,7 +33,7 @@ describe('Xuất CAD/PDF: tủ hòa đồng bộ dùng chung', () => {
     const texts = sheets[0].rec.prims.filter((x) => x.k === 'text').map((x) => (x as { value: string }).value);
     expect(texts.filter((t) => /^GENERATOR \d: /.test(t))).toHaveLength(2);
     for (const q of ['Q1', 'Q2', 'Q3', 'Q4']) expect(texts.some((t) => t.startsWith(`ACB(${q})`) || t.startsWith(`MCCB(${q})`))).toBe(true);
-    expect(texts.some((t) => /^ĐẾN .*\(ƯU TIÊN\)/.test(t))).toBe(true);
+    expect(texts.some((t) => /^ĐẾN .*\(ƯU TIÊN \+ PCCC\)/.test(t))).toBe(true);
     expect(texts).toContain('AUTO-SYNCHRONIZE');
     expect(texts.some((t) => /\dAT$/.test(t) && !/\/0AT$/.test(t))).toBe(true);
     // MSB thành viên ghi nguồn dự phòng từ tủ hòa

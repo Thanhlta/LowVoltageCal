@@ -328,46 +328,65 @@ export interface GeneratorConfig {
   sharedSyncCode?: string;
   syncOutputCurrentA?: number;
   syncOutputCableLengthM?: number;
+  /** Dây dẫn MPĐ → ATS / tủ hòa: cáp (mặc định) hoặc busway (tự chọn cỡ) */
+  unitConductor?: 'CABLE' | 'BUSWAY';
+  /** Dây dẫn tủ hòa SYNC → ATS / MSB: cáp (mặc định) hoặc busway */
+  syncConductor?: 'CABLE' | 'BUSWAY';
+}
+
+/** Lộ ra tủ SYNC dùng chung → một MSB thành viên */
+export interface SharedSyncMember {
+  msbId: string;
+  /** Chiều dài lộ SYNC → MSB (m) */
+  cableLengthM: number;
+  /** Cáp (mặc định) hoặc busway */
+  conductor?: 'CABLE' | 'BUSWAY';
 }
 
 /**
- * Tủ hòa đồng bộ (SYNC) dùng chung cho 2 MSB: n tổ MPĐ hòa lên thanh cái SYNC, 2 lộ ra (ACB/MCCB):
- * lộ → MSB ưu tiên và lộ → MSB không ưu tiên. Tại mỗi MSB, ATS / ACB liên động theo cấu hình MPĐ của MSB đó.
- * Thông số tổ máy (cosφ, X''d, kích từ, bộ cắt, cáp tổ máy) lấy theo cấu hình MPĐ của MSB ưu tiên.
+ * Tủ hòa đồng bộ (SYNC) dùng chung cho 2 MSB trở lên: n tổ MPĐ hòa lên thanh cái SYNC, mỗi MSB một lộ ra.
+ * MPĐ chỉ cấp tải ưu tiên + tải luôn chạy + PCCC của từng MSB (tải không ưu tiên không tính, không dự phòng).
  */
 export interface SharedSyncConfig {
   enabled: boolean;
   code: string;
-  priorityMsbId: string;
-  nonPriorityMsbId: string;
-  /** Mất lưới (không cháy): đóng cả lộ → MSB không ưu tiên (MPĐ gánh cả 2 MSB) */
-  nonPriorityOnGridLoss: boolean;
+  /** Các MSB dùng chung tủ SYNC (≥ 2) */
+  members?: SharedSyncMember[];
   unitCount: number;
   unitKva: number;
   autoSelect: boolean;
-  /** Chiều dài cáp lộ SYNC → MSB ưu tiên / không ưu tiên (m) */
-  priorityCableLengthM: number;
-  nonPriorityCableLengthM: number;
+  /** Dây dẫn tổ máy → SYNC: cáp (mặc định) hoặc busway */
+  unitConductor?: 'CABLE' | 'BUSWAY';
+  /** @deprecated cấu hình cũ 2 MSB (ưu tiên / không ưu tiên) — tự chuyển sang members */
+  priorityMsbId?: string;
+  /** @deprecated */
+  nonPriorityMsbId?: string;
+  /** @deprecated không còn dùng: MPĐ không cấp tải không ưu tiên */
+  nonPriorityOnGridLoss?: boolean;
+  /** @deprecated */
+  priorityCableLengthM?: number;
+  /** @deprecated */
+  nonPriorityCableLengthM?: number;
+  /** @deprecated */
+  priorityConductor?: 'CABLE' | 'BUSWAY';
+  /** @deprecated */
+  nonPriorityConductor?: 'CABLE' | 'BUSWAY';
 }
 
 export interface SharedSyncScenario {
-  key: 'GRID_LOSS_PRIORITY' | 'GRID_LOSS_BOTH' | 'FIRE';
+  key: 'GRID_LOSS' | 'FIRE';
   label: string;
-  /** Tải thiết kế qua từng lộ ra và tổng (đã nhân dự phòng phát triển, trừ PCCC) */
-  priorityKva: number;
-  nonPriorityKva: number;
+  /** Tải thiết kế (ưu tiên + luôn chạy, hoặc PCCC) qua từng lộ ra (đã nhân dự phòng phát triển) */
+  perMsb: { msbId: string; msbCode: string; kva: number }[];
   totalKw: number;
   totalKva: number;
   /** Cỡ tổ máy cần nếu thiết kế theo riêng kịch bản này */
   unitKvaNeeded: number;
   /** Cỡ lớn nhất vẫn không đủ với số tổ đã chọn → số tổ cần (cỡ lớn nhất, mang tải ≤ 80%) */
   unitCountAtMax?: number;
-  /** Kịch bản này có được áp dụng theo cấu hình (mất lưới chỉ 1 trong 2 phương án) */
-  applies: boolean;
 }
 
 export interface SharedSyncOutput {
-  role: 'PRIORITY' | 'NON_PRIORITY';
   msbId: string;
   msbCode: string;
   maxCurrentA: number;
@@ -381,9 +400,7 @@ export interface SharedSyncOutput {
 
 export interface SharedSyncCalculation {
   code: string;
-  priorityMsbCode: string;
-  nonPriorityMsbCode: string;
-  nonPriorityOnGridLoss: boolean;
+  memberMsbCodes: string[];
   scenarios: SharedSyncScenario[];
   governingCase: SharedSyncScenario['key'];
   requiredKw: number;
@@ -398,8 +415,11 @@ export interface SharedSyncCalculation {
   unitCableLabel: string;
   ik3TotalKa: number;
   outputs: SharedSyncOutput[];
+  /** Trạng thái chung: lỗi riêng tủ SYNC + lỗi cáp / CB tổ máy và lộ ra SYNC tính trong các MSB */
   status: CheckStatus;
   issues: CheckIssue[];
+  /** Lỗi cáp / CB tổ máy và lộ ra SYNC → MSB (đã tính trong MPĐ của từng MSB, hiện lại ở tủ SYNC) */
+  memberIssues?: CheckIssue[];
 }
 
 /** ACB liên lạc giữa phân đoạn không ưu tiên và phân đoạn ưu tiên của MSB */

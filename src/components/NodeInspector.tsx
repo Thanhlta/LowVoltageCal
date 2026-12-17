@@ -1661,7 +1661,7 @@ export function NodeInspector({
                       Chỉ cấp tải ưu tiên & PCCC của {msbUnit.rootMsb.code}
                     </option>
                     <option value="ALL_LOADS" disabled={gen.priorityBusSplit === true}>
-                      Cấp 100% toàn bộ phụ tải của {msbUnit.rootMsb.code}
+                      Cấp 100% toàn bộ tải của {msbUnit.rootMsb.code} (chỉ khi CĐT yêu cầu — dư công suất)
                     </option>
                   </select>
                 </div>
@@ -1879,6 +1879,34 @@ export function NodeInspector({
                     />
                   </div>
                 </div>
+
+                {/* Dây dẫn MPĐ: cáp hoặc busway (tự chọn cỡ theo In CB, Icw, sụt áp) */}
+                {!calc.sharedSync?.outputs.some((o) => o.msbId === msbUnit.id) && (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Dẫn điện MPĐ → ATS / tủ hòa</label>
+                    <select
+                      value={gen.unitConductor ?? 'CABLE'}
+                      onChange={(e) => updateThisGen((g) => ({ ...g, unitConductor: e.target.value as 'CABLE' | 'BUSWAY' }))}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      <option value="CABLE">Cáp</option>
+                      <option value="BUSWAY">Busway</option>
+                    </select>
+                  </div>
+                  {gen.unitCount >= 2 && (<div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Dẫn điện tủ hòa → ATS</label>
+                    <select
+                      value={gen.syncConductor ?? 'CABLE'}
+                      onChange={(e) => updateThisGen((g) => ({ ...g, syncConductor: e.target.value as 'CABLE' | 'BUSWAY' }))}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      <option value="CABLE">Cáp</option>
+                      <option value="BUSWAY">Busway</option>
+                    </select>
+                  </div>)}
+                </div>
+                )}
 
                 {/* Bảo vệ ngắn mạch khi chạy MPĐ: bộ cắt CB & kích từ */}
                 <div className="mt-3 grid grid-cols-3 gap-2">

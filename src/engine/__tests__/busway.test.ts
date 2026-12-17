@@ -71,3 +71,18 @@ describe('Busway thay cáp (tùy chọn)', () => {
     expect(r.buswayRatingA).toBeUndefined();
   });
 });
+
+describe('Busway cho MPĐ và tủ hòa', () => {
+  it('MPĐ 2 tổ: chọn busway cho đoạn MPĐ → tủ hòa và tủ hòa → ATS', async () => {
+    const { PRESET_PROJECTS } = await import('../../data/presets');
+    const { ensureProjectSubstations } = await import('../../utils/treeHelpers');
+    const { calculateSystem } = await import('../calculator');
+    const p: any = structuredClone(PRESET_PROJECTS[0]);
+    p.substations = ensureProjectSubstations(p);
+    const m = p.substations[0].msbs[0];
+    m.generator = { ...m.generator, enabled: true, unitCount: 2, unitConductor: 'BUSWAY', syncConductor: 'BUSWAY' };
+    const g = calculateSystem(p).msbsById[m.id].generator;
+    expect(g.unitCableLabel).toMatch(/^Busway/);
+    expect(g.syncCableLabel).toMatch(/^Busway/);
+  });
+});

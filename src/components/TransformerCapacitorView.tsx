@@ -429,11 +429,11 @@ export function TransformerCapacitorView({
         </div>
         {(() => {
           const ss = resolveSharedSync(project);
-          return ss && (ss.priorityMsbId === activeMsb.id || ss.nonPriorityMsbId === activeMsb.id) ? (
+          return ss && ss.members.some((m) => m.msbId === activeMsb.id) ? (
             <div className="p-3 text-xs bg-sky-50 border border-sky-200 text-sky-900 rounded">
-              {activeMsb.rootMsb.code} được cấp từ tủ hòa đồng bộ dùng chung <b>{ss.code}</b> (lộ{' '}
-              {ss.priorityMsbId === activeMsb.id ? 'ưu tiên' : 'không ưu tiên'}). Số tổ / công suất máy phát chọn ở mục tủ
-              SYNC phía trên; phần dưới đây chỉ dùng cho ATS, cáp và bảo vệ của {activeMsb.rootMsb.code}.
+              {activeMsb.rootMsb.code} được cấp từ tủ hòa đồng bộ dùng chung <b>{ss.code}</b> (MPĐ chỉ cấp tải ưu tiên +
+              PCCC của {activeMsb.rootMsb.code}). Số tổ / công suất máy phát chọn ở mục tủ SYNC phía trên; phần dưới đây
+              chỉ dùng cho ATS, cáp và bảo vệ của {activeMsb.rootMsb.code}.
             </div>
           ) : null;
         })()}
@@ -462,7 +462,7 @@ export function TransformerCapacitorView({
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
                 >
                   <option value="PRIORITY_ONLY">Chỉ cấp tải ưu tiên &amp; PCCC</option>
-                  <option value="ALL_LOADS">Cấp 100% toàn bộ phụ tải</option>
+                  <option value="ALL_LOADS">Cấp 100% toàn bộ tải (chỉ khi CĐT yêu cầu — dư công suất)</option>
                 </select>
               </div>
 

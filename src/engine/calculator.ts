@@ -51,6 +51,7 @@ import {
   GeneratorConfig,
   MsbCalculationResult,
   ModeLoad,
+  SharedSyncMember,
   MsbUnit,
   OperatingMode,
   NodeKind,
@@ -2214,7 +2215,12 @@ function computeGeneratorForMsb(params: {
         designCurrentA,
         phaseCurrentsA: { L1: designCurrentA, L2: designCurrentA, L3: designCurrentA },
       },
-      cable: suffix === 'unit' ? genCableInput : { ...genCableInput, autoSelect: true, lengthM },
+      cable: (() => {
+        const base = suffix === 'unit' ? genCableInput : { ...genCableInput, autoSelect: true, lengthM };
+        const conductor = suffix === 'unit' ? genConfig.unitConductor : genConfig.syncConductor;
+        // Busway: tự chọn cỡ theo In CB, Icw và sụt áp
+        return conductor === 'BUSWAY' ? { ...base, conductor: 'BUSWAY' as const, autoSelect: true } : base;
+      })(),
       breaker: {
         autoSelect: false,
         type: br.type,
@@ -2314,7 +2320,8 @@ function computeGeneratorForMsb(params: {
   const syncCableAdapted = syncCable ? adaptGenMagTrip(syncCable, syncBreakerInA) : undefined;
   const syncCableLabel = syncCable ? syncCable.cableLabel : unitCableLabel;
   const isInterlock = genConfig.atsInterlockType === 'ACB_INTERLOCK';
-  const atsTargetA = Math.max(normalSourceCurrentA, totalRatedCurrentA);
+  // Tủ SYNC dùng chung: phía MPĐ của ATS chỉ mang dòng lộ SYNC → MSB này (không phải tổng các tổ máy)
+  const atsTargetA = Math.max(normalSourceCurrentA, genConfig.sharedSyncCode ? syncOutA : totalRatedCurrentA);
   // ATS: một thiết bị mang cả 2 nguồn → theo dòng lớn hơn. 2 ACB liên động: CB phía lưới theo tải MSB
   // (= CB tổng MSB), CB phía MPĐ theo tải MPĐ (interlockGenBreakerInA bên dưới).
   const atsRatingA =
@@ -2397,8 +2404,7 @@ function computeGeneratorForMsb(params: {
         message:
           'Chế độ tải ưu tiên đang có tổng công suất = 0 kVA. Hãy đánh dấu "Tải ưu tiên" ở tủ DB hoặc phụ tải cần cấp MPĐ.',
         recommendation:
-          'Mở từng tủ DB/phụ tải thiết yếu (bơm PCCC, thang máy, chiếu sáng sự cố...) và tích chọn "Phụ tải ưu tiên", hoặc chuyển MPĐ sang chế độ cấp toàn bộ tải.',
-        action: { label: 'Cấp toàn bộ tải', kind: 'SET_GEN_ALL_LOADS' },
+          'MPĐ chỉ cấp tải ưu tiên + PCCC: đánh dấu "Tải ưu tiên (MPĐ)" ở tủ DB / phụ tải thiết yếu (thang máy, chiếu sáng sự cố, bơm sinh hoạt, CNTT…). Tải PCCC tự nhận theo nhóm tải.',
       });
     }
     if (genLoadingPercent > 100) {
@@ -3398,82 +3404,99 @@ export function isSinglePhaseSupply(node: DistributionNode): boolean {
   return node.phase !== '3P' || (node.kind !== 'LOAD' && !!node.ups?.enabled && node.ups.phaseMode === '1P_1P');
 }
 
-/** Tủ SYNC dùng chung hợp lệ: bật, 2 MSB khác nhau và đều tồn tại */
-export function resolveSharedSync(project: Project): SharedSyncConfig | null {
-  const ss = project.sharedSync;
-  if (!ss?.enabled || !ss.priorityMsbId || !ss.nonPriorityMsbId || ss.priorityMsbId === ss.nonPriorityMsbId) return null;
-  const ids = new Set(getNormalizedSubstations(project).flatMap((s) => s.msbs.map((m) => m.id)));
-  return ids.has(ss.priorityMsbId) && ids.has(ss.nonPriorityMsbId) ? ss : null;
+/** Thành viên tủ SYNC dùng chung (chuyển cấu hình cũ 2 MSB ưu tiên / không ưu tiên sang danh sách) */
+export function sharedSyncMembers(ss: SharedSyncConfig | undefined | null): SharedSyncMember[] {
+  if (!ss) return [];
+  if (ss.members && ss.members.length) return ss.members;
+  const out: SharedSyncMember[] = [];
+  if (ss.priorityMsbId)
+    out.push({ msbId: ss.priorityMsbId, cableLengthM: ss.priorityCableLengthM ?? 30, conductor: ss.priorityConductor });
+  if (ss.nonPriorityMsbId && ss.nonPriorityMsbId !== ss.priorityMsbId)
+    out.push({ msbId: ss.nonPriorityMsbId, cableLengthM: ss.nonPriorityCableLengthM ?? 60, conductor: ss.nonPriorityConductor });
+  return out;
 }
 
-/** Thay cấu hình MPĐ của 2 MSB thành viên tủ SYNC dùng chung */
+/** Tủ SYNC dùng chung hợp lệ: bật, ≥ 2 MSB khác nhau và đều tồn tại (trả về cấu hình đã chuẩn hóa members) */
+export function resolveSharedSync(project: Project): (SharedSyncConfig & { members: SharedSyncMember[] }) | null {
+  const ss = project.sharedSync;
+  if (!ss?.enabled) return null;
+  const ids = new Set(getNormalizedSubstations(project).flatMap((s) => s.msbs.map((m) => m.id)));
+  const seen = new Set<string>();
+  const members = sharedSyncMembers(ss).filter((m) => ids.has(m.msbId) && !seen.has(m.msbId) && seen.add(m.msbId));
+  return members.length >= 2 ? { ...ss, members } : null;
+}
+
+/** Thay cấu hình MPĐ của các MSB thành viên tủ SYNC dùng chung */
 function withMemberGenerators(
   project: Project,
-  ss: SharedSyncConfig,
-  map: (role: 'PRIORITY' | 'NON_PRIORITY', g: GeneratorConfig, prioGen: GeneratorConfig) => GeneratorConfig
+  members: SharedSyncMember[],
+  map: (member: SharedSyncMember, index: number, g: GeneratorConfig, leadGen: GeneratorConfig) => GeneratorConfig
 ): Project {
   const subs = getNormalizedSubstations(project);
-  const prioGen = subs.flatMap((s) => s.msbs).find((m) => m.id === ss.priorityMsbId)!.generator;
+  const all = subs.flatMap((s) => s.msbs);
+  const leadGen = all.find((m) => m.id === members[0].msbId)!.generator;
+  const idx = new Map(members.map((m, i) => [m.msbId, i]));
   return {
     ...project,
     substations: subs.map((s) => ({
       ...s,
-      msbs: s.msbs.map((m) =>
-        m.id === ss.priorityMsbId
-          ? { ...m, generator: map('PRIORITY', m.generator, prioGen) }
-          : m.id === ss.nonPriorityMsbId
-            ? { ...m, generator: map('NON_PRIORITY', m.generator, prioGen) }
-            : m
-      ),
+      msbs: s.msbs.map((m) => {
+        const i = idx.get(m.id);
+        return i === undefined ? m : { ...m, generator: map(members[i], i, m.generator, leadGen) };
+      }),
     })),
   };
 }
 
 /**
- * Tính toàn hệ thống. Có tủ SYNC dùng chung 2 MSB → tính 2 lượt:
- *  1) lấy tải thiết kế từng MSB theo các trạng thái vận hành (mất lưới / cháy);
- *  2) chọn tổ máy theo kịch bản nặng nhất của TỔNG 2 lộ ra SYNC, rồi tính lại 2 MSB với đúng các tổ máy đó
- *     (ATS, ngắn mạch MPĐ, CB + cáp lộ SYNC → MSB theo dòng lớn nhất của lộ).
+ * Tính toàn hệ thống. Có tủ SYNC dùng chung ≥ 2 MSB → tính 2 lượt:
+ *  1) lấy tải thiết kế của từng MSB: chỉ tải ưu tiên + tải luôn chạy (mất lưới) và tải PCCC (cháy) —
+ *     tải không ưu tiên KHÔNG cấp từ MPĐ nên không tính và không dự phòng công suất cho chúng;
+ *  2) chọn tổ máy theo kịch bản nặng hơn của TỔNG các MSB (mất lưới / cháy), rồi tính lại từng MSB với đúng các tổ máy
+ *     đó; CB + cáp / busway lộ SYNC → MSB và ATS theo tải ưu tiên / PCCC của riêng MSB đó.
  */
 export function calculateSystem(project: Project): SystemCalculationResult {
   const ss = resolveSharedSync(project);
   if (!ss) return calculateSystemCore(project);
   const uLine = project.settings.voltageLineV;
+  const members = ss.members;
 
-  // Lượt 1: MSB ưu tiên theo đánh dấu "Tải ưu tiên"; MSB không ưu tiên khi đóng thì cấp toàn bộ tải
+  // Lượt 1: mọi MSB thành viên chỉ tính tải ưu tiên + PCCC
   const pass1 = calculateSystemCore(
-    withMemberGenerators(project, ss, (role, g) => ({
+    withMemberGenerators(project, members, (_m, _i, g) => ({
       ...g,
       enabled: false,
-      operationMode: role === 'PRIORITY' ? 'PRIORITY_ONLY' : 'ALL_LOADS',
-      priorityBusSplit: role === 'PRIORITY' ? g.priorityBusSplit : false,
+      operationMode: 'PRIORITY_ONLY',
     }))
   );
-  const gP = pass1.msbsById[ss.priorityMsbId].generator;
-  const gN = pass1.msbsById[ss.nonPriorityMsbId].generator;
   const zero: ModeLoad = { pKw: 0, qKvar: 0, sKva: 0, cosPhi: 1 };
-  const dP = gP.designCaseLoads ?? { GRID_LOSS: zero, FIRE: zero };
-  const dN = gN.designCaseLoads ?? { GRID_LOSS: zero, FIRE: zero };
-  const aP = gP.caseLoads ?? { GRID_LOSS: zero, FIRE: zero };
-  const aN = gN.caseLoads ?? { GRID_LOSS: zero, FIRE: zero };
   const add = (a: ModeLoad, b: ModeLoad): ModeLoad => {
     const p = a.pKw + b.pKw, q = a.qKvar + b.qKvar, sk = Math.sqrt(p * p + q * q);
     return { pKw: p, qKvar: q, sKva: sk, cosPhi: sk > 0.001 ? Math.min(0.999, p / sk) : 1 };
   };
+  const per = members.map((m) => {
+    const r = pass1.msbsById[m.msbId];
+    return {
+      member: m,
+      code: r.msbCode,
+      d: r.generator.designCaseLoads ?? { GRID_LOSS: zero, FIRE: zero },
+      a: r.generator.caseLoads ?? { GRID_LOSS: zero, FIRE: zero },
+    };
+  });
+  const sum = (pick: (x: (typeof per)[number]) => ModeLoad) => per.map(pick).reduce(add, zero);
 
-  const prioMsb = getNormalizedSubstations(project).flatMap((s) => s.msbs).find((m) => m.id === ss.priorityMsbId)!;
-  const genPf = Math.max(0.7, Math.min(0.95, prioMsb.generator.powerFactor || 0.8));
+  const leadMsb = getNormalizedSubstations(project).flatMap((s) => s.msbs).find((m) => m.id === members[0].msbId)!;
+  const genPf = Math.max(0.7, Math.min(0.95, leadMsb.generator.powerFactor || 0.8));
   const unitCount = Math.max(1, Math.min(6, Math.round(ss.unitCount || 2)));
   const unitFor = (l: ModeLoad) => {
     const target = Math.max(l.sKva / 0.8, l.pKw / (0.8 * genPf)) / unitCount;
     return GENERATOR_RATINGS_KVA.find((k) => k >= target) || GENERATOR_RATINGS_KVA[GENERATOR_RATINGS_KVA.length - 1];
   };
-  const fireLoad = add(dP.FIRE, dN.FIRE);
-  const scen = (key: SharedSyncScenario['key'], label: string, pr: ModeLoad, np: ModeLoad, applies: boolean): SharedSyncScenario & { load: ModeLoad } => {
-    const load = add(pr, np);
+  const scen = (key: SharedSyncScenario['key'], label: string): SharedSyncScenario & { load: ModeLoad } => {
+    const load = sum((x) => x.d[key]);
     return {
-      key, label, applies, load,
-      priorityKva: Number(pr.sKva.toFixed(1)), nonPriorityKva: Number(np.sKva.toFixed(1)),
+      key, label, load,
+      perMsb: per.map((x) => ({ msbId: x.member.msbId, msbCode: x.code, kva: Number(x.d[key].sKva.toFixed(1)) })),
       totalKw: Number(load.pKw.toFixed(1)), totalKva: Number(load.sKva.toFixed(1)), unitKvaNeeded: unitFor(load),
       unitCountAtMax: (() => {
         const maxKva = GENERATOR_RATINGS_KVA[GENERATOR_RATINGS_KVA.length - 1];
@@ -3483,69 +3506,86 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     };
   };
   const scenarios = [
-    scen('GRID_LOSS_PRIORITY', 'Mất lưới — chỉ MSB ưu tiên', dP.GRID_LOSS, zero, !ss.nonPriorityOnGridLoss),
-    scen('GRID_LOSS_BOTH', 'Mất lưới — cả 2 MSB', dP.GRID_LOSS, dN.GRID_LOSS, ss.nonPriorityOnGridLoss),
-    scen('FIRE', 'Mất lưới khi cháy — tải PCCC', dP.FIRE, dN.FIRE, true),
+    scen('GRID_LOSS', 'Mất lưới — tải ưu tiên + luôn chạy'),
+    scen('FIRE', 'Mất lưới khi cháy — tải PCCC'),
   ];
-  const gov = scenarios.filter((x) => x.applies).reduce((a, b) => (b.load.sKva > a.load.sKva ? b : a));
+  const gov = scenarios.reduce((a, b) => (b.load.sKva > a.load.sKva ? b : a));
   const recommendedUnitKva = unitFor(gov.load);
   const unitKva = ss.autoSelect ? recommendedUnitKva : Math.max(30, ss.unitKva || recommendedUnitKva);
   const totalGenKva = unitKva * unitCount;
   const totalGenA = (totalGenKva * 1000) / (Math.sqrt(3) * uLine);
   const amps = (l: ModeLoad) => (l.sKva * 1000) / (Math.sqrt(3) * uLine);
 
-  // Dòng lớn nhất qua từng lộ ra SYNC (theo tải thực, các trạng thái lộ đóng), không vượt tổng dòng MPĐ
-  const prioEnergized = ['Mất lưới', ...(dP.FIRE.sKva > 0.1 ? ['Cháy'] : [])];
-  const nonEnergized = [...(ss.nonPriorityOnGridLoss ? ['Mất lưới'] : []), ...(dN.FIRE.sKva > 0.1 ? ['Cháy'] : [])];
-  const prioA = Math.min(totalGenA, Math.max(amps(dP.GRID_LOSS), amps(dP.FIRE)));
-  const nonA = Math.min(
-    totalGenA,
-    nonEnergized.length > 0
-      ? Math.max(ss.nonPriorityOnGridLoss ? amps(dN.GRID_LOSS) : 0, amps(dN.FIRE))
-      : amps(dN.GRID_LOSS) // chỉ đóng tay: CB theo tải MSB, giới hạn bởi tổng MPĐ
-  );
+  // Dòng lớn nhất qua từng lộ ra SYNC = max(tải ưu tiên khi mất lưới, tải PCCC khi cháy) của riêng MSB đó
+  const outA = per.map((x) => Math.min(totalGenA, Math.max(amps(x.d.GRID_LOSS), amps(x.d.FIRE))));
+  // MSB không có tải ưu tiên / PCCC: không cấp từ MPĐ → không chọn CB / cáp / ATS cho lộ đó (chỉ cảnh báo)
+  const activeIdx = outA.map((a, i) => (a > 0.5 ? i : -1)).filter((i) => i >= 0);
+  const active = new Set(activeIdx.length ? activeIdx : [0]);
+  const leadIdx = Math.min(...active);
 
-  // Lượt 2: 2 MSB dùng đúng các tổ máy của tủ SYNC
+  // Lượt 2: các MSB dùng đúng các tổ máy của tủ SYNC
   const pass2 = calculateSystemCore(
-    withMemberGenerators(project, ss, (role, g, pg) => ({
+    withMemberGenerators(project, members, (m, i, g, lg) => !active.has(i) ? { ...g, enabled: false } : ({
       ...g,
-      ...(role === 'NON_PRIORITY'
+      // Thông số tổ máy (cosφ, X''d, kích từ, bộ cắt, cáp tổ máy) lấy theo MSB đầu tiên
+      ...(i > 0
         ? {
-            powerFactor: pg.powerFactor,
-            xdPrimePercent: pg.xdPrimePercent,
-            excitation: pg.excitation,
-            breakerTripUnit: pg.breakerTripUnit,
-            lsiIsdMultiple: pg.lsiIsdMultiple,
-            cableLengthM: pg.cableLengthM,
-            cable: pg.cable,
+            powerFactor: lg.powerFactor,
+            xdPrimePercent: lg.xdPrimePercent,
+            excitation: lg.excitation,
+            breakerTripUnit: lg.breakerTripUnit,
+            lsiIsdMultiple: lg.lsiIsdMultiple,
+            cableLengthM: lg.cableLengthM,
+            cable: lg.cable,
           }
         : {}),
       enabled: true,
       unitCount,
       unitKva,
       autoSelect: false,
-      operationMode: role === 'PRIORITY' ? 'PRIORITY_ONLY' : 'ALL_LOADS',
-      priorityBusSplit: role === 'PRIORITY' ? g.priorityBusSplit : false,
+      operationMode: 'PRIORITY_ONLY',
       syncPanelCode: ss.code || 'SYNC-01',
       sharedSyncCode: ss.code || 'SYNC-01',
-      syncOutputCurrentA: Math.max(1, role === 'PRIORITY' ? prioA : nonA),
-      syncOutputCableLengthM: role === 'PRIORITY' ? ss.priorityCableLengthM : ss.nonPriorityCableLengthM,
+      syncOutputCurrentA: Math.max(1, outA[i]),
+      syncOutputCableLengthM: m.cableLengthM,
+      unitConductor: ss.unitConductor ?? 'CABLE',
+      syncConductor: m.conductor ?? 'CABLE',
     }))
   );
-  const rP = pass2.msbsById[ss.priorityMsbId];
-  const rN = pass2.msbsById[ss.nonPriorityMsbId];
-  const govActual = gov.key === 'FIRE' ? add(aP.FIRE, aN.FIRE) : gov.key === 'GRID_LOSS_BOTH' ? add(aP.GRID_LOSS, aN.GRID_LOSS) : aP.GRID_LOSS;
+  // Cáp / CB tổ máy là chung (thuộc tủ SYNC) → chỉ báo 1 lần ở MSB đầu tiên được cấp, bỏ bản trùng ở các MSB khác
+  members.filter((_m, i) => active.has(i) && i !== leadIdx).forEach((m) => {
+    const r = pass2.msbsById[m.msbId];
+    const kept = r.generator.issues.filter((i) => !i.message.startsWith('Cáp MPĐ:'));
+    if (kept.length !== r.generator.issues.length) {
+      pass2.msbsById[m.msbId] = {
+        ...r,
+        generator: { ...r.generator, issues: kept, status: worstStatus(kept.map((i) => i.severity)) },
+      };
+    }
+  });
+  const res = members.map((m) => pass2.msbsById[m.msbId]);
+  const isSyncHw = (i: CheckIssue) => i.message.startsWith('Cáp MPĐ:') || i.message.startsWith('Cáp tủ hòa');
+  const memberIssues: CheckIssue[] = res.filter((_r, i) => active.has(i)).flatMap((r) =>
+    r.generator.issues.filter(isSyncHw).map((i) => ({ ...i, message: `${r.msbCode} — ${i.message}` }))
+  );
+
+  const govActual = sum((x) => x.a[gov.key]);
   const loadingPercent = totalGenKva > 0 ? (govActual.sKva / totalGenKva) * 100 : 0;
   const totalGenKw = totalGenKva * genPf;
 
   const issues: CheckIssue[] = [];
+  per.forEach((x) => {
+    if (x.d.GRID_LOSS.sKva <= 0.1 && x.d.FIRE.sKva <= 0.1) {
+      issues.push({
+        code: 'GEN_NO_PRIORITY',
+        severity: 'WARNING',
+        message: `Tủ ${ss.code}: ${x.code} không có tải ưu tiên / PCCC nào — MPĐ không cấp cho ${x.code}, không chọn lộ SYNC → ${x.code}.`,
+        recommendation: `Đánh dấu "Tải ưu tiên (MPĐ)" cho các lộ của ${x.code} cần cấp từ MPĐ, hoặc bỏ ${x.code} khỏi tủ SYNC dùng chung.`,
+      });
+    }
+  });
   if (gov.load.sKva <= 0.1) {
-    issues.push({
-      code: 'GEN_NO_PRIORITY',
-      severity: 'WARNING',
-      message: `Tủ ${ss.code}: chưa có tải nào cần cấp từ MPĐ (MSB ưu tiên chưa đánh dấu "Tải ưu tiên", không có PCCC).`,
-      recommendation: 'Đánh dấu "Tải ưu tiên (MPĐ)" cho các lộ của MSB ưu tiên, hoặc bật "Mất lưới cấp cả 2 MSB".',
-    });
+    // đã báo từng MSB ở trên
   } else if (loadingPercent > 100 || gov.load.pKw > totalGenKw) {
     issues.push({
       code: 'GEN_OVERLOAD',
@@ -3557,7 +3597,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         const nNeed = Math.ceil(needTotal / maxKva);
         return recommendedUnitKva * unitCount * 0.8 >= gov.load.sKva && recommendedUnitKva > unitKva
           ? `Chọn tổ máy ≥ ${recommendedUnitKva} kVA/tổ hoặc bật Tự chọn.`
-          : `Cỡ lớn nhất ${maxKva} kVA/tổ vẫn không đủ với ${unitCount} tổ: tăng lên ≥ ${nNeed} tổ (mang tải ≤ 80%), hoặc chọn phương án mất lưới chỉ cấp MSB ưu tiên.`;
+          : `Cỡ lớn nhất ${maxKva} kVA/tổ vẫn không đủ với ${unitCount} tổ: tăng lên ≥ ${nNeed} tổ (mang tải ≤ 80%), hoặc rà lại các lộ đánh dấu ưu tiên.`;
       })(),
     });
   } else if (loadingPercent > 85) {
@@ -3575,26 +3615,34 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       recommendation: `Cỡ kinh tế ${recommendedUnitKva} kVA/tổ.`,
     });
   }
-  const outputs: SharedSyncOutput[] = [
-    { role: 'PRIORITY', r: rP, a: prioA, en: prioEnergized, len: ss.priorityCableLengthM },
-    { role: 'NON_PRIORITY', r: rN, a: nonA, en: nonEnergized.length ? nonEnergized : ['Chỉ đóng tay'], len: ss.nonPriorityCableLengthM },
-  ].map(({ role, r, a, en, len }) => ({
-    role: role as SharedSyncOutput['role'],
-    msbId: r.msbId,
-    msbCode: r.msbCode,
-    maxCurrentA: Number(a.toFixed(1)),
-    energizedIn: en,
-    breakerLabel: r.generator.syncBreakerLabel,
-    cableLabel: r.generator.syncCableLabel,
-    cableLengthM: r.generator.syncCableLengthM || len,
-    atsLabel: r.generator.atsLabel,
-  }));
-  const status = worstStatus(issues.map((i) => i.severity));
+  const outputs: SharedSyncOutput[] = per.map((x, i) => {
+    const r = res[i];
+    if (!active.has(i)) {
+      return {
+        msbId: r.msbId, msbCode: r.msbCode, maxCurrentA: 0, energizedIn: ['Không cấp'],
+        breakerLabel: '—', cableLabel: '—', cableLengthM: x.member.cableLengthM, atsLabel: '—',
+      };
+    }
+    const en = [
+      ...(x.d.GRID_LOSS.sKva > 0.1 ? ['Mất lưới'] : []),
+      ...(x.d.FIRE.sKva > 0.1 ? ['Cháy'] : []),
+    ];
+    return {
+      msbId: r.msbId,
+      msbCode: r.msbCode,
+      maxCurrentA: Number(outA[i].toFixed(1)),
+      energizedIn: en.length ? en : ['Không cấp'],
+      breakerLabel: r.generator.syncBreakerLabel,
+      cableLabel: r.generator.syncCableLabel,
+      cableLengthM: r.generator.syncCableLengthM || x.member.cableLengthM,
+      atsLabel: r.generator.atsLabel,
+    };
+  });
+  const ownStatus = worstStatus(issues.map((i) => i.severity));
+  const status = worstStatus([ownStatus, ...memberIssues.map((i) => i.severity)]);
   const sharedSync: SharedSyncCalculation = {
     code: ss.code || 'SYNC-01',
-    priorityMsbCode: rP.msbCode,
-    nonPriorityMsbCode: rN.msbCode,
-    nonPriorityOnGridLoss: ss.nonPriorityOnGridLoss,
+    memberMsbCodes: per.map((x) => x.code),
     scenarios: scenarios.map(({ load: _l, ...x }) => x),
     governingCase: gov.key,
     requiredKw: Number(gov.load.pKw.toFixed(1)),
@@ -3604,26 +3652,28 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     recommendedUnitKva,
     totalGenKva,
     loadingPercent: Number(loadingPercent.toFixed(1)),
-    ratedCurrentPerUnitA: rP.generator.ratedCurrentPerUnitA,
-    unitBreakerLabel: rP.generator.unitBreakerLabel,
-    unitCableLabel: rP.generator.unitCableLabel,
-    ik3TotalKa: rP.generator.ik3TotalKa,
+    ratedCurrentPerUnitA: res[leadIdx].generator.ratedCurrentPerUnitA,
+    unitBreakerLabel: res[leadIdx].generator.unitBreakerLabel,
+    unitCableLabel: res[leadIdx].generator.unitCableLabel,
+    ik3TotalKa: res[leadIdx].generator.ik3TotalKa,
     outputs,
     status,
     issues,
+    memberIssues,
   };
-  // Tổng số / công suất MPĐ: 2 MSB dùng chung một bộ tổ máy → chỉ tính 1 lần
+  // Tổng số / công suất MPĐ: các MSB dùng chung một bộ tổ máy → chỉ tính 1 lần
+  const extra = active.size - 1;
   const totals = {
     ...pass2.totals,
-    totalGenCount: pass2.totals.totalGenCount - unitCount,
-    totalGenKva: pass2.totals.totalGenKva - totalGenKva,
+    totalGenCount: pass2.totals.totalGenCount - unitCount * extra,
+    totalGenKva: pass2.totals.totalGenKva - totalGenKva * extra,
   };
   const fails = issues.filter((i) => i.severity === 'FAIL').length;
   return {
     ...pass2,
     totals,
     sharedSync,
-    overallStatus: worstStatus([pass2.overallStatus, status]),
+    overallStatus: worstStatus([pass2.overallStatus, ownStatus]),
     totalFailCount: pass2.totalFailCount + fails,
     totalWarningCount: pass2.totalWarningCount + issues.length - fails,
   };

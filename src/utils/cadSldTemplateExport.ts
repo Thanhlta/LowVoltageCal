@@ -1350,7 +1350,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
           xG,
           msbCalc.generator,
           2,
-          calc.sharedSync?.outputs.some((o) => o.msbId === job.msbUnit.id) ? calc.sharedSync.code : undefined
+          calc.sharedSync?.outputs.some((o) => o.msbId === job.msbUnit.id && o.breakerLabel !== '—') ? calc.sharedSync.code : undefined
         );
         // chừa chỗ cho relay / Power Meter vẽ bên phải đầu vào MPĐ
         busRight = xG + P * 1.65;
@@ -1521,15 +1521,19 @@ function drawMultiMeter(r: Recorder, x: number, yCt: number, inA: number) {
  * n tổ MPĐ (dưới) → ACB đầu vào Q1..Qn → thanh cái SYNC → 2 ACB lộ ra → MSB ưu tiên / không ưu tiên (trên).
  */
 export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSldSheet | null {
-  const ss = calc.sharedSync;
-  if (!ss) return null;
+  const ss0 = calc.sharedSync;
+  if (!ss0) return null;
+  // Chỉ vẽ lộ ra đến MSB có tải ưu tiên / PCCC (MSB không được cấp từ MPĐ thì không có lộ)
+  const ss = { ...ss0, outputs: ss0.outputs.filter((o) => o.breakerLabel !== '—') };
+  if (!ss.outputs.length) return null;
   const L = TPL_LAYERS;
   const r = new Recorder();
   const S = 560;
   const n = Math.max(1, ss.unitCount);
-  const cols = Math.max(n, 2);
+  const nOut = ss.outputs.length;
+  const cols = Math.max(n, nOut);
   const genXs = Array.from({ length: n }, (_, i) => 300 + (i + (cols - n) / 2) * S);
-  const outXs = [0, 1].map((j) => 300 + (j + (cols - 2) / 2) * S);
+  const outXs = ss.outputs.map((_, j) => 300 + (j + (cols - nOut) / 2) * S);
   const unitCb = parseBreakerLabel(ss.unitBreakerLabel);
   const ENC_BOT = -600;
   const ENC_TOP = 560;
@@ -1547,9 +1551,11 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
     r.text(x, -1093, 12, 'GENERATOR ROOM', L.TEXT, { at: A.MiddleCenter });
     r.line(x, -968, x, ENC_BOT, L.CABLE);
     const cab = splitCableLabel(ss.unitCableLabel, undefined, undefined);
-    r.text(x - 12, -820, 12, `GEN CABLE-${String(no).padStart(2, '0')}`, L.ETEXT, { at: A.MiddleRight });
-    r.text(x - 12, -800, 12, cab.main, L.TEXT, { at: A.MiddleRight });
-    if (cab.pe) r.text(x - 12, -780, 12, cab.pe, L.TEXT, { at: A.MiddleRight });
+    // Ghi chú cáp / busway dọc theo tuyến (xoay 90°, bên trái đường dây)
+    const gMid = (-968 + ENC_BOT) / 2;
+    r.text(x - 78, gMid, 12, `GEN CABLE-${String(no).padStart(2, '0')}`, L.ETEXT, { at: A.MiddleCenter, rot: 90 });
+    r.text(x - 54, gMid, 12, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90 });
+    if (cab.pe) r.text(x - 30, gMid, 12, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90 });
     // Thanh dẫn ngắt tại 2 tiếp điểm của CB (tâm -250, tiếp điểm ±21,5)
     r.pline([[x, ENC_BOT], [x, -271.5]], L.DAY, { w: BUS_W });
     r.pline([[x, -228.5], [x, 0]], L.DAY, { w: BUS_W });
@@ -1564,9 +1570,9 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
   r.rect(ctlX, -205, ctlX + 230, -145, L.THIETBI);
   r.text(ctlX + 115, -165, 12, 'AUTO-SYNCHRONIZE', L.TEXT, { at: A.MiddleCenter });
   r.text(ctlX + 115, -185, 12, 'CONTROL PANEL', L.TEXT, { at: A.MiddleCenter });
-  // Tín hiệu điều khiển đóng ACB hòa (đi phía trên các ACB đầu vào)
-  r.line(ctlX + 230, -175, Math.max(...genXs) - 14, -175, L.CABLE, { lt: 'DASHED' });
-  genXs.forEach((x) => r.line(x - 14, -175, x - 14, -226, L.CABLE, { lt: 'DASHED' }));
+  // Tín hiệu điều khiển đóng ACB hòa: đường chung → rẽ xuống bên trái ACB → ngang vào giữa cơ cấu đóng cắt
+  r.line(ctlX + 230, -175, Math.max(...genXs) - 80, -175, L.CABLE, { lt: 'DASHED' });
+  genXs.forEach((x) => r.pline([[x - 80, -175], [x - 80, -250], [x, -250]], L.CABLE, { lt: 'DASHED' }));
 
   // ---- 2 lộ ra → MSB ----
   ss.outputs.forEach((o, j) => {
@@ -1579,14 +1585,15 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
     drawBreakerAt(r, x, 230, name, b);
     drawPhaseLamps(r, x, 340, 1, '2A');
     drawMultiMeter(r, x, 420, b.inA);
-    r.line(x, ENC_TOP, x, 1000, L.CABLE, { color: o.role === 'PRIORITY' ? Colors.Red : undefined });
+    r.line(x, ENC_TOP, x, 1000, L.CABLE, { color: Colors.Red });
     const cab = splitCableLabel(o.cableLabel, undefined, o.cableLengthM);
-    r.text(x - 12, 800, 12, `SYN CABLE-${String(j + 1).padStart(2, '0')}`, L.ETEXT, { at: A.MiddleRight });
-    r.text(x - 12, 780, 12, cab.main, L.TEXT, { at: A.MiddleRight });
-    if (cab.pe) r.text(x - 12, 760, 12, cab.pe, L.TEXT, { at: A.MiddleRight });
-    r.text(x - 12, 740, 12, `Imax = ${o.maxCurrentA}A`, L.TEXT, { at: A.MiddleRight });
+    // Ghi chú cáp / busway dọc theo tuyến (xoay 90°, bên trái đường dây)
+    const oMid = (ENC_TOP + 1000) / 2;
+    r.text(x - 78, oMid, 12, `SYN CABLE-${String(j + 1).padStart(2, '0')} · Imax = ${o.maxCurrentA}A`, L.ETEXT, { at: A.MiddleCenter, rot: 90 });
+    r.text(x - 54, oMid, 12, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90 });
+    if (cab.pe) r.text(x - 30, oMid, 12, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90 });
     r.pline([[x - 9, 985], [x, 1002], [x + 9, 985]], L.CABLE);
-    r.text(x, 1040, 14, `ĐẾN ${o.msbCode}${o.role === 'PRIORITY' ? ' (ƯU TIÊN)' : ''}\\PTO ${o.msbCode}`, L.TEXT, { at: A.BottomCenter });
+    r.text(x, 1040, 14, `ĐẾN ${o.msbCode} (ƯU TIÊN + PCCC)\\PTO ${o.msbCode}`, L.TEXT, { at: A.BottomCenter });
     r.text(x + 12, 900, 11, `Đóng khi: ${o.energizedIn.join(', ')}`, L.ETEXT, { at: A.MiddleLeft });
     r.text(x + 12, 880, 11, `Chuyển nguồn tại MSB: ${o.atsLabel}`, L.ETEXT, { at: A.MiddleLeft });
   });
@@ -1596,35 +1603,34 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
   const busLeft = Math.min(...allXs) - 80;
   const busRight = Math.max(...allXs) + 300;
   r.pline([[busLeft, 0], [busRight, 0]], L.DAY, { w: BUS_W });
-  const busA = acbFrame((ss.totalGenKva * 1000) / (Math.sqrt(3) * 400) * 1.1);
-  r.text(busRight - 10, -22, 12, `TC: ${busA}A · Ik3 MPĐ ≈ ${fmt(ss.ik3TotalKa)} kA`, L.ETEXT, { at: A.MiddleRight });
+  // Thanh cái SYNC ≥ Σ Ir các tổ máy → cấp chuẩn (vượt khung ACB lớn nhất thì làm tròn lên 100 A)
+  const sumIrA = (ss.totalGenKva * 1000) / (Math.sqrt(3) * 400);
+  const busA = ACB_FRAMES.find((f) => f >= sumIrA) ?? Math.ceil(sumIrA / 100) * 100;
+  // Ghi chú thanh cái đặt bên phải lộ ra / tổ máy cuối cùng, dưới thanh cái — không cắt đường dây
+  r.text(Math.max(...allXs) + 40, -36, 12, `TC: ${busA}A · Ik3 MPĐ ≈ ${fmt(ss.ik3TotalKa)} kA`, L.ETEXT, { at: A.MiddleLeft });
   const encLeft = Math.min(busLeft, ctlX) - 40;
   r.rect(encLeft, ENC_BOT, busRight + 40, ENC_TOP, L.FRAME, { color: Colors.Red, lt: 'DASHED' });
   r.text(encLeft + 16, ENC_TOP - 24, 19, ss.code, L.TEXT, { at: A.MiddleLeft });
   r.text(encLeft + 16, ENC_TOP - 48, 15, '(400V)', L.TEXT, { at: A.MiddleLeft });
-  r.text(
-    encLeft + 16,
-    ENC_TOP - 72,
-    12,
-    `${ss.unitCount} × ${ss.unitKva} kVA = ${ss.totalGenKva} kVA · tải yêu cầu ${ss.requiredKva} kVA · mang tải ${ss.loadingPercent}%`,
-    L.ETEXT,
-    { at: A.MiddleLeft }
-  );
+  // Thông số tổ máy: 3 dòng ngắn ở góc trái khung (không chạm lộ ra đầu tiên)
+  [
+    `${ss.unitCount} × ${ss.unitKva} kVA = ${ss.totalGenKva} kVA`,
+    `Tải yêu cầu ${ss.requiredKva} kVA`,
+    `Mang tải ${ss.loadingPercent}%`,
+  ].forEach((t, i) => r.text(encLeft + 16, ENC_TOP - 72 - 20 * i, 12, t, L.ETEXT, { at: A.MiddleLeft }));
   r.line(encLeft, ENC_BOT + 40, encLeft - 22, ENC_BOT + 40, L.THIETBI);
   drawEarth(r, encLeft - 22, ENC_BOT + 40);
 
   // ---- Bảng trạng thái ACB theo chế độ vận hành ----
-  const prio = ss.outputs.find((o) => o.role === 'PRIORITY');
-  const non = ss.outputs.find((o) => o.role === 'NON_PRIORITY');
-  const has = (o: typeof prio, k: string) => (o?.energizedIn.includes(k) ? '1' : '0');
+  const has = (o: (typeof ss.outputs)[number], k: string) => (o.energizedIn.includes(k) ? '1' : '0');
   const genNames = n === 1 ? 'Q1' : `Q1÷Q${n}`;
   const rows: string[][] = [
-    ['TRẠNG THÁI', genNames, `Q${n + 1} → ${prio?.msbCode ?? ''}`, `Q${n + 2} → ${non?.msbCode ?? ''}`],
-    ['TH1: CÓ ĐIỆN LƯỚI (MBA CẤP)', '0', '0', '0'],
-    ['TH2: MẤT ĐIỆN LƯỚI', '1', has(prio, 'Mất lưới'), has(non, 'Mất lưới')],
-    ['TH3: CÓ TÍN HIỆU BÁO CHÁY', '1', has(prio, 'Cháy'), has(non, 'Cháy')],
+    ['TRẠNG THÁI', genNames, ...ss.outputs.map((o, j) => `Q${n + 1 + j} → ${o.msbCode}`)],
+    ['TH1: CÓ ĐIỆN LƯỚI (MBA CẤP)', '0', ...ss.outputs.map(() => '0')],
+    ['TH2: MẤT ĐIỆN LƯỚI', '1', ...ss.outputs.map((o) => has(o, 'Mất lưới'))],
+    ['TH3: CÓ TÍN HIỆU BÁO CHÁY', '1', ...ss.outputs.map((o) => has(o, 'Cháy'))],
   ];
-  const widths = [300, 120, 190, 190];
+  const widths = [300, 120, ...ss.outputs.map(() => 190)];
   const tx = busRight + 140;
   const rowH = 36;
   const tTop = 300;
@@ -1640,9 +1646,7 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
   });
   r.text(tx, tTop + 20, 13, 'DIỄN GIẢI', L.TEXT, { at: A.MiddleLeft });
   r.text(tx, tTop - 4.6 * rowH, 11, 'KÝ HIỆU 1 - ACB ĐÓNG MẠCH · KÝ HIỆU 0 - ACB NGẮT MẠCH', L.TEXT, { at: A.MiddleLeft });
-  if (non && !non.energizedIn.some((e) => e === 'Mất lưới' || e === 'Cháy')) {
-    r.text(tx, tTop - 5.2 * rowH, 11, `${non.msbCode}: lộ không ưu tiên chỉ đóng tay khi MPĐ còn dư công suất`, L.TEXT, { at: A.MiddleLeft });
-  }
+  r.text(tx, tTop - 5.2 * rowH, 11, 'MPĐ CHỈ CẤP TẢI ƯU TIÊN, TẢI LUÔN CHẠY VÀ TẢI PCCC CỦA TỪNG MSB', L.TEXT, { at: A.MiddleLeft });
 
   return { title: `SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG ${ss.code}`, rec: r };
 }

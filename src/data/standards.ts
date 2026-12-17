@@ -214,7 +214,7 @@ export const MIN_PARALLEL_SECTION_MM2 = 120;
 
 export const BREAKER_RATINGS_A = [
   6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400,
-  500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000,
+  500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6300,
 ];
 
 export const BREAKER_ICU_KA = [6, 10, 15, 25, 36, 50, 65, 85, 100];
@@ -227,7 +227,7 @@ export const GENERATOR_RATINGS_KVA = [
 ];
 
 export const ATS_RATINGS_A = [
-  100, 160, 250, 400, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000,
+  100, 160, 250, 400, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6300,
 ];
 
 export interface BusbarSpec {
@@ -254,6 +254,7 @@ export const BUSBAR_CATALOG: BusbarSpec[] = [
   { ratedA: 3200, cuBarMm: '3×(100×10mm)', alBarMm: '4×(100×10mm)', icwKa: 85 },
   { ratedA: 4000, cuBarMm: '4×(100×10mm)', alBarMm: '4×(120×10mm)', icwKa: 100 },
   { ratedA: 5000, cuBarMm: '4×(120×10mm)', alBarMm: '5×(120×10mm)', icwKa: 100 },
+  { ratedA: 6300, cuBarMm: '6×(120×10mm)', alBarMm: '8×(120×10mm)', icwKa: 100 },
 ];
 
 /**
@@ -560,7 +561,9 @@ export function resolveEquipmentModel(
   switch (brand) {
     case 'SCHNEIDER': {
       if (type === 'ACB') {
-        return inA >= 1600
+        return inA > 4000
+          ? 'MasterPact MTZ3'
+          : inA >= 1600
           ? 'MasterPact MTZ2'
           : icuKa >= 50
             ? 'MasterPact MTZ1'
@@ -576,7 +579,7 @@ export function resolveEquipmentModel(
 
     case 'MITSUBISHI': {
       if (type === 'ACB') {
-        return inA >= 2000 ? 'AE2000–4000-SW' : 'AE630–1600-SW';
+        return inA > 4000 ? 'AE5000/6300-SW' : inA >= 2000 ? 'AE2000–4000-SW' : 'AE630–1600-SW';
       }
       if (type === 'MCCB') {
         if (inA > 630) return 'NF800–1600-SDW';

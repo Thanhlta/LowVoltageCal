@@ -57,37 +57,47 @@ CB tổ máy = cấp chuẩn ≥ 1,15 × Ir ;  CB tủ hòa = ≥ 1,1 × ΣIr ; 
 | `GEN_KW_LIMIT` | Lỗi | P cần > kW máy phát |
 | `GEN_HIGH_LOAD` | Cảnh báo | mức tải > 85% |
 | `GEN_OVERSIZED` | Cảnh báo | mức tải < 50% (nguy cơ wet-stacking) |
-| `GEN_NO_PRIORITY` | Cảnh báo | chọn "chỉ tải ưu tiên" nhưng không có tải ưu tiên |
+| `GEN_NO_PRIORITY` | Cảnh báo | chọn "chỉ tải ưu tiên" nhưng không có tải ưu tiên; MSB thuộc tủ SYNC chung không có tải ưu tiên / PCCC |
 | `GEN_SPLIT_EMPTY` | Cảnh báo | tách thanh cái nhưng không có lộ ưu tiên |
 | `GEN_SPLIT_HIDDEN_PRIORITY` | Cảnh báo | lộ không ưu tiên lại chứa tải ưu tiên |
 | `GEN_MAG_TRIP` | Cảnh báo | bảo vệ máy phát không đảm bảo cắt sự cố 1 pha (xem [05](05-ngan-mach.md)) |
 
 **Chưa kiểm tra:** sụt áp khi khởi động động cơ, khả năng nhận tải từng bậc.
 
-### 3a. Tủ hòa đồng bộ dùng chung 2 MSB (từ 16/12/2026)
+### 3a. Nguyên tắc chung: MPĐ chỉ cấp tải ưu tiên + PCCC (từ 17/12/2026)
 
-Cấu hình: n tổ máy phát hòa lên thanh cái SYNC. Tủ SYNC có 2 lộ ra (ACB / MCCB): 1 lộ → MSB ưu tiên, 1 lộ → MSB không ưu tiên. Tại mỗi MSB, ATS hoặc cặp ACB liên động chuyển giữa MBA của trạm đó và lộ từ SYNC (theo cấu hình máy phát của MSB).
+- Máy phát chỉ cấp **tải PCCC, tải đánh dấu "Tải ưu tiên (MPĐ)" và tải luôn chạy**. Tải không ưu tiên không cấp từ MPĐ, nên không tính vào công suất máy phát và không dự phòng cho chúng.
+- Chế độ "Cấp 100% toàn bộ tải" vẫn giữ cho máy phát riêng của một MSB, nhưng chỉ dùng khi chủ đầu tư yêu cầu (dư công suất, giảm hiệu quả kinh tế). Cảnh báo `GEN_NO_PRIORITY` không còn gợi ý chuyển sang chế độ này.
 
-**Tải qua từng lộ theo trạng thái vận hành** (đã nhân dự phòng phát triển, trừ tải PCCC):
+### 3b. Tủ hòa đồng bộ dùng chung nhiều MSB
 
-| Trạng thái | Lộ → MSB ưu tiên | Lộ → MSB không ưu tiên |
-|---|---|---|
-| Mất lưới, phương án "chỉ MSB ưu tiên" | lộ đánh dấu "Tải ưu tiên (MPĐ)" + tải luôn chạy | mở |
-| Mất lưới, phương án "cả 2 MSB" | như trên | toàn bộ tải của MSB |
-| Mất lưới khi cháy | tải PCCC + luôn chạy | tải PCCC (nếu có) |
+Cấu hình: n tổ máy phát hòa lên thanh cái SYNC. Tủ SYNC có **một lộ ra (ACB / MCCB) cho mỗi MSB dùng chung** (2 MSB trở lên). Tại mỗi MSB, ATS hoặc cặp ACB liên động chuyển giữa MBA của trạm đó và lộ từ SYNC.
+
+**Tải qua lộ SYNC → MSB i** (đã nhân dự phòng phát triển, trừ tải PCCC):
+
+| Trạng thái | Lộ → MSB i |
+|---|---|
+| Mất lưới (không cháy) | lộ đánh dấu "Tải ưu tiên (MPĐ)" + tải luôn chạy của MSB i |
+| Mất lưới khi cháy | tải PCCC + luôn chạy của MSB i |
 
 ```
-S_yêu cầu = max(S kịch bản mất lưới theo phương án đã chọn, S kịch bản cháy)     (tổng 2 lộ)
-S mỗi tổ  = cỡ chuẩn nhỏ nhất ≥ max(S_yêu cầu / 0,8 ; P_yêu cầu / (0,8 × cosφ_MPĐ)) / n
+S_mất lưới = Σ_i S_ưu tiên,i          S_cháy = Σ_i S_PCCC,i
+S_yêu cầu  = max(S_mất lưới ; S_cháy)
+S mỗi tổ   = cỡ chuẩn nhỏ nhất ≥ max(S_yêu cầu / 0,8 ; P_yêu cầu / (0,8 × cosφ_MPĐ)) / n
+I lộ i     = min(Σ Ir MPĐ ; max(I_ưu tiên,i ; I_PCCC,i))
+CB lộ i ≥ 1,1 × I lộ i ;  cáp / busway lộ i theo In CB ;  ATS MSB i ≥ max(I nguồn lưới ; I lộ i)
 ```
 
-- Phần mềm hiện cỡ tổ máy cần cho **cả 2 phương án mất lưới** để so sánh, phương án đang chọn đánh dấu "quyết định".
-- **CB và cáp mỗi lộ ra** chọn theo dòng lớn nhất qua lộ trong các trạng thái lộ đóng, không vượt tổng dòng định mức MPĐ. Lộ không ưu tiên không đóng tự động thì chọn theo tải MSB (đóng tay), giới hạn bởi tổng dòng MPĐ.
-- cosφ, X''d, kích từ, bộ cắt, cáp tổ máy lấy theo cấu hình máy phát của MSB ưu tiên. Ngắn mạch phía MPĐ của cả 2 MSB tính với đúng n tổ máy chung.
-- Công suất máy phát chỉ kiểm tra ở cấp tủ SYNC (tổng 2 MSB); MSB thành viên không báo quá tải MPĐ riêng. Tổng số tổ máy của dự án chỉ tính 1 lần.
+- Mỗi lộ ra chọn CB, cáp / busway và ATS theo tải ưu tiên / PCCC của **riêng MSB đó**, không theo tổng MPĐ và không theo toàn bộ tải MSB. Tránh dự phòng thừa.
+- MSB không có tải ưu tiên / PCCC: MPĐ không cấp, không chọn lộ ra (báo `GEN_NO_PRIORITY` để đánh dấu tải ưu tiên hoặc bỏ MSB khỏi tủ SYNC). Tờ CAD không vẽ lộ đó.
+- Lộ chỉ có tải PCCC đóng khi cháy; lộ có tải ưu tiên đóng khi mất lưới.
+- cosφ, X''d, kích từ, bộ cắt, cáp tổ máy lấy theo cấu hình máy phát của MSB đầu tiên. Ngắn mạch phía MPĐ của mọi MSB tính với đúng n tổ máy chung.
+- Công suất máy phát chỉ kiểm tra ở cấp tủ SYNC (tổng các MSB); MSB thành viên không báo quá tải MPĐ riêng. Tổng số tổ máy của dự án chỉ tính 1 lần. Lỗi cáp / CB tổ máy và các lộ ra gộp vào trạng thái tủ SYNC, cáp / CB tổ máy chỉ báo 1 lần.
 - Cỡ lớn nhất trong bảng tra vẫn không đủ thì báo số tổ máy cần (mang tải ≤ 80%).
-- Xuất CAD / PDF: thêm tờ "SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG" theo mẫu DB-SYNC (tổ máy → ACB Q1…Qn có MCT/đồng hồ đa năng, đèn pha, 4xPCT – EF/OC – ST → thanh cái + bộ điều khiển hòa tự động → 2 ACB lộ ra → MSB) và bảng trạng thái ACB theo 3 trường hợp (có lưới / mất lưới / báo cháy). Tờ MSB thành viên ghi nguồn dự phòng "TỪ TỦ HÒA ĐỒNG BỘ".
-- Ví dụ Promea (MSB-1 ưu tiên 12 lộ, MSB-2 không ưu tiên): chỉ MSB ưu tiên 2.318 kVA → 2 × 1.500 kVA (77%); cả 2 MSB 5.161 kVA → cần ≥ 3 tổ 2.500 kVA; cháy 480 kVA.
+- Dẫn điện tổ máy → SYNC và từng lộ SYNC → MSB chọn được Cáp hoặc Busway (busway tự chọn cỡ theo In CB, Icw ≥ I²t, sụt áp).
+- Cấu hình cũ (MSB ưu tiên / MSB không ưu tiên) tự chuyển sang danh sách MSB dùng chung; MSB "không ưu tiên" cũ nay cũng chỉ tính tải ưu tiên / PCCC của nó.
+- Xuất CAD / PDF: tờ "SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG" theo mẫu DB-SYNC (tổ máy → ACB Q1…Qn có MCT / đồng hồ đa năng, đèn pha, 4xPCT – EF/OC – ST → thanh cái + bộ điều khiển hòa tự động → các ACB lộ ra → MSB) và bảng trạng thái ACB theo 3 trường hợp (có lưới / mất lưới / báo cháy). Tờ MSB thành viên ghi nguồn dự phòng "TỪ TỦ HÒA ĐỒNG BỘ".
+- Ví dụ Promea: MSB-1 có 12 lộ ưu tiên (2.314 kVA), MSB-2 không có tải ưu tiên / PCCC → 2 × 1.500 kVA (77%), lộ → MSB-1 ACB 4000 A, không có lộ → MSB-2; cháy 480 kVA.
 
 ## 4. UPS (IEC 62040-3)
 
@@ -124,3 +134,6 @@ CB và cáp cấp UPS chọn theo dòng vào có sạc. Không đạt thì báo 
 | `BUSBAR_UNDER_CB` | Cảnh báo | định mức < In CB tổng |
 | `BUSBAR_ICW` | Lỗi | Ik3 > Icw |
 | `BUSBAR_HIGH_LOAD` | Cảnh báo | mức tải > 90% |
+
+**Busway cho MPĐ / tủ hòa:** đoạn MPĐ → ATS (hoặc → tủ hòa) và tủ hòa → ATS chọn được Cáp hoặc Busway; tủ SYNC dùng chung xem mục 3b.
+
