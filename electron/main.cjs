@@ -62,10 +62,27 @@ function createWindow() {
     return { action: 'allow' };
   });
 
+  /** Gửi lệnh menu vào trang (TopBar lắng nghe sự kiện 'lvc-menu'); userGesture để mở hộp chọn file */
+  const sendMenu = (cmd) =>
+    win.webContents
+      .executeJavaScript(`window.dispatchEvent(new CustomEvent('lvc-menu', { detail: ${JSON.stringify(cmd)} }))`, true)
+      .catch(() => {});
+
   const menuTemplate = [
     {
       label: 'Tệp',
       submenu: [
+        {
+          label: 'Lưu file dự án (.json)',
+          accelerator: 'CmdOrCtrl+S',
+          click: () => sendMenu('save-json'),
+        },
+        {
+          label: 'Mở file dự án (.json)',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => sendMenu('open-json'),
+        },
+        { type: 'separator' },
         {
           label: 'In báo cáo (Ctrl+P)',
           accelerator: 'CmdOrCtrl+P',

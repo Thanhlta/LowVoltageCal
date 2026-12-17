@@ -70,6 +70,19 @@ export function TopBar({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Menu "Tệp" của bản Electron (electron/main.cjs) gửi sự kiện 'lvc-menu' vào trang
+  const onExportJsonRef = useRef(onExportJson);
+  onExportJsonRef.current = onExportJson;
+  useEffect(() => {
+    const onMenu = (e: Event) => {
+      const cmd = (e as CustomEvent<string>).detail;
+      if (cmd === 'save-json') onExportJsonRef.current();
+      else if (cmd === 'open-json') fileInputRef.current?.click();
+    };
+    window.addEventListener('lvc-menu', onMenu);
+    return () => window.removeEventListener('lvc-menu', onMenu);
+  }, []);
+
   return (
     <header className="no-print h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-6 shrink-0 z-30">
       {/* Zone 1: Official TPL Logo + Single-line Software Brand Wordmark */}
