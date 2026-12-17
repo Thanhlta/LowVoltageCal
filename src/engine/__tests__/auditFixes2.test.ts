@@ -21,7 +21,7 @@ describe('Rà soát 17/12', () => {
     const cap = Object.values(calculateSystem(q).msbsById)[0].capacitor;
     expect(cap.installedKvar).toBe(500);
     expect(cap.breakerInA).toBeGreaterThanOrEqual(800);
-    const m = /^(\d+)×\(Cu\/XLPE 3x(\d+)/.exec(cap.cableLabel);
+    const m = /^(\d+)×\(Cu\/XLPE\/PVC 3x(\d+)/.exec(cap.cableLabel);
     expect(m).not.toBeNull();
     expect(Number(m![1])).toBeGreaterThanOrEqual(2);
   });

@@ -44,7 +44,7 @@ import { isSubPanelKind } from './nodeKind';
 import { ensureProjectSubstations } from './treeHelpers';
 import { clampPanelKdt } from '../engine/demandFactor';
 import { bmsMeterOf } from './bmsMeter';
-import { isPriorityFed, PRIORITY_CABLE_ACI } from './priorityStyle';
+import { isRedCableText, PRIORITY_CABLE_ACI } from './priorityStyle';
 import { isPriorityNode } from '../engine/calculator';
 import { MOTOR_STARTER_INFO, MOTOR_STARTERS, starterOf } from './motorStarter';
 import { IncomerRelay, resolveIncomerRelay } from './incomerRelay';
@@ -563,7 +563,7 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   const cab = splitCableLabel(cableLabel, pe, len);
   const cableMid = -500;
   // Lộ thuộc nhánh tải ưu tiên (cấp từ MPĐ): chữ cáp màu đỏ
-  const cabColor = col.kind === 'NODE' && isPriorityFed(col.res, ctx.gen) ? PRIORITY_CABLE_ACI : undefined;
+  const cabColor = col.kind === 'NODE' && isRedCableText(col.res, ctx.gen) ? PRIORITY_CABLE_ACI : undefined;
   // Lộ dự phòng (Spare): chỉ có CB, không ghi cỡ cáp
   if (!col.res?.isSpare) {
     r.text(x - 57, cableMid, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90, color: cabColor });
@@ -851,10 +851,27 @@ function drawAcbStateTable(
   y: number,
   acbMain: string,
   acbGen: string,
-  acbCoupler?: string
+  acbCoupler?: string,
+  acbFire?: string,
+  /** Gộp 1 ACB liên lạc: chỉ mở khi báo cháy (mất lưới vẫn đóng để MPĐ cấp tải ưu tiên) */
+  couplerFireOnly = false
 ) {
   const L = TPL_LAYERS;
-  const rows = acbCoupler
+  const rows = couplerFireOnly
+    ? [
+        ['TRƯỜNG HỢP 1: MÁY BIẾN ÁP CÓ ĐIỆN', '1', '0', '1'],
+        ['TRƯỜNG HỢP 2: MÁY BIẾN ÁP SỰ CỐ HOẶC MẤT ĐIỆN', '0', '1', '1'],
+        ['TRƯỜNG HỢP 3: KHI CÓ TÍN HIỆU BÁO CHÁY', '1', '0', '0'],
+        ['TRƯỜNG HỢP 4: BÁO CHÁY + MẤT ĐIỆN LƯỚI (MPĐ CHỈ CẤP TẢI PCCC)', '0', '1', '0'],
+      ]
+    : acbFire
+    ? [
+        ['TRƯỜNG HỢP 1: MÁY BIẾN ÁP CÓ ĐIỆN', '1', '0', '1', '1'],
+        ['TRƯỜNG HỢP 2: MÁY BIẾN ÁP SỰ CỐ HOẶC MẤT ĐIỆN', '0', '1', '0', '1'],
+        ['TRƯỜNG HỢP 3: KHI CÓ TÍN HIỆU BÁO CHÁY', '1', '0', '0', '0'],
+        ['TRƯỜNG HỢP 4: BÁO CHÁY + MẤT ĐIỆN LƯỚI (MPĐ CHỈ CẤP TẢI PCCC)', '0', '1', '0', '0'],
+      ]
+    : acbCoupler
     ? [
         ['TRƯỜNG HỢP 1: MÁY BIẾN ÁP CÓ ĐIỆN', '1', '0', '1'],
         ['TRƯỜNG HỢP 2: MÁY BIẾN ÁP SỰ CỐ HOẶC MẤT ĐIỆN', '0', '1', '0'],
@@ -868,9 +885,13 @@ function drawAcbStateTable(
   const w1 = 520;
   const wc = 70;
   const rh = 22;
-  const nc = acbCoupler ? 3 : 2;
+  const nc = acbFire ? 4 : acbCoupler ? 3 : 2;
   r.text(x + (w1 + nc * wc) / 2, y + 26, 12, 'DIỄN GIẢI TRẠNG THÁI ACB', L.ETEXT, { at: A.MiddleCenter });
-  const hdr = acbCoupler ? ['', acbMain, acbGen, acbCoupler] : ['', acbMain, acbGen];
+  const hdr = acbFire
+    ? ['', acbMain, acbGen, acbCoupler ?? '', acbFire]
+    : acbCoupler
+      ? ['', acbMain, acbGen, acbCoupler]
+      : ['', acbMain, acbGen];
   const all = [hdr, ...rows];
   all.forEach((row, i) => {
     const yt = y - i * rh;
@@ -1103,8 +1124,10 @@ function drawSubPanelIncomer(r: Recorder, x: number, job: PanelJob, spd: Calcula
   const inA = res.selectedBreakerInA;
   const style = subIncomerStyle(panel.kind, type, panel.incomerRelay);
   const cab = splitCableLabel(res.cableLabel, res.peSectionMm2, panel.cable?.lengthM);
-  r.text(x - 57, 650, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90 });
-  r.text(x - 29, 650, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90 });
+  // Cáp chống cháy (tủ cấp tải PCCC) → chữ đỏ như trên tờ tủ cấp trên
+  const inColor = isRedCableText(res) ? PRIORITY_CABLE_ACI : undefined;
+  r.text(x - 57, 650, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90, color: inColor });
+  r.text(x - 29, 650, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90, color: inColor });
 
   // Đèn báo pha R-Y-B qua cầu chì
   const fuseOut = drawPhaseLamps(r, x, 445, 1, 'Fuse');
@@ -1222,8 +1245,22 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
   const genEnabled = Boolean(msbCalc?.generator.enabled);
   // Tách thanh cái ưu tiên (ACB liên lạc): lộ không ưu tiên bên trái, lộ ưu tiên bên phải cạnh ACB MBA/MPĐ
   const coupler = isMsb && genEnabled ? msbCalc?.generator.busCoupler : undefined;
-  const ordered = coupler
-    ? [...panel.children.filter((c) => !isPriorityNode(c)), ...panel.children.filter((c) => isPriorityNode(c))]
+  // Tách thêm phân đoạn PCCC: không ưu tiên | ACB.3 | PCCC + ACB MBA / MPĐ | ACB.4 | ưu tiên (cắt khi cháy)
+  const fireCoupler = coupler ? msbCalc?.generator.fireCoupler : undefined;
+  const prioOnlyIds = new Set(fireCoupler?.priorityLineIds ?? []);
+  // Gộp 1 ACB (MSB không có lộ không ưu tiên): [tủ bù + lộ ưu tiên] ─ ACB.3 (cắt khi cháy) ─ [PCCC + nguồn]
+  const merged = Boolean(fireCoupler?.merged);
+  const ordered = merged
+    ? [
+        ...panel.children.filter((c) => prioOnlyIds.has(c.id)),
+        ...panel.children.filter((c) => !prioOnlyIds.has(c.id)),
+      ]
+    : coupler
+    ? [
+        ...panel.children.filter((c) => !isPriorityNode(c)),
+        ...panel.children.filter((c) => isPriorityNode(c) && !prioOnlyIds.has(c.id)),
+        ...panel.children.filter((c) => isPriorityNode(c) && prioOnlyIds.has(c.id)),
+      ]
     : panel.children;
   const columns: FeederColumn[] = ordered.map((ch, i) => ({
     kind: 'NODE',
@@ -1231,7 +1268,9 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     res: calc.nodesById[ch.id],
     feederNo: i + 1,
   }));
-  const nonPrioCount = coupler ? ordered.filter((c) => !isPriorityNode(c)).length : 0;
+  // Số cột bên trái ACB.3: lộ không ưu tiên — hoặc lộ ưu tiên (cắt khi cháy) khi gộp 1 ACB
+  const nonPrioCount = merged ? prioOnlyIds.size : coupler ? ordered.filter((c) => !isPriorityNode(c)).length : 0;
+  const fireSecCount = fireCoupler && !merged ? ordered.length - nonPrioCount - prioOnlyIds.size : 0;
   const hasCap = Boolean(isMsb && msbCalc?.capacitor.enabled && msbCalc.capacitor.installedKvar > 0);
   const slices: FeederColumn[][] = [];
   // Khi tách thanh cái: vẽ cả 2 phân đoạn trên một tờ (khung bản vẽ tự giãn theo nội dung)
@@ -1254,8 +1293,17 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
         ? FIRST_COL_X + (nonPrioCount - 1) * P + P * 0.75
         : FIRST_COL_X - P * 0.25
       : 0;
+    const fireSplitHere = Boolean(splitHere && fireCoupler && !merged);
+    // Phân đoạn PCCC: cột lộ PCCC rồi tới đầu vào MBA (xT) + MPĐ (xG); ACB.4 sau khoảng relay / đồng hồ MPĐ
+    const lastFireX = fireSecCount > 0 ? couplerX + P * 0.75 + (fireSecCount - 1) * P : couplerX;
+    const fireXT = lastFireX + P * 2;
+    const fireCouplerX = fireXT + P * 3.2 + P * 2.1;
     const colX = slice.map((_, i) =>
-      splitHere && i >= nonPrioCount ? couplerX + P * 0.75 + (i - nonPrioCount) * P : FIRST_COL_X + i * P
+      fireSplitHere && i >= nonPrioCount + fireSecCount
+        ? fireCouplerX + P * 0.75 + (i - nonPrioCount - fireSecCount) * P
+        : splitHere && i >= nonPrioCount
+          ? couplerX + P * 0.75 + (i - nonPrioCount) * P
+          : FIRST_COL_X + i * P
     );
     const lastColX = colX.length > 0 ? colX[colX.length - 1] : FIRST_COL_X;
     const cap = first && hasCap && msbCalc ? msbCalc.capacitor : undefined;
@@ -1302,12 +1350,38 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     const startersHere = MOTOR_STARTERS.filter((s) =>
       slice.some((col) => col.kind === 'NODE' && starterOf(col.node) === s)
     );
-    if (splitHere && coupler) {
+    if (splitHere && merged && fireCoupler) {
+      drawBusCouplerAcb(
+        r,
+        couplerX,
+        'ACB.3',
+        fireCoupler.breakerFrameA,
+        fireCoupler.breakerInA,
+        fireCoupler.breakerIcuKa
+      );
+      r.text((FIRST_COL_X + couplerX) / 2, 150, 12, 'PHÂN ĐOẠN ƯU TIÊN (CẮT KHI CHÁY)', L.ETEXT, { at: A.MiddleCenter });
+      r.text(couplerX + P * 0.75, 150, 12, 'PHÂN ĐOẠN PCCC (MBA / MPĐ)', L.ETEXT, { at: A.MiddleLeft });
+    } else if (splitHere && coupler) {
       drawBusCouplerAcb(r, couplerX, 'ACB.3', coupler.breakerFrameA, coupler.breakerInA, coupler.breakerIcuKa);
       if (nonPrioCount > 0) {
         r.text((FIRST_COL_X + couplerX) / 2, 150, 12, 'PHÂN ĐOẠN KHÔNG ƯU TIÊN', L.ETEXT, { at: A.MiddleCenter });
       }
-      r.text(couplerX + P * 0.75, 150, 12, 'PHÂN ĐOẠN ƯU TIÊN (MBA / MPĐ)', L.ETEXT, { at: A.MiddleLeft });
+      if (fireSplitHere && fireCoupler) {
+        r.text(couplerX + P * 0.75, 150, 12, 'PHÂN ĐOẠN PCCC (MBA / MPĐ)', L.ETEXT, { at: A.MiddleLeft });
+        drawBusCouplerAcb(
+          r,
+          fireCouplerX,
+          'ACB.4',
+          fireCoupler.breakerFrameA,
+          fireCoupler.breakerInA,
+          fireCoupler.breakerIcuKa
+        );
+        if (prioOnlyIds.size > 0) {
+          r.text(fireCouplerX + P * 0.4, 150, 12, 'PHÂN ĐOẠN ƯU TIÊN\\P(CẮT KHI CHÁY)', L.ETEXT, { at: A.MiddleLeft });
+        }
+      } else {
+        r.text(couplerX + P * 0.75, 150, 12, 'PHÂN ĐOẠN ƯU TIÊN (MBA / MPĐ)', L.ETEXT, { at: A.MiddleLeft });
+      }
     }
     if (spdLeft && res) drawSpdColumn(r, -95, res);
 
@@ -1316,6 +1390,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
       .map((col, i) => (col.kind === 'NODE' && col.res?.fireShuntTrip ? colX[i] + 24.5 : null))
       .filter((v): v is number => v !== null);
     if (splitHere) stXs.push(couplerX);
+    if (fireSplitHere) stXs.push(fireCouplerX);
     if (stXs.length > 0) {
       const xDown = FIRST_COL_X - P / 2 - 10;
       r.line(xDown, FIRE_ALARM_Y, Math.max(...stXs), FIRE_ALARM_Y, L.FIRE);
@@ -1340,7 +1415,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     const titleSuffix = slices.length > 1 ? ` (PHẦN ${sIdx + 1}/${slices.length})` : '';
 
     if (isMsb && first) {
-      const xT = lastColX + P * 2;
+      const xT = fireSplitHere ? fireXT : lastColX + P * 2;
       drawTransformerIncomer(r, xT, sub, subCalc, 1);
       busRight = xT + P * 0.9;
       if (genEnabled && msbCalc) {
@@ -1353,7 +1428,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
           calc.sharedSync?.outputs.some((o) => o.msbId === job.msbUnit.id && o.breakerLabel !== '—') ? calc.sharedSync.code : undefined
         );
         // chừa chỗ cho relay / Power Meter vẽ bên phải đầu vào MPĐ
-        busRight = xG + P * 1.65;
+        busRight = fireSplitHere ? Math.max(fireCouplerX + P * 1.6, lastColX + P * 0.75) : xG + P * 1.65;
         r.line(xT + 8, 359, xG - 8, 359, L.CABLE, { lt: 'DASHED' });
         r.text((xT + xG) / 2, 346, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleCenter });
         // Cáp tín hiệu từ MPĐ về bộ liên động
@@ -1368,7 +1443,7 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
           { lt: 'DASHED' }
         );
         r.text((xT + xG) / 2 + 10, 410, 10, 'SIGNAL CABLE', L.TEXT, { at: A.BottomLeft });
-        if (splitHere) {
+        if (splitHere && !merged) {
           // Liên động ACB liên lạc với cặp ACB MBA / MPĐ (theo mẫu)
           const xm = (xT + xG) / 2;
           r.pline(
@@ -1386,11 +1461,13 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
         drawAcbStateTable(
           r,
           // mép phải bảng chừa chỗ cho chữ cáp MBA (căn phải sát đường vào xT, dài ~260)
-          Math.min(FIRST_COL_X - P / 2, xT - 290 - (520 + (splitHere ? 3 : 2) * 70)),
+          Math.min(FIRST_COL_X - P / 2, xT - 290 - (520 + (splitHere ? (fireSplitHere ? 4 : 3) : 2) * 70)),
           700,
           'ACB.1',
           `${msbCalc.generator.interlockGenBreakerType === 'ACB' ? 'ACB' : 'MCCB'}.2`,
-          splitHere ? 'ACB.3' : undefined
+          splitHere ? 'ACB.3' : undefined,
+          fireSplitHere ? 'ACB.4' : undefined,
+          merged
         );
       }
       if (msbCalc) {
@@ -1408,12 +1485,18 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     }
 
     // Thanh cái & khung tủ (tách 2 phân đoạn tại ACB liên lạc)
-    const busSegs: [number, number][] = splitHere
+    const busSegs: [number, number][] = fireSplitHere
       ? [
           [busLeft, couplerX - 25],
-          [couplerX + 25, busRight],
+          [couplerX + 25, fireCouplerX - 25],
+          [fireCouplerX + 25, busRight],
         ]
-      : [[busLeft, busRight]];
+      : splitHere
+        ? [
+            [busLeft, couplerX - 25],
+            [couplerX + 25, busRight],
+          ]
+        : [[busLeft, busRight]];
     for (const [a, b] of busSegs) {
       if (b - a < 1) continue;
       r.pline(

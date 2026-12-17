@@ -322,6 +322,12 @@ export interface GeneratorConfig {
    */
   priorityBusSplit?: boolean;
   /**
+   * (Khi đã tách thanh cái ưu tiên) tách thêm phân đoạn PCCC: ACB MBA + ACB MPĐ + lộ có tải chạy khi cháy
+   * nằm giữa; phân đoạn ƯU TIÊN (tải ưu tiên không chạy khi cháy) nối qua ACB.4 có cuộn cắt ST —
+   * báo cháy thì ACB.4 mở, nguồn (MBA / MPĐ) chỉ còn cấp tải PCCC.
+   */
+  fireBusSplit?: boolean;
+  /**
    * (Nội bộ — engine tự đặt khi MSB thuộc Tủ hòa đồng bộ dùng chung, không lưu dự án)
    * Mã tủ SYNC dùng chung; dòng lớn nhất của lộ SYNC → MSB này; chiều dài cáp lộ đó.
    */
@@ -438,6 +444,29 @@ export interface PriorityBusCouplerCalculation {
   breakerIcuKa: number;
   breakerModel: string;
   label: string;
+}
+
+/** ACB.4 cắt phân đoạn ưu tiên khi báo cháy (khi bật fireBusSplit) */
+export interface FireBusCouplerCalculation {
+  /** Lộ ra của MSB ở phân đoạn PCCC (có tải chạy khi cháy) — cùng phân đoạn với ACB MBA / MPĐ */
+  fireLineIds: string[];
+  fireLineCodes: string[];
+  /** Lộ ra ở phân đoạn ưu tiên (chỉ tải ưu tiên, không chạy khi cháy) — cắt bằng ACB.4 */
+  priorityLineIds: string[];
+  priorityLineCodes: string[];
+  /** Ptt / Ib phân đoạn ưu tiên (chế độ Bình thường, đã nhân Kdt MSB) — ACB.4 chọn theo Ib này */
+  priorityKw: number;
+  priorityCurrentA: number;
+  breakerInA: number;
+  breakerFrameA: number;
+  breakerIcuKa: number;
+  breakerModel: string;
+  label: string;
+  /**
+   * MSB không có lộ không ưu tiên → gộp 1 ACB liên lạc (ACB.3, mở khi báo cháy, đóng khi mất lưới):
+   * [tủ bù + lộ ưu tiên] ─ ACB.3 ─ [lộ PCCC + ACB MBA + ACB MPĐ]. Không cần ACB.4.
+   */
+  merged?: boolean;
 }
 
 /** Một tủ phân phối tổng MSB (kèm Tủ bù & Nguồn dự phòng MPĐ/ATS riêng nếu có) */
@@ -634,6 +663,8 @@ export interface CalculatedNodeResult {
   spd?: SpdResult;
   /** Lộ gắn cuộn cắt Shunt Trip — cắt khi có tín hiệu báo cháy (không chứa tải ưu tiên / PCCC) */
   fireShuntTrip?: boolean;
+  /** Lộ phải duy trì cấp điện khi cháy (tải PCCC / luôn chạy) → cáp chống cháy Cu/XLPE/PVC-Fr */
+  fireResistantCable?: boolean;
   fireShuntTripReason?: string;
   /** Ngắn mạch 3 pha tại thanh cái đầu nguồn của đoạn (nơi đặt CB) */
   upstreamIk3Ka: number;
@@ -798,6 +829,8 @@ export interface GeneratorCalculation {
   interlockGenBreakerIcuKa: number;
   /** ACB liên lạc thanh cái ưu tiên (khi bật priorityBusSplit) */
   busCoupler?: PriorityBusCouplerCalculation;
+  /** ACB.4 cắt phân đoạn ưu tiên khi báo cháy (khi bật fireBusSplit) */
+  fireCoupler?: FireBusCouplerCalculation;
   recommendedUnitKva: number;
   status: CheckStatus;
   issues: CheckIssue[];

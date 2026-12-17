@@ -33,7 +33,7 @@ import { resolveCadFieldValue } from './cadTitleBlockParser';
 import { buildTemplateSldDxfString } from './cadSldTemplateExport';
 import { measureSubtreeLeaves } from './sldLayout';
 import { SldPdfSheet, SldSheetPlan, planSldPdfSheets } from './sldPdfPagination';
-import { isPriorityFed, PRIORITY_CABLE_ACI } from './priorityStyle';
+import { isRedCableText, PRIORITY_CABLE_ACI } from './priorityStyle';
 import { ensureProjectSubstations } from './treeHelpers';
 
 const LAYER_MV = 'SLD-MV-22KV';
@@ -813,7 +813,7 @@ export function buildSldDxfString(
 
     // Nhãn cáp viết dọc theo tuyến: loại cáp / PE · L · Iz / ống-thang cáp
     // Lộ thuộc nhánh tải ưu tiên (cấp từ MPĐ): chữ cáp màu đỏ
-    const cabColor = isPriorityFed(res, gen) ? PRIORITY_CABLE_ACI : undefined;
+    const cabColor = isRedCableText(res, gen) ? PRIORITY_CABLE_ACI : undefined;
     if (!res.isSpare) {
       addVerticalLabel(cableTextX - 3, cableTextMidY, 8.0, res.cableLabel, LAYER_CABLE, cabColor);
       addVerticalLabel(
@@ -2032,7 +2032,7 @@ export function buildSldDxfString(
                 LAYER_CABLE,
                 MTextAttachmentPoint.MiddleLeft,
                 0,
-                isPriorityFed(res, msbUnit.generator) ? PRIORITY_CABLE_ACI : undefined
+                isRedCableText(res, msbUnit.generator) ? PRIORITY_CABLE_ACI : undefined
               );
               addLabel(
                 sx + 8,
@@ -2314,7 +2314,7 @@ export function buildSldDxfString(
             LAYER_CABLE,
             MTextAttachmentPoint.MiddleLeft,
             0,
-            isPriorityFed(res, msbUnit.generator) ? PRIORITY_CABLE_ACI : undefined
+            isRedCableText(res, msbUnit.generator) ? PRIORITY_CABLE_ACI : undefined
           );
           addLabel(
             dbCenterX + 10,

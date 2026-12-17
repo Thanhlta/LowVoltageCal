@@ -31,7 +31,7 @@ import {
 } from '../data/standards';
 import { selectSpd } from './spd';
 import { mccbLetThroughI2t } from '../data/letThrough';
-import { OPERATING_MODES, computeLoadActivity, computeLoadRoles, loadActiveIn } from './operatingModes';
+import { OPERATING_MODES, branchActiveIn, computeLoadActivity, computeLoadRoles, loadActiveIn } from './operatingModes';
 import {
   BreakerBrand,
   BreakerCurve,
@@ -48,6 +48,7 @@ import {
   DistributionNode,
   GeneratorCalculation,
   PriorityBusCouplerCalculation,
+  FireBusCouplerCalculation,
   GeneratorConfig,
   MsbCalculationResult,
   ModeLoad,
@@ -209,11 +210,34 @@ export function pickStandardNeutralSection(phaseSectionMm2: number): number {
   return found ? found.sectionMm2 : 240;
 }
 
+/**
+ * Kết cấu cáp ghi trên nhãn (quy ước TPL):
+ * - Cáp nhiều lõi (2C / 3C / 4C — tiết diện < 50 mm²): Cu/XLPE/PVC.
+ * - Cáp 1 lõi động lực (pha / trung tính — tiết diện ≥ 50 mm²): ≥ 10 mm² → Cu/XLPE/PVC; < 10 mm² → Cu/PVC/PVC.
+ * - Dây 1 lõi < 6 mm² (lộ khai cách điện PVC = dây luồn ống, mọi loại tải): Cu/PVC.
+ * - Dây tiếp địa PE 1 lõi: Cu/PVC (ghi riêng ở dòng "E … Cu/PVC" trên bản vẽ).
+ * Chọn cách điện PVC cho lộ → Cu/PVC/PVC. Cáp chống cháy (tải PCCC) đổi sau thành Cu/XLPE/PVC-Fr.
+ */
+export function cableConstructionLabel(
+  material: string,
+  insulation: string,
+  sectionMm2: number,
+  singleCore: boolean,
+  category?: DistributionNode['category']
+): string {
+  void category;
+  if ((insulation === 'PVC' || singleCore) && sectionMm2 < 6) return `${material}/PVC`;
+  if (insulation === 'PVC') return `${material}/PVC/PVC`;
+  if (singleCore && sectionMm2 < 10) return `${material}/PVC/PVC`;
+  return `${material}/XLPE/PVC`;
+}
+
 function formatCableLabel(
   cable: CableInput,
   sectionMm2: number,
   runs: number,
-  isSinglePhase: boolean
+  isSinglePhase: boolean,
+  category?: DistributionNode['category']
 ): string {
   const pe = pickStandardPeSection(sectionMm2);
   const cores = isSinglePhase ? '2x' : sectionMm2 >= 50 ? '3x' : '4x';
@@ -224,7 +248,38 @@ function formatCableLabel(
   const pePart = `+1E${pe}`;
   const prefix = runs > 1 ? `${runs}×(` : '';
   const suffix = runs > 1 ? ')' : '';
-  return `${prefix}${cable.material}/${cable.insulation} ${cores}${sectionMm2}${neutralPart}${pePart}mm²${suffix}`;
+  const singleCore = !isSinglePhase && sectionMm2 >= 50;
+  const build = cableConstructionLabel(cable.material, cable.insulation, sectionMm2, singleCore, category);
+  return `${prefix}${build} ${cores}${sectionMm2}${neutralPart}${pePart}mm²${suffix}`;
+}
+
+/**
+ * Cáp chống cháy: mọi lộ cấp tải phải chạy khi CHÁY theo vai trò (tải PCCC, tải luôn chạy — tủ báo cháy,
+ * chiếu sáng sự cố) và các tủ chứa tải đó → ghi Cu/XLPE/PVC-Fr (QCVN 06:2022 — mạch PCCC phải duy trì khi cháy).
+ * Xét theo vai trò thuần (không theo kịch bản "giữ tải thiết yếu khi cháy"). Busway / lộ dự phòng bỏ qua.
+ */
+export function markFireResistantCables(
+  rootMsb: DistributionNode,
+  nodesById: Record<string, CalculatedNodeResult>
+): void {
+  const activity = computeLoadActivity(rootMsb);
+  const visit = (n: DistributionNode) => {
+    for (const ch of n.children) {
+      const res = nodesById[ch.id];
+      const fr = branchActiveIn(ch, 'FIRE', activity);
+      if (res) {
+        delete res.fireResistantCable;
+        if (fr && res.cableLabel && !res.isSpare && !res.cableLabel.startsWith('Busway')) {
+          res.fireResistantCable = true;
+          // "Cu/XLPE/PVC 4x16…" → "Cu/XLPE/PVC-Fr 4x16…" (giữ tiền tố số sợi "2×(")
+          // cáp chống cháy luôn cách điện XLPE: "Cu/PVC 2x2.5…" cũng ghi Cu/XLPE/PVC-Fr
+          res.cableLabel = res.cableLabel.replace(/^(\d+×\()?([A-Za-z]+)\/[A-Za-z]+(?:\/PVC(?:-Fr)?)? /, '$1$2/XLPE/PVC-Fr ');
+        }
+      }
+      visit(ch);
+    }
+  };
+  visit(rootMsb);
 }
 
 /**
@@ -840,7 +895,7 @@ function evaluateSegment(params: {
           m.sectionMm2 * runs >= minSecTotal
         ) {
           return {
-            text: formatCableLabel(cable, m.sectionMm2, m.runs, isSinglePhase),
+            text: formatCableLabel(cable, m.sectionMm2, m.runs, isSinglePhase, category),
             iz: m.correctedAmpacityA,
             sectionMm2: m.sectionMm2,
             runs: m.runs,
@@ -1052,7 +1107,7 @@ function evaluateSegment(params: {
       severity: 'WARNING',
       message: `Sụt áp tích lũy ${cumulativeDropPercent.toFixed(2)}% tiệm cận giới hạn ${allowedDropPercent}%.`,
       recommendation: nextRow
-        ? `Nếu tuyến thực tế dài hơn hoặc dự kiến tăng tải, nên tăng 1 cấp tiết diện lên ${formatCableLabel(cable, nextRow.sectionMm2, chosen.runs, isSinglePhase)} để dư biên độ sụt áp.`
+        ? `Nếu tuyến thực tế dài hơn hoặc dự kiến tăng tải, nên tăng 1 cấp tiết diện lên ${formatCableLabel(cable, nextRow.sectionMm2, chosen.runs, isSinglePhase, category)} để dư biên độ sụt áp.`
         : `Kiểm tra lại chiều dài thực tế tuyến cáp hoặc tăng số sợi song song để giữ biên độ sụt áp an toàn.`,
       action: nextRow
         ? {
@@ -1364,7 +1419,7 @@ function evaluateSegment(params: {
       ? ''
       : busway
       ? `Busway ${cable.material} ${busway.ratedA}A 3P+N+PE (Icw ${busway.icwKa}kA)`
-      : formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase),
+      : formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase, category),
     deratingFactorK: isBusway ? buswayAmbientFactor(cable.ambientTempC) : kTotal,
     baseAmpacityA: chosen.baseAmpacityA,
     correctedAmpacityA: chosen.correctedAmpacityA,
@@ -1959,7 +2014,7 @@ function computeCapacitorForMsb(
         break;
       }
     }
-    const capCore = `Cu/XLPE 3x${capRow.sectionMm2}+1E${pickStandardPeSection(capRow.sectionMm2)}mm²`;
+    const capCore = `Cu/XLPE/PVC 3x${capRow.sectionMm2}+1E${pickStandardPeSection(capRow.sectionMm2)}mm²`;
 
     return {
       qAfter,
@@ -2024,6 +2079,8 @@ function computeGeneratorForMsb(params: {
   substationCode: string;
   msbId: string;
   msbCode: string;
+  /** Kịch bản cháy giữ tải ưu tiên thiết yếu (settings.fireScenario = KEEP_ESSENTIAL) */
+  fireKeepsEssential?: boolean;
 }): GeneratorCalculation {
   const {
     genConfig,
@@ -2082,17 +2139,38 @@ function computeGeneratorForMsb(params: {
   let prioSecQ = 0;
   let nonPrioSecKw = 0;
   let nonPrioSecQ = 0;
+  // Tách thêm phân đoạn PCCC (ACB.4): lộ ưu tiên KHÔNG có tải chạy khi cháy → phân đoạn ưu tiên, cắt khi báo cháy
+  const fireSplit = splitBus && genConfig.fireBusSplit === true;
+  const fireActivity = fireSplit
+    ? computeLoadActivity(rootMsb, { fireKeepsEssential: params.fireKeepsEssential })
+    : undefined;
+  const fireLines: DistributionNode[] = [];
+  const prioOnlyLines: DistributionNode[] = [];
+  let prioOnlyKw = 0;
+  let prioOnlyQ = 0;
   if (splitBus) {
     let c1Kw = 0, c1Q = 0, c2Kw = 0, c2Q = 0;
     for (const ch of rootMsb.children) {
       if (isPriorityNode(ch)) {
         priorityLines.push(ch);
+        const inFireSection = !fireActivity || branchActiveIn(ch, 'FIRE', fireActivity);
+        if (fireSplit) {
+          if (inFireSection) fireLines.push(ch);
+          else {
+            prioOnlyLines.push(ch);
+            prioOnlyKw += aggMap[ch.id]?.activeKw ?? 0;
+            prioOnlyQ += aggMap[ch.id]?.reactiveKvar ?? 0;
+          }
+        }
         const a1 = loadOf('GRID_LOSS', ch);
-        const a2 = loadOf('FIRE', ch);
         c1Kw += a1.pKw;
         c1Q += a1.qKvar;
-        c2Kw += a2.pKw;
-        c2Q += a2.qKvar;
+        // Phân đoạn ưu tiên bị ACB.4 cắt khi báo cháy → không tính vào kịch bản Cháy
+        if (inFireSection) {
+          const a2 = loadOf('FIRE', ch);
+          c2Kw += a2.pKw;
+          c2Q += a2.qKvar;
+        }
       } else {
         const a = aggMap[ch.id];
         nonPrioSecKw += a?.activeKw ?? 0;
@@ -2103,6 +2181,8 @@ function computeGeneratorForMsb(params: {
     case2 = mkCase(c2Kw * msbKdtForSplit, c2Q * msbKdtForSplit);
     nonPrioSecKw *= msbKdtForSplit;
     nonPrioSecQ *= msbKdtForSplit;
+    prioOnlyKw *= msbKdtForSplit;
+    prioOnlyQ *= msbKdtForSplit;
   }
   // Dự phòng phát triển: nhân cho tải không phải PCCC (tải PCCC giữ nguyên — bảng V5)
   const pc = pcccAgg[rootMsb.id];
@@ -2367,6 +2447,33 @@ function computeGeneratorForMsb(params: {
       label: `ACB liên lạc ${frame}AF/${inA}AT`,
     };
   }
+  // ACB.4: có lưới / mất lưới → đóng (cấp phân đoạn ưu tiên); báo cháy → mở (ST). Chọn theo tải phân đoạn ưu tiên.
+  let fireCoupler: FireBusCouplerCalculation | undefined;
+  if (fireSplit) {
+    const kva = Math.sqrt(prioOnlyKw * prioOnlyKw + prioOnlyQ * prioOnlyQ);
+    const ib = (kva * 1000) / (Math.sqrt(3) * uLine);
+    const inA = pickStandardBreakerIn(ib, 1.1);
+    const frame = ACB_FRAME_RATINGS_A.find((f) => f >= inA) ?? inA;
+    const icu = pickStandardIcu(ik3SecondaryKa, 'ACB');
+    fireCoupler = {
+      fireLineIds: fireLines.map((n) => n.id),
+      fireLineCodes: fireLines.map((n) => n.code),
+      priorityLineIds: prioOnlyLines.map((n) => n.id),
+      priorityLineCodes: prioOnlyLines.map((n) => n.code),
+      priorityKw: Number(prioOnlyKw.toFixed(2)),
+      priorityCurrentA: Number(ib.toFixed(1)),
+      breakerInA: inA,
+      breakerFrameA: frame,
+      breakerIcuKa: icu,
+      breakerModel: resolveEquipmentModel(projectBreakerBrand, 'ACB', inA, icu),
+      label: `ACB.4 cắt tải ưu tiên khi cháy ${frame}AF/${inA}AT`,
+    };
+    // Không có lộ không ưu tiên: ACB.3 chỉ còn ngăn tủ bù → gộp: lộ ưu tiên sang phía tủ bù, 1 ACB liên lạc cắt khi cháy
+    if (prioOnlyLines.length > 0 && rootMsb.children.every((c) => isPriorityNode(c))) {
+      fireCoupler.merged = true;
+      fireCoupler.label = `ACB.3 liên lạc cắt khi cháy ${frame}AF/${inA}AT`;
+    }
+  }
 
   const genIssues: CheckIssue[] = [];
   if (splitBus) {
@@ -2392,6 +2499,16 @@ function computeGeneratorForMsb(params: {
         recommendation:
           'Tích "Phụ tải ưu tiên" cho cả tủ để chuyển sang phân đoạn ưu tiên, hoặc tách các tải ưu tiên sang một tủ riêng cấp từ phân đoạn ưu tiên.',
         action: { label: `Chọn ${hidden[0].code}`, kind: 'SELECT_NODE', targetNodeId: hidden[0].id },
+      });
+    }
+    if (fireSplit && priorityLines.length > 0 && prioOnlyLines.length === 0) {
+      genIssues.push({
+        code: 'GEN_FIRE_SPLIT_EMPTY',
+        severity: 'WARNING',
+        message:
+          'Đã tách phân đoạn PCCC nhưng mọi lộ ưu tiên đều có tải chạy khi cháy — phân đoạn ưu tiên (sau ACB.4) không có lộ nào.',
+        recommendation:
+          'Bỏ tùy chọn tách phân đoạn PCCC, hoặc tách tải ưu tiên (không phải PCCC) sang tủ riêng để cắt bằng ACB.4 khi cháy.',
       });
     }
   }
@@ -2519,6 +2636,7 @@ function computeGeneratorForMsb(params: {
     interlockGenBreakerType,
     interlockGenBreakerIcuKa,
     busCoupler,
+    fireCoupler,
     atsLabel,
     recommendedUnitKva,
     caseLoads: { GRID_LOSS: case1, FIRE: case2 },
@@ -2963,6 +3081,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
       markGeneratorFedNodes(rootMsb, genConfig, msbNodesById);
       assignSpdToPanels(rootMsb, msbNodesById, settings, uPhase);
       markFireShuntTrip(rootMsb, msbNodesById, settings);
+      markFireResistantCables(rootMsb, msbNodesById);
 
       const genCalc = computeGeneratorForMsb({
         genConfig,
@@ -2985,7 +3104,20 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
         substationCode: sub.code,
         msbId: msbUnit.id,
         msbCode: rootMsb.code,
+        fireKeepsEssential: modeOpts.fireKeepsEssential,
       });
+      // Lộ ở phân đoạn ưu tiên đã bị ACB.4 cắt khi báo cháy → không gắn ST riêng (chế độ Tự động)
+      if (genCalc.fireCoupler) {
+        for (const id of genCalc.fireCoupler.priorityLineIds) {
+          const n = rootMsb.children.find((c) => c.id === id);
+          const r = msbNodesById[id];
+          if (!n || !r || (n.fireShuntTripMode ?? 'AUTO') !== 'AUTO') continue;
+          r.fireShuntTrip = false;
+          r.fireShuntTripReason = genCalc.fireCoupler.merged
+            ? 'Phân đoạn ưu tiên — ACB.3 liên lạc cắt cả phân đoạn khi báo cháy (không cần ST riêng)'
+            : 'Phân đoạn ưu tiên — ACB.4 cắt cả phân đoạn khi báo cháy (không cần ST riêng)';
+        }
+      }
 
       // Cân bằng pha tại MSB
       const { L1, L2, L3 } = msbAgg.phaseCurrentsA;

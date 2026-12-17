@@ -129,6 +129,27 @@ Bảng tra (giá trị tham khảo trung bình LS / Schneider / Siemens — **c�
 
 Ví dụ Promea, 8 lộ đang đi ≥ 3 sợi/pha, chuyển sang busway: vẫn 0 lỗi, cấp busway phần lớn bằng In CB. Riêng MDB-F2.1 (Ib 1.924 A, CB 2.500 A) phải lên busway 4.000 A để giữ trần sụt áp; cáp đang là 8 × 240 mm². Với tuyến dài, nên so sánh cả chi phí trước khi chọn.
 
+## 6a. Kết cấu cáp ghi trên nhãn (quy ước TPL, từ 17/12/2026)
+
+| Loại cáp | Ghi |
+|---|---|
+| Cáp nhiều lõi 2C / 3C / 4C (tiết diện < 50 mm², ghi `4x16`, `2x6`) | Cu/XLPE/PVC |
+| Cáp 1 lõi động lực ≥ 10 mm² (tiết diện ≥ 50 mm², ghi `3x185+1x95`) | Cu/XLPE/PVC |
+| Cáp 1 lõi động lực 6 … < 10 mm² | Cu/PVC/PVC |
+| Dây 1 lõi < 6 mm² (lộ khai cách điện PVC = dây luồn ống, mọi loại tải) | Cu/PVC |
+| Dây tiếp địa PE 1 lõi | Cu/PVC (dòng "E … Cu/PVC" trên bản vẽ) |
+| Lộ chọn cách điện PVC (bảng dòng PVC), từ 6 mm² | Cu/PVC/PVC |
+| Cáp chống cháy (tải PCCC, mục 7a) | Cu/XLPE/PVC-Fr |
+
+Áp dụng cho mọi nhãn: lộ ra, cáp MBA → MSB, cáp máy phát, cáp tủ bù. Nhôm thay "Cu" bằng "Al".
+
+## 7a. Cáp chống cháy cho tải PCCC (từ 17/12/2026)
+
+- Lộ phải duy trì cấp điện khi cháy dùng cáp chống cháy, ghi **Cu/XLPE/PVC-Fr** (QCVN 06:2022). Gồm: tải PCCC (bơm chữa cháy, quạt hút khói / tăng áp, lộ chế độ PCCC), tải luôn chạy (tủ báo cháy, chiếu sáng sự cố) và mọi tủ cấp tới các tải đó.
+- Xét theo vai trò tải. Kịch bản "giữ tải thiết yếu khi cháy" không làm tải ưu tiên thành cáp chống cháy.
+- Cáp chống cháy luôn ghi cách điện XLPE, kể cả khi lộ chọn PVC. Cỡ cáp vẫn tính như cáp thường. Busway và lộ dự phòng không đổi.
+- Bản vẽ SLD / PDF / CAD: **chỉ chữ cáp chống cháy (tải PCCC) màu đỏ**. Tải ưu tiên chạy MPĐ nhưng không phải PCCC giữ màu như tải thường.
+
 ## 8. Lộ dự phòng (Spare)
 
 Phụ tải có tên bắt đầu bằng **"Spare"** hoặc **"Dự phòng"** (vd. "Spare 1P", "Spare 3P") được coi là lộ dự phòng:

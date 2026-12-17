@@ -1692,7 +1692,7 @@ export function NodeInspector({
                       className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-600"
                     />
                   </label>
-                  {genCalc.busCoupler && (
+                  {genCalc.busCoupler && !genCalc.fireCoupler?.merged && (
                     <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-700 pt-1.5 border-t border-slate-200">
                       <span className="text-slate-500 font-sans">ACB liên lạc</span>
                       <span className="text-right font-semibold">
@@ -1711,6 +1711,50 @@ export function NodeInspector({
                         {genCalc.busCoupler.priorityLineCodes.length > 0
                           ? genCalc.busCoupler.priorityLineCodes.join(', ')
                           : '—'}
+                      </span>
+                    </div>
+                  )}
+                  {gen.priorityBusSplit === true && (
+                    <label className="flex items-start justify-between gap-2 cursor-pointer pt-1.5 border-t border-slate-200">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-800">
+                          Tách thêm phân đoạn PCCC + ACB.4 cắt khi cháy
+                        </div>
+                        <div className="text-[11px] text-slate-500 leading-snug">
+                          ACB MBA + ACB MPĐ + lộ có tải PCCC nằm giữa; lộ chỉ có tải ưu tiên nối qua ACB.4 (cuộn cắt ST).
+                          Báo cháy: ACB.4 mở — nguồn chỉ cấp đúng tải PCCC; lộ ưu tiên không cần ST riêng. MSB không có lộ
+                          không ưu tiên: tự gộp còn 1 ACB liên lạc (lộ ưu tiên sang phía tủ bù), không cần ACB.4.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={gen.fireBusSplit === true}
+                        onChange={(e) => updateThisGen((g) => ({ ...g, fireBusSplit: e.target.checked }))}
+                        className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-600"
+                      />
+                    </label>
+                  )}
+                  {gen.priorityBusSplit === true && genCalc.fireCoupler && (
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-700">
+                      <span className="text-slate-500 font-sans">
+                        {genCalc.fireCoupler.merged ? 'ACB.3 liên lạc (cắt khi cháy)' : 'ACB.4 (cắt khi cháy)'}
+                      </span>
+                      <span className="text-right font-semibold">
+                        {genCalc.fireCoupler.breakerFrameA}AF/{genCalc.fireCoupler.breakerInA}AT · {genCalc.fireCoupler.breakerIcuKa}kA
+                      </span>
+                      <span className="text-slate-500 font-sans">Phân đoạn ưu tiên</span>
+                      <span className="text-right">
+                        {genCalc.fireCoupler.priorityKw} kW · {genCalc.fireCoupler.priorityCurrentA} A
+                      </span>
+                      <span className="text-slate-500 font-sans">Lộ PCCC</span>
+                      <span className="text-right truncate" title={genCalc.fireCoupler.fireLineCodes.join(', ')}>
+                        {genCalc.fireCoupler.fireLineCodes.join(', ') || '—'}
+                      </span>
+                      <span className="text-slate-500 font-sans">
+                        {genCalc.fireCoupler.merged ? 'Lộ ưu tiên (phía tủ bù)' : 'Lộ ưu tiên (sau ACB.4)'}
+                      </span>
+                      <span className="text-right truncate" title={genCalc.fireCoupler.priorityLineCodes.join(', ')}>
+                        {genCalc.fireCoupler.priorityLineCodes.join(', ') || '—'}
                       </span>
                     </div>
                   )}

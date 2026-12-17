@@ -1782,6 +1782,7 @@ export function SldCanvas({
                         {/* ACB liên lạc giữa phân đoạn không ưu tiên (trái) và phân đoạn ưu tiên (phải) */}
                         {msbCalc.generator.enabled &&
                           msbCalc.generator.busCoupler &&
+                          !msbCalc.generator.fireCoupler?.merged &&
                           (() => {
                             const bc = msbCalc.generator.busCoupler!;
                             const firstPrio = topBranches.findIndex((b) => isPriorityNode(b.node));
@@ -1829,6 +1830,64 @@ export function SldCanvas({
                                   fontFamily="JetBrains Mono, monospace"
                                 >
                                   ◄ không ưu tiên · ưu tiên ►
+                                </text>
+                              </g>
+                            );
+                          })()}
+
+                        {/* ACB.4: cắt phân đoạn ưu tiên khi báo cháy (giữa lộ PCCC và lộ chỉ có tải ưu tiên) */}
+                        {msbCalc.generator.enabled &&
+                          msbCalc.generator.fireCoupler &&
+                          (() => {
+                            const fc = msbCalc.generator.fireCoupler!;
+                            const ids = new Set(fc.priorityLineIds);
+                            // Gộp 1 ACB: ranh giới là lộ đầu tiên KHÔNG thuộc phân đoạn ưu tiên (lộ ưu tiên nằm trước)
+                            const firstPo = fc.merged
+                              ? topBranches.findIndex((b) => !ids.has(b.node.id))
+                              : topBranches.findIndex((b) => ids.has(b.node.id));
+                            if (firstPo < 0) return null;
+                            const y = layout.msbBusY;
+                            const xc =
+                              firstPo === 0
+                                ? topBranches[0].x - 40
+                                : (topBranches[firstPo - 1].x + topBranches[firstPo].x) / 2;
+                            return (
+                              <g
+                                data-sld-node="true"
+                                className="cursor-pointer"
+                                onClick={() =>
+                                  onSelectTarget({ type: 'GENERATOR', substationId: sub.id, msbId: msbUnit.id })
+                                }
+                              >
+                                <rect x={xc - 17} y={y - 5} width={34} height={10} fill="#FFFFFF" />
+                                <circle cx={xc - 13} cy={y} r={3} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1.4} />
+                                <circle cx={xc + 13} cy={y} r={3} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1.4} />
+                                <path
+                                  d={`M ${xc - 13} ${y - 3} Q ${xc} ${y - 16} ${xc + 13} ${y - 3}`}
+                                  fill="none"
+                                  stroke="#0F172A"
+                                  strokeWidth={1.4}
+                                />
+                                <text
+                                  x={xc}
+                                  y={y - 30}
+                                  textAnchor="middle"
+                                  fontSize={9}
+                                  fontWeight={700}
+                                  fill="#B91C1C"
+                                  fontFamily="JetBrains Mono, monospace"
+                                >
+                                  {fc.merged ? 'ACB.3' : 'ACB.4'} cắt khi cháy {fc.breakerInA}A
+                                </text>
+                                <text
+                                  x={xc}
+                                  y={y - 19}
+                                  textAnchor="middle"
+                                  fontSize={8}
+                                  fill="#475569"
+                                  fontFamily="JetBrains Mono, monospace"
+                                >
+                                  {fc.merged ? '◄ ưu tiên · PCCC ►' : '◄ PCCC · ưu tiên ►'}
                                 </text>
                               </g>
                             );

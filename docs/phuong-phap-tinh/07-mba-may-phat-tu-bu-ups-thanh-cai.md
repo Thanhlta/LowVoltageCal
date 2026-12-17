@@ -60,6 +60,7 @@ CB tổ máy = cấp chuẩn ≥ 1,15 × Ir ;  CB tủ hòa = ≥ 1,1 × ΣIr ; 
 | `GEN_NO_PRIORITY` | Cảnh báo | chọn "chỉ tải ưu tiên" nhưng không có tải ưu tiên; MSB thuộc tủ SYNC chung không có tải ưu tiên / PCCC |
 | `GEN_SPLIT_EMPTY` | Cảnh báo | tách thanh cái nhưng không có lộ ưu tiên |
 | `GEN_SPLIT_HIDDEN_PRIORITY` | Cảnh báo | lộ không ưu tiên lại chứa tải ưu tiên |
+| `GEN_FIRE_SPLIT_EMPTY` | Cảnh báo | tách phân đoạn PCCC nhưng mọi lộ ưu tiên đều có tải PCCC (sau ACB.4 không còn lộ nào) |
 | `GEN_MAG_TRIP` | Cảnh báo | bảo vệ máy phát không đảm bảo cắt sự cố 1 pha (xem [05](05-ngan-mach.md)) |
 
 **Chưa kiểm tra:** sụt áp khi khởi động động cơ, khả năng nhận tải từng bậc.
@@ -68,6 +69,38 @@ CB tổ máy = cấp chuẩn ≥ 1,15 × Ir ;  CB tủ hòa = ≥ 1,1 × ΣIr ; 
 
 - Máy phát chỉ cấp **tải PCCC, tải đánh dấu "Tải ưu tiên (MPĐ)" và tải luôn chạy**. Tải không ưu tiên không cấp từ MPĐ, nên không tính vào công suất máy phát và không dự phòng cho chúng.
 - Chế độ "Cấp 100% toàn bộ tải" vẫn giữ cho máy phát riêng của một MSB, nhưng chỉ dùng khi chủ đầu tư yêu cầu (dư công suất, giảm hiệu quả kinh tế). Cảnh báo `GEN_NO_PRIORITY` không còn gợi ý chuyển sang chế độ này.
+
+### 3a1. Tách thanh cái MSB: phân đoạn ưu tiên và phân đoạn PCCC (ACB.3, ACB.4)
+
+Tùy chọn "Tách thanh cái ưu tiên + ACB liên lạc" chia thanh cái MSB thành 2 phân đoạn: không ưu tiên | **ACB.3** | ưu tiên (ACB MBA + ACB MPĐ). ACB.3 mở khi mất lưới hoặc khi báo cháy.
+
+Bật thêm "Tách thêm phân đoạn PCCC + ACB.4 cắt khi cháy" thì thanh cái có 3 phân đoạn:
+
+```
+[không ưu tiên] ─ ACB.3 ─ [PCCC: lộ có tải chạy khi cháy + ACB MBA + ACB MPĐ] ─ ACB.4 ─ [ưu tiên: lộ chỉ có tải ưu tiên]
+```
+
+- Lộ ra vào phân đoạn PCCC khi trong lộ có ít nhất một tải chạy ở chế độ Cháy (tải PCCC, tải luôn chạy). Lộ ưu tiên còn lại vào phân đoạn ưu tiên, sau ACB.4.
+- Nguồn đặt ở phân đoạn giữa nên ACB.4 chỉ mang tải phân đoạn ưu tiên: **In ACB.4 ≥ 1,1 × Ib phân đoạn ưu tiên** (chế độ Bình thường, đã nhân Kdt MSB). Nếu đặt nguồn ở đầu thanh cái, ACB.4 phải mang cả tải không ưu tiên.
+- ACB.4 có cuộn cắt ST nối tín hiệu FIRE ALARM. Báo cháy thì ACB.4 mở, MBA / MPĐ chỉ cấp đúng tải PCCC. Lộ ở phân đoạn ưu tiên (chế độ ST Tự động) không gắn ST riêng.
+- Kịch bản Cháy khi chọn MPĐ chỉ tính các lộ thuộc phân đoạn PCCC.
+
+| Trường hợp | ACB.1 (MBA) | ACB.2 (MPĐ) | ACB.3 | ACB.4 |
+|---|---|---|---|---|
+| 1. MBA có điện | 1 | 0 | 1 | 1 |
+| 2. Mất lưới | 0 | 1 | 0 | 1 |
+| 3. Báo cháy | 1 | 0 | 0 | 0 |
+| 4. Báo cháy + mất lưới | 0 | 1 | 0 | 0 |
+
+**MSB không có lộ không ưu tiên: gộp còn 1 ACB.** Khi đó ACB.3 chỉ còn ngăn tủ bù, nên phần mềm tự đưa các lộ ưu tiên sang phía tủ bù:
+
+```
+[tủ bù + lộ ưu tiên] ─ ACB.3 (ST, mở khi báo cháy) ─ [lộ PCCC + ACB MBA + ACB MPĐ]
+```
+
+- ACB.3 đóng khi mất lưới (MPĐ cấp tải ưu tiên), mở khi báo cháy. Chọn theo tải phân đoạn ưu tiên. Không cần ACB.4.
+- Bảng trạng thái 3 ACB: có lưới 1 / 0 / 1; mất lưới 0 / 1 / 1; báo cháy 1 / 0 / 0; báo cháy + mất lưới 0 / 1 / 0.
+- MSB có lộ không ưu tiên vẫn cần 2 ACB: lộ không ưu tiên phải cắt cả khi mất lưới, còn lộ ưu tiên chỉ cắt khi cháy.
 
 ### 3b. Tủ hòa đồng bộ dùng chung nhiều MSB
 

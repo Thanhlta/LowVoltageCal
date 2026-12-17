@@ -61,7 +61,7 @@ describe('Tách thanh cái ưu tiên + ACB liên lạc', () => {
   });
 });
 
-describe('Chữ cáp lộ ưu tiên màu đỏ', () => {
+describe('Cờ priorityFed lộ ưu tiên (chữ cáp đỏ chỉ dành cho PCCC)', () => {
   it('bộ tính đánh dấu priorityFed cho lộ ưu tiên và các lộ con của nó, không cho lộ thường', () => {
     const p = splitProject();
     const calc = calculateSystem(p);
@@ -81,14 +81,27 @@ describe('Chữ cáp lộ ưu tiên màu đỏ', () => {
     expect(Object.values(calc.nodesById).some((r) => r.priorityFed)).toBe(false);
   });
 
-  it('bản vẽ DWG theo mẫu: chữ cáp lộ ưu tiên có màu đỏ (ACI 1)', () => {
+  it('bản vẽ DWG: chữ cáp đỏ (ACI 1) chỉ cho lộ PCCC (cáp chống cháy), lộ ưu tiên giữ màu thường', () => {
     const p = splitProject();
+    const kids = p.substations![0].msbs[0].rootMsb.children;
+    const fire = kids.find((k) => !k.priorityLoad)!;
+    fire.modeRole = 'FIRE';
     const calc = calculateSystem(p);
-    const prio = p.substations![0].msbs[0].rootMsb.children.find((k) => k.priorityLoad)!;
-    const label = calc.nodesById[prio.id].cableLabel.split('+1E')[0].split(' 1E')[0];
+    const prio = kids.find((k) => k.priorityLoad)!;
     const dxf = buildTemplateSldDxfString(p, calc, 'ALL', null).replace(/\r/g, '');
-    // MTEXT có mã màu 62 = 1 ngay trong thực thể chứa nhãn cáp
-    const blocks = dxf.split('\n  0\n').filter((b) => b.includes(label.slice(0, 12)));
-    expect(blocks.some((b) => /\n\s*62\n\s*1\n/.test(b))).toBe(true);
+    // Thực thể MTEXT chứa nhãn: đoạn từ "MTEXT" gần nhất phía trước tới nhãn
+    const blocksOf = (label: string) => {
+      const key = label.split('+1E')[0].replace(/mm²/g, 'mm2');
+      const out: string[] = [];
+      for (let i = dxf.indexOf(key); i >= 0; i = dxf.indexOf(key, i + 1)) {
+        out.push(dxf.slice(dxf.lastIndexOf('MTEXT', i), i));
+      }
+      return out;
+    };
+    const red = (b: string) => /\n\s*62\s*\n\s*1\s*\n/.test(b);
+    const fireLabel = calc.nodesById[fire.id].cableLabel;
+    expect(fireLabel).toContain('PVC-Fr');
+    expect(blocksOf(fireLabel).some(red)).toBe(true);
+    expect(blocksOf(calc.nodesById[prio.id].cableLabel).some(red)).toBe(false);
   });
 });

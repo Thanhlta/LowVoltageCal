@@ -4,6 +4,7 @@ import {
   Project,
   SubstationUnit,
 } from '../types/electrical';
+import { branchActiveIn, computeLoadActivity, loadActiveIn } from '../engine/operatingModes';
 
 export function findNodeById(
   root: DistributionNode,
@@ -309,6 +310,7 @@ export function moveMsbChildStepInSubstations(
 /**
  * Tách thanh cái ưu tiên (generator.priorityBusSplit): sắp lộ ra của MSB — lộ KHÔNG ưu tiên trước
  * (phân đoạn MBA), lộ ƯU TIÊN sau (phân đoạn MPĐ). Giữ nguyên thứ tự trong từng nhóm.
+ * Khi tách thêm phân đoạn PCCC (generator.fireBusSplit): không ưu tiên → PCCC → ưu tiên (sau ACB.4).
  * Trả về đúng đối tượng cũ khi không có gì thay đổi.
  */
 export function arrangePriorityBusFeeders(project: Project): Project {
@@ -318,10 +320,27 @@ export function arrangePriorityBusFeeders(project: Project): Project {
   const nextSubs = subs.map((sub) => {
     let subChanged = false;
     const msbs = sub.msbs.map((m) => {
-      if (!m.generator?.enabled || !m.generator.priorityBusSplit) return m;
+      // MSB lấy MPĐ từ tủ SYNC dùng chung có generator.enabled = false (bộ tính tự bật) — vẫn sắp lộ
+      const genOn = m.generator?.enabled || project.sharedSync?.enabled === true;
+      if (!genOn || !m.generator?.priorityBusSplit) return m;
       const kids = m.rootMsb.children;
-      const isPrio = (n: DistributionNode) => n.priorityLoad === true || n.category === 'FIRE_PUMP';
-      const ordered = [...kids.filter((n) => !isPrio(n)), ...kids.filter(isPrio)];
+      // Cùng tiêu chí với engine (isPriorityNode): lộ chạy khi mất lưới hoặc khi cháy
+      const isPrio = (n: DistributionNode) => loadActiveIn(n, 'GRID_LOSS') || loadActiveIn(n, 'FIRE');
+      let ordered = [...kids.filter((n) => !isPrio(n)), ...kids.filter(isPrio)];
+      if (m.generator.fireBusSplit) {
+        const act = computeLoadActivity(m.rootMsb, {
+          fireKeepsEssential: project.settings?.fireScenario === 'KEEP_ESSENTIAL',
+        });
+        const inFire = (n: DistributionNode) => branchActiveIn(n, 'FIRE', act);
+        const prio = kids.filter(isPrio);
+        const nonPrio = kids.filter((n) => !isPrio(n));
+        const prioOnly = prio.filter((n) => !inFire(n));
+        // Không có lộ không ưu tiên → gộp 1 ACB: lộ ưu tiên sang phía tủ bù (trái), lộ PCCC cạnh nguồn
+        ordered =
+          nonPrio.length === 0 && prioOnly.length > 0
+            ? [...prioOnly, ...prio.filter(inFire)]
+            : [...nonPrio, ...prio.filter(inFire), ...prioOnly];
+      }
       if (ordered.every((n, i) => n === kids[i])) return m;
       subChanged = true;
       return { ...m, rootMsb: { ...m.rootMsb, children: ordered } };
