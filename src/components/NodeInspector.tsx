@@ -223,6 +223,14 @@ export function NodeInspector({
           }));
         }
         break;
+      case 'CLEAR_MIN_SECTION':
+        if (tid) {
+          onUpdateNode(tid, (n) => {
+            const { minTotalSectionMm2: _drop, ...cable } = n.cable;
+            return { ...n, cable };
+          });
+        }
+        break;
       case 'SET_BUSWAY_RATING':
         if (tid && action.valueNum) {
           const a = action.valueNum;

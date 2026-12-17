@@ -501,6 +501,7 @@ export interface CheckIssueAction {
     | 'SET_BREAKER_ISD'
     | 'SET_CABLE_AUTO'
     | 'SET_CABLE_SECTION'
+    | 'CLEAR_MIN_SECTION'
     | 'SET_BUSWAY_RATING'
     | 'SET_RACEWAY_AUTO'
     | 'SET_RACEWAY_SIZE'

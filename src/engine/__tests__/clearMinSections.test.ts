@@ -30,3 +30,25 @@ describe('Xóa tiết diện tối thiểu đã lưu', () => {
     expect(countMinCableSections(project)).toBe(0);
   });
 });
+
+describe('Báo tiết diện tối thiểu thừa (lộ cuối)', () => {
+  it('lộ cuối bị giữ ở mức tối thiểu lớn → cảnh báo + Tự động khắc phục bỏ mức tối thiểu, không lặp', async () => {
+    const { calculateSystem } = await import('../calculator');
+    const p = base();
+    const leaf = (n: any): any => (n.children.length ? leaf(n.children[0]) : n);
+    const target = leaf(p.substations[0].msbs[0].rootMsb);
+    target.cable.autoSelect = true;
+    const r0 = calculateSystem(p).nodesById[target.id];
+    const need = r0.selectedSectionMm2 * r0.selectedRuns;
+    const floor = need * 3;
+    target.cable.minTotalSectionMm2 = floor;
+    const r = calculateSystem(p).nodesById[target.id];
+    expect(r.selectedSectionMm2 * r.selectedRuns).toBeGreaterThanOrEqual(floor);
+    const is = r.issues.find((i) => i.code === 'CABLE_MIN_FLOOR_EXCESS');
+    expect(is?.action?.kind).toBe('CLEAR_MIN_SECTION');
+    const fixed = autoFixProject(p);
+    const r2 = calculateSystem(fixed.project).nodesById[target.id];
+    expect(r2.selectedSectionMm2 * r2.selectedRuns).toBe(need);
+    expect(r2.issues.some((i) => i.code === 'CABLE_MIN_FLOOR_EXCESS')).toBe(false);
+  });
+});

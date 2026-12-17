@@ -185,7 +185,7 @@ Dòng tủ con **phải ghi rõ** mã DB cha.
 
 ## Bộ khởi động (cột "Khởi động")
 
-Chỉ áp dụng cho Nhóm tải MOTOR, FIRE_PUMP, SMOKE_FAN (nhóm khác bỏ qua). Giá trị: DOL, S/D, VFD, SS (khởi động mềm), TPR, hoặc "Không".
+Áp dụng cho Nhóm tải MOTOR, FIRE_PUMP, SMOKE_FAN, HVAC (nhóm khác bỏ qua). Nhóm HVAC (quạt, AHU, bơm nước lạnh, máy lạnh cục bộ…) không tự chọn: ghi rõ DOL / VFD… cho thiết bị cần vẽ bộ khởi động, để trống nếu thiết bị có bộ điều khiển riêng. Giá trị: DOL, S/D, VFD, SS (khởi động mềm), TPR, hoặc "Không".
 Để trống → phần mềm tự chọn khi nhập:
 
 | Nhóm tải | P đặt | Bộ khởi động |

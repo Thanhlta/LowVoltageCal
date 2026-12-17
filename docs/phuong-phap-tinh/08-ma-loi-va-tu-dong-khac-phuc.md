@@ -23,6 +23,7 @@ Mã nguồn: `src/engine/calculator.ts`, `src/engine/autoFix.ts`, `src/engine/fi
 | | `THERMAL_SC` | Lỗi | S < S_min ổn định nhiệt | [06](06-bao-ve-va-chon-loc.md) |
 | | `VOLTAGE_DROP` | Lỗi | ΔU tích lũy > giới hạn | [04](04-chon-cap-va-sut-ap.md) |
 | | `VOLTAGE_DROP_NEAR` | Cảnh báo | ΔU tích lũy > 95% giới hạn | [04](04-chon-cap-va-sut-ap.md) |
+| | `CABLE_MIN_FLOOR_EXCESS` | Cảnh báo | Lộ cuối bị giữ ở "tiết diện tối thiểu" cũ, trong khi cáp nhỏ hơn vẫn đạt Iz, ổn định nhiệt, ΔU ≤ 95% giới hạn và Lmax. Tự động khắc phục bỏ mức tối thiểu đó | [04](04-chon-cap-va-sut-ap.md) |
 | Bảo vệ | `MAG_TRIP` | Cảnh báo | Ik1 min < ngưỡng cắt từ | [06](06-bao-ve-va-chon-loc.md) |
 | | `SELECTIVITY` | Cảnh báo | tỷ số In < 1,6 | [06](06-bao-ve-va-chon-loc.md) |
 | | `FIRE_SHUNT_TRIP_ON_ESSENTIAL` | Cảnh báo | gắn shunt trip cho nhánh thiết yếu | [06](06-bao-ve-va-chon-loc.md) |

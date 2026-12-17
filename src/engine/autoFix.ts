@@ -127,6 +127,17 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
               });
             }
             break;
+          case 'CABLE_MIN_FLOOR_EXCESS':
+            // Lộ cuối: mức tối thiểu cũ đã thừa → bỏ (cáp chọn lại vẫn đạt sụt áp tích lũy)
+            editNode(
+              r.nodeId,
+              (x) => {
+                const { minTotalSectionMm2: _drop, ...cable } = x.cable;
+                return { ...x, cable };
+              },
+              { nodeId: r.nodeId, code: r.code, what: 'Bỏ tiết diện tối thiểu thừa', reason: is.code }
+            );
+            break;
           case 'CABLE_AMPACITY':
           case 'THERMAL_SC':
           case 'UPS_FEEDER_CABLE':

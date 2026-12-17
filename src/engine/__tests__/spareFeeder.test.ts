@@ -70,3 +70,17 @@ describe('Tự chọn bộ khởi động khi nhập Excel', () => {
     expect(res.warnings.some((w) => w.includes('Tự chọn bộ khởi động cho 4'))).toBe(true);
   });
 });
+
+describe('Bộ khởi động nhóm HVAC', () => {
+  const H2 = [...H, 'Khởi động'];
+  const res = parseLoadMatrix([
+    H2,
+    ['MSB-1', 'MSB-1', 'MSB', 'MSB', '3P', 0, 1, '', '', '', ''],
+    ['MSB-1', 'F1', 'Fan 1P', 'LOAD', '1P_L2', 1.1, 1, 'E', 30, 'HVAC', 'DOL'],
+    ['MSB-1', 'AC', 'Máy lạnh', 'LOAD', '1P_L1', 2.5, 1, 'E', 30, 'HVAC', ''],
+  ]);
+  it('HVAC: nhận giá trị ghi trong Excel, ô trống không tự chọn', () => {
+    expect(res.rows.find((r) => r.code === 'F1')?.starter).toBe('DOL');
+    expect(res.rows.find((r) => r.code === 'AC')?.starter).toBeUndefined();
+  });
+});

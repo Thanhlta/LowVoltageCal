@@ -466,6 +466,8 @@ function evaluateSegment(params: {
    * Không truyền → đoạn được dùng toàn bộ phần sụt áp còn lại (allowed − upstream).
    */
   segmentDropCapPercent?: number;
+  /** Lộ cuối (không có lộ con) — chỉ lộ cuối mới báo "tiết diện tối thiểu thừa" */
+  isLeaf?: boolean;
   projectBreakerBrand: BreakerBrand;
   upsCalc?: UpsCalculationResult;
   /** Loại phụ tải (lộ ổ cắm → bắt buộc RCD 30mA) */
@@ -670,15 +672,17 @@ function evaluateSegment(params: {
   };
 
   let chosen = computeCableMetrics(cable.manualSectionMm2, Math.max(1, cable.manualRuns));
+  /** Cáp tự chọn nếu bỏ "tiết diện tổng tối thiểu" (chỉ khi mức tối thiểu đang làm cáp lớn hơn mức cần) */
+  let unflooredChoice: ReturnType<typeof computeCableMetrics> | null = null;
 
   if (cable.autoSelect) {
+    /** Chọn cáp tự động với tiết diện tổng tối thiểu minTotal */
+    const autoPick = (minTotal: number) => {
     const fixedRuns =
       cable.preferredRuns && cable.preferredRuns >= 1
         ? Math.min(10, Math.round(cable.preferredRuns))
         : null;
     const maxRuns = fixedRuns ?? (kind === 'MSB' ? 10 : kind === 'MDB' ? 8 : kind === 'DB' ? 6 : 4);
-    /** Tiết diện tổng tối thiểu do người dùng / "Tự động khắc phục" đặt (vẫn giữ chế độ tự chọn) */
-    const minTotal = Math.max(0, cable.minTotalSectionMm2 ?? 0);
     /**
      * Danh sách phương án xếp theo tổng tiết diện tăng dần (đồng ít nhất = rẻ nhất);
      * bằng nhau thì ưu tiên NHIỀU sợi nhỏ hơn (vd 2×150 trước 1×300) — tuyến lớn đi nhiều sợi song song.
@@ -722,7 +726,7 @@ function evaluateSegment(params: {
       }
       return null;
     };
-    chosen =
+    return (
       (segCap !== undefined ? pickRelaxed(segCap) : null) ??
       pickCheapest((d) => d <= remainingBudget) ??
       // Không thể đạt ΔU tích lũy chỉ bằng đoạn này (sụt áp cấp trên đã gần/vượt ngưỡng):
@@ -731,7 +735,22 @@ function evaluateSegment(params: {
       (remainingBudget < allowedDropPercent * 0.5
         ? pickCheapest((d) => d <= allowedDropPercent * 0.3)
         : null) ??
-      computeCableMetrics(CABLE_TABLE[CABLE_TABLE.length - 1].sectionMm2, maxRuns);
+      computeCableMetrics(CABLE_TABLE[CABLE_TABLE.length - 1].sectionMm2, maxRuns)
+    );
+    };
+    /** Tiết diện tổng tối thiểu do người dùng / "Tự động khắc phục" đặt (vẫn giữ chế độ tự chọn) */
+    const minTotalSet = Math.max(0, cable.minTotalSectionMm2 ?? 0);
+    chosen = autoPick(minTotalSet);
+    if (minTotalSet > 0 && params.isLeaf) {
+      const free = autoPick(0);
+      // Cáp nhỏ hơn vẫn đạt sụt áp với biên (không rơi vào vùng "gần giới hạn")
+      if (
+        free.sectionMm2 * free.runs < chosen.sectionMm2 * chosen.runs &&
+        upstreamDropPercent + free.segmentDropPercent <= allowedDropPercent * VOLTAGE_DROP_NEAR_RATIO
+      ) {
+        unflooredChoice = free;
+      }
+    }
   }
 
   // ---- Tùy chọn busway (thanh dẫn 3P+N+PE, IEC 61439-6) thay cho cáp, chỉ lộ 3 pha ----
@@ -1076,6 +1095,20 @@ function evaluateSegment(params: {
     return Math.floor((-b + Math.sqrt(b * b - 4 * a * cc)) / (2 * a));
   };
   const maxProtectedLengthM = lmaxFor(chosen);
+
+  // Mức tối thiểu cũ đã thừa: cáp nhỏ hơn vẫn đạt sụt áp và cắt từ (Lmax) — mức tối thiểu có thể
+  // được đặt vì Lmax, nên phải kiểm tra cả điều kiện này thì "Tự động khắc phục" mới không lặp
+  if (unflooredChoice && !isBusway && (rcdDevice || lmaxFor(unflooredChoice) >= cable.lengthM)) {
+    const fr = unflooredChoice;
+    const frLabel = `${fr.runs > 1 ? `${fr.runs}×` : ''}${fr.sectionMm2}mm²`;
+    issues.push({
+      code: 'CABLE_MIN_FLOOR_EXCESS',
+      severity: 'WARNING',
+      message: `Cáp đang bị giữ ở tiết diện tối thiểu ${cable.minTotalSectionMm2}mm² (đặt trước đây, vd do "Tự động khắc phục"); với sụt áp hiện tại chỉ cần ${frLabel}.`,
+      recommendation: `Bỏ tiết diện tối thiểu để chọn lại cáp ${frLabel} (vẫn đạt Iz, ổn định nhiệt và sụt áp tích lũy ≤ ${allowedDropPercent}%).`,
+      action: { label: `Bỏ tối thiểu → ${frLabel}`, kind: 'CLEAR_MIN_SECTION' },
+    });
+  }
 
   // Áp dụng cho mọi lộ (tải & tủ) — bảo vệ chống điện giật bằng cắt nguồn tự động, IEC 60364-4-41
   // Lộ có RCD 30mA: cắt nguồn tự động khi chạm đất do RCD đảm nhận (IEC 60364-4-41 §411.4.5), bỏ yêu cầu Ik1 ≥ ngưỡng cắt từ
@@ -2838,6 +2871,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
             voltagePhaseV: uPhase,
             allowedDropPercent: allowedDrop,
             segmentDropCapPercent: dropBudget.segmentCap(child, parentResult.cumulativeDropPercent),
+            isLeaf: child.children.length === 0,
             minBreakerInA: child.children.length > 0 ? outgoingBreakerFloorA(child) : undefined,
             projectBreakerBrand,
             upsCalc: childUpsCalc,

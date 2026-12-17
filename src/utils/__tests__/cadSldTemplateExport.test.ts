@@ -60,7 +60,7 @@ describe('Đầu vào tủ & bộ khởi động theo 3 loại SĐNL mẫu', () 
     let n = 0;
     const tag = (node: any) => {
       if (node.kind === 'LOAD' && node.category === 'MOTOR') node.starter = n++ % 2 ? 'SD' : 'VFD';
-      else if (node.kind === 'LOAD' && !['FIRE_PUMP', 'SMOKE_FAN'].includes(node.category)) node.starter = 'TPR';
+      else if (node.kind === 'LOAD' && !['FIRE_PUMP', 'SMOKE_FAN', 'HVAC'].includes(node.category)) node.starter = 'TPR';
       node.children.forEach(tag);
     };
     tag(project.rootMsb);

@@ -11,10 +11,19 @@ export const MOTOR_STARTER_INFO: Record<MotorStarter, { tag: string; label: stri
 
 export const MOTOR_STARTERS = Object.keys(MOTOR_STARTER_INFO) as MotorStarter[];
 
-/** Chỉ phụ tải động cơ / máy sản xuất (nhóm MOTOR, bơm PCCC, quạt hút khói) được gắn bộ khởi động */
+/**
+ * Phụ tải được gắn bộ khởi động: động cơ / máy sản xuất (MOTOR), bơm PCCC, quạt hút khói,
+ * và nhóm Điều hòa / Thông gió (HVAC: quạt, AHU, bơm nước lạnh…). HVAC chỉ nhận khi chọn tay /
+ * ghi trong Excel — không tự chọn (máy lạnh cục bộ có bộ điều khiển riêng).
+ */
 export function isStarterEligible(node: Pick<DistributionNode, 'kind' | 'category'> | undefined): boolean {
   if (!node || node.kind !== 'LOAD') return false;
-  return node.category === 'MOTOR' || node.category === 'FIRE_PUMP' || node.category === 'SMOKE_FAN';
+  return (
+    node.category === 'MOTOR' ||
+    node.category === 'FIRE_PUMP' ||
+    node.category === 'SMOKE_FAN' ||
+    node.category === 'HVAC'
+  );
 }
 
 /** Bộ khởi động có hiệu lực của phụ tải (bỏ qua nếu nhóm tải không phải động cơ / máy sản xuất) */

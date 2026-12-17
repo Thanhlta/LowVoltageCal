@@ -173,7 +173,7 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     required: false,
     example: 'DOL, S/D, VFD, SS, TPR, Không hoặc để trống (tự chọn)',
     description:
-      'Bộ khởi động vẽ dưới CB trong sơ đồ nguyên lý: DOL trực tiếp, S/D sao–tam giác, VFD biến tần, SS khởi động mềm, TPR điều khiển thyristor (gia nhiệt). Chỉ áp dụng cho phụ tải động cơ / máy sản xuất (nhóm MOTOR, FIRE_PUMP, SMOKE_FAN); nhóm khác bỏ qua. Để trống → tự chọn: bơm PCCC / quạt hút khói ≤ 11 kW DOL, > 11 kW S/D; động cơ ≤ 7,5 kW DOL, ≤ 45 kW S/D, > 45 kW SS. Ghi "Không" để không vẽ bộ khởi động',
+      'Bộ khởi động vẽ dưới CB trong sơ đồ nguyên lý: DOL trực tiếp, S/D sao–tam giác, VFD biến tần, SS khởi động mềm, TPR điều khiển thyristor (gia nhiệt). Áp dụng cho nhóm MOTOR, FIRE_PUMP, SMOKE_FAN, HVAC; nhóm khác bỏ qua. Để trống → tự chọn (HVAC không tự chọn, ghi rõ nếu cần): bơm PCCC / quạt hút khói ≤ 11 kW DOL, > 11 kW S/D; động cơ ≤ 7,5 kW DOL, ≤ 45 kW S/D, > 45 kW SS. Ghi "Không" để không vẽ bộ khởi động',
   },
 ];
 
