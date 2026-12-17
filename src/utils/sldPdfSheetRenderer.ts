@@ -723,7 +723,7 @@ function renderDetailBranchSvg(
     <line x1="${x}" y1="${parentBusY}" x2="${x}" y2="${breakerY - 18}" stroke="${stroke}" stroke-width="2" />
     ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, brandShort)}
     <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
-    ${on('cable', `<g transform="translate(${cableTextX}, ${cableTextMidY}) rotate(-90)" font-family="${FONT_MONO}">
+    ${res.isSpare ? '' : on('cable', `<g transform="translate(${cableTextX}, ${cableTextMidY}) rotate(-90)" font-family="${FONT_MONO}">
       <text x="0" y="0" text-anchor="middle" font-size="9.5" fill="${cableTextFill(res, '#334155')}">${esc(res.cableLabel)}</text>
       <text x="0" y="12" text-anchor="middle" font-size="9" fill="${cableTextFill(res, '#64748B')}">PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A</text>
       ${res.raceway.kind !== 'NONE' ? `<text x="0" y="23" text-anchor="middle" font-size="8.5" fill="${res.raceway.status === 'FAIL' ? '#DC2626' : res.raceway.status === 'WARNING' ? '#B45309' : '#0F766E'}">${esc(res.raceway.shortLabel)} (${res.raceway.fillPercent}%)</text>` : ''}

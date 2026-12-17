@@ -47,15 +47,18 @@ describe('Tự động khắc phục', () => {
     expect(light.selectedRuns * light.selectedSectionMm2).toBeLessThan(50);
   });
 
-  it('hết lỗi sụt áp bằng cách tăng tuyến cấp tủ (kinh tế hơn tăng từng lộ)', () => {
+  it('chia ngân sách sụt áp theo cấp: tuyến cấp tủ xa tự lớn, lộ đèn không lỗi sụt áp ngay khi tính', () => {
     const p = withFarPanel();
+    const c = calculateSystem(p);
+    const light = c.nodesById['far-light'];
+    const db = c.nodesById['far-db'];
+    // Tủ có tải chiếu sáng → ngân sách nhánh theo giới hạn chiếu sáng; tuyến 260m chỉ dùng 1/2 phần đó
+    expect(light.issues.some((i) => i.code === 'VOLTAGE_DROP')).toBe(false);
+    expect(light.cumulativeDropPercent).toBeLessThanOrEqual(light.allowedDropPercent);
+    expect(db.segmentDropPercent).toBeLessThanOrEqual(light.allowedDropPercent / 2);
+    expect(db.selectedSectionMm2 * db.selectedRuns).toBeGreaterThan(light.selectedSectionMm2);
+    // Tự động khắc phục không làm tệ hơn
     const r = autoFixProject(p);
-    const after = calculateSystem(r.project);
-    expect(after.nodesById['far-light'].issues.some((i) => i.code === 'VOLTAGE_DROP')).toBe(false);
     expect(r.after.fail).toBeLessThanOrEqual(r.before.fail);
-    const before = calculateSystem(p).nodesById['far-db'];
-    expect(after.nodesById['far-db'].selectedSectionMm2 * after.nodesById['far-db'].selectedRuns).toBeGreaterThan(
-      before.selectedSectionMm2 * before.selectedRuns
-    );
   });
 });

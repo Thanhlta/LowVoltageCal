@@ -9,6 +9,7 @@ import {
   BREAKER_ICU_KA,
   BREAKER_RATINGS_A,
   BUSBAR_CATALOG,
+  BUSWAY_CATALOG,
   CABLE_TABLE,
   CABLE_TRAY_HEIGHTS_MM,
   CABLE_TRAY_WIDTHS_MM,
@@ -24,11 +25,18 @@ import {
   UPS_RATINGS_KVA,
   UPS_REDUNDANCY_LABELS,
 } from '../data/standards';
-import { getNodeSafetyFactor, lookupTransformerSpec } from '../engine/calculator';
+import {
+  DEFAULT_ISD_MULTIPLE,
+  getNodeSafetyFactor,
+  getProjectDefaultKat,
+  ISD_RANGE,
+  lookupTransformerSpec,
+  MIN_ELECTRONIC_MCCB_A,
+} from '../engine/calculator';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
 import { isPowerLeaf } from '../utils/nodeKind';
 import { bmsMeterOf } from '../utils/bmsMeter';
-import { isStarterEligible, MOTOR_STARTER_INFO, MOTOR_STARTERS } from '../utils/motorStarter';
+import { isStarterEligible, MOTOR_STARTER_INFO, MOTOR_STARTERS, suggestMotorStarter } from '../utils/motorStarter';
 import { INCOMER_RELAY_DESC, INCOMER_RELAY_LABEL, resolveIncomerRelay } from '../utils/incomerRelay';
 import { breakerTypeText } from '../utils/breakerText';
 import {
@@ -99,6 +107,16 @@ function findAncestorCodes(root: DistributionNode, targetId: string): string[] {
 /** Hiển thị số trong ô nhập: làm tròn 4 chữ số thập phân (dữ liệu nhập Excel cũ có thể là 1.4015999999) */
 const round4 = (v: number | undefined): number | '' =>
   typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1e4) / 1e4 : '';
+
+/** Nguồn của Kat: "theo dự án" hoặc "riêng" (kèm nút trả về Kat dự án) */
+function KatSourceHint({ node, settings, onReset }: { node: DistributionNode; settings: Project["settings"]; onReset: () => void }) {
+  if (typeof node.safetyFactor !== 'number') return <span className="text-slate-400 font-normal">(theo dự án)</span>;
+  return (
+    <button type="button" onClick={onReset} className="text-red-700 hover:underline font-normal" title={`Trả về Kat dự án (${getProjectDefaultKat(node, settings).toFixed(2)})`}>
+      (riêng · về Kat dự án)
+    </button>
+  );
+}
 
 export function NodeInspector({
   project,
@@ -180,6 +198,15 @@ export function NodeInspector({
           }));
         }
         break;
+      case 'SET_BREAKER_ISD':
+        if (tid && action.valueNum) {
+          const isd = action.valueNum;
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            breaker: { ...n.breaker, curve: 'ELEC', isdMultiple: isd },
+          }));
+        }
+        break;
       case 'SET_BREAKER_CURVE_B':
         if (tid) {
           onUpdateNode(tid, (n) => ({
@@ -193,6 +220,15 @@ export function NodeInspector({
           onUpdateNode(tid, (n) => ({
             ...n,
             cable: { ...n.cable, autoSelect: true },
+          }));
+        }
+        break;
+      case 'SET_BUSWAY_RATING':
+        if (tid && action.valueNum) {
+          const a = action.valueNum;
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            cable: { ...n.cable, conductor: 'BUSWAY', autoSelect: false, buswayRatingA: a },
           }));
         }
         break;
@@ -553,6 +589,7 @@ export function NodeInspector({
               : 'UPVC_CONDUIT';
     const conduitCatalog =
       resolvedKind === 'HDPE' ? HDPE_CONDUIT_CATALOG : UPVC_CONDUIT_CATALOG;
+    const isBw = cable.conductor === 'BUSWAY';
     const updateRw = (patch: Partial<RacewayInput>) =>
       onChange({
         ...cable,
@@ -570,8 +607,26 @@ export function NodeInspector({
             onChange={(e) => onChange({ ...cable, autoSelect: e.target.checked })}
             className="rounded border-slate-300 text-red-700 focus:ring-red-600"
           />
-          <span>Tự chọn tiết diện</span>
+          <span>{isBw ? 'Tự chọn cấp dòng' : 'Tự chọn tiết diện'}</span>
         </label>
+      </div>
+
+      <div>
+        <label className="block text-[11px] font-medium text-slate-500 mb-1">Dây dẫn</label>
+        <select
+          value={isBw ? 'BUSWAY' : 'CABLE'}
+          onChange={(e) => onChange({ ...cable, conductor: e.target.value as 'CABLE' | 'BUSWAY' })}
+          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
+        >
+          <option value="CABLE">Cáp (mặc định)</option>
+          <option value="BUSWAY">Thanh dẫn busway 3P+N+PE (IEC 61439-6)</option>
+        </select>
+        {isBw && (
+          <p className="mt-1 text-[10.5px] text-slate-500 leading-tight">
+            Chỉ áp dụng lộ 3 pha. Iz = In busway × hệ số nhiệt độ (định mức 35°C); ổn định nhiệt kiểm tra theo Icw 1 s.
+            R, X lấy giá trị tham khảo trung bình các hãng — đối chiếu catalogue khi chốt hãng.
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2.5">
@@ -630,7 +685,7 @@ export function NodeInspector({
         </div>
       </div>
 
-      <div>
+      {!isBw && <div>
         <label className="block text-[11px] font-medium text-slate-500 mb-1">
           Phương pháp lắp đặt
         </label>
@@ -650,7 +705,7 @@ export function NodeInspector({
             </option>
           ))}
         </select>
-      </div>
+      </div>}
 
       <div className="grid grid-cols-2 gap-2.5">
         <div>
@@ -694,7 +749,24 @@ export function NodeInspector({
         </div>
       </div>
 
-      {cable.autoSelect ? (
+      {isBw ? (
+        !cable.autoSelect && (
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">Cấp dòng busway (A)</label>
+            <select
+              value={cable.buswayRatingA ?? BUSWAY_CATALOG[0].ratedA}
+              onChange={(e) => onChange({ ...cable, buswayRatingA: Number(e.target.value) })}
+              className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+            >
+              {BUSWAY_CATALOG.map((b) => (
+                <option key={b.ratedA} value={b.ratedA}>
+                  {b.ratedA} A · Icw {b.icwKa} kA · R {b.rCuMOhmM} mΩ/m (Cu)
+                </option>
+              ))}
+            </select>
+          </div>
+        )
+      ) : cable.autoSelect ? (
         <div>
           <label className="block text-[11px] font-medium text-slate-500 mb-1">
             Số sợi cáp / pha (phần mềm tự tính tiết diện mm²)
@@ -748,12 +820,12 @@ export function NodeInspector({
             <input
               type="number"
               min={1}
-              max={8}
+              max={10}
               value={cable.manualRuns}
               onChange={(e) =>
                 onChange({
                   ...cable,
-                  manualRuns: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                  manualRuns: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
                 })
               }
               className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
@@ -763,7 +835,7 @@ export function NodeInspector({
       )}
 
       {/* Raceway Sizing Block: HDPE Underground Conduit / Cable Tray */}
-      <div className="p-2.5 bg-slate-50/80 border border-slate-200 rounded space-y-2.5">
+      {!isBw && <div className="p-2.5 bg-slate-50/80 border border-slate-200 rounded space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold text-slate-800">
             Ống HDPE ngầm / Thang cáp (TCVN 9207)
@@ -935,7 +1007,7 @@ export function NodeInspector({
             </span>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
   };
@@ -1957,10 +2029,10 @@ export function NodeInspector({
                           <input
                             type="number"
                             min={1}
-                            max={8}
+                            max={10}
                             value={genCable.manualRuns}
                             onChange={(e) =>
-                              updateGenCable({ manualRuns: Math.min(8, Math.max(1, Math.round(Number(e.target.value) || 1))) })
+                              updateGenCable({ manualRuns: Math.min(10, Math.max(1, Math.round(Number(e.target.value) || 1))) })
                             }
                             className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
                           />
@@ -2314,14 +2386,15 @@ export function NodeInspector({
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    Hệ số an toàn / K.động (Kat)
+                    Hệ số an toàn / K.động (Kat){' '}
+                    <KatSourceHint node={node} settings={project.settings} onReset={() => onUpdateNode(node.id, (n) => ({ ...n, safetyFactor: undefined }))} />
                   </label>
                   <input
                     type="number"
                     min={1.0}
                     max={2.5}
                     step={0.05}
-                    value={round4(node.safetyFactor ?? getNodeSafetyFactor(node))}
+                    value={round4(getNodeSafetyFactor(node, project.settings))}
                     onChange={(e) =>
                       onUpdateNode(node.id, (n) => ({
                         ...n,
@@ -2333,7 +2406,7 @@ export function NodeInspector({
                 </div>
                 <div className="flex items-end pb-1">
                   <p className="text-[10.5px] text-slate-500 leading-tight">
-                    Chọn CB: In ≥ Kat × Ib (1.20–1.25 cho tải nhánh/1P). Ib = S_tt / U.
+                    Chọn CB: In ≥ Kat × Ib. Ib = S_tt / U. Trống = theo Kat dự án (Thông tin dự án).
                   </p>
                 </div>
               </div>
@@ -2361,18 +2434,19 @@ export function NodeInspector({
               </div>
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  Hệ số an toàn tủ (Kat)
+                  Hệ số an toàn tủ (Kat){' '}
+                  <KatSourceHint node={node} settings={project.settings} onReset={() => onUpdateNode(node.id, (n) => ({ ...n, safetyFactor: undefined }))} />
                 </label>
                 <input
                   type="number"
                   min={1.0}
                   max={2.0}
                   step={0.05}
-                  value={round4(node.safetyFactor ?? getNodeSafetyFactor(node))}
+                  value={round4(getNodeSafetyFactor(node, project.settings))}
                   onChange={(e) =>
                     onUpdateNode(node.id, (n) => ({
                       ...n,
-                      safetyFactor: Math.min(2.0, Math.max(1.0, Number(e.target.value) || 1.2)),
+                      safetyFactor: Math.min(2.0, Math.max(1.0, Number(e.target.value) || 1.1)),
                     }))
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-red-600"
@@ -2526,8 +2600,53 @@ export function NodeInspector({
                   </option>
                 ))}
               </select>
+              {(() => {
+                const sug = suggestMotorStarter(node.category, node.ratedPowerKw ?? 0);
+                return sug && sug !== node.starter ? (
+                  <button
+                    type="button"
+                    title="Bơm PCCC / quạt hút khói ≤ 11 kW DOL, > 11 kW S/D; động cơ ≤ 7,5 kW DOL, ≤ 45 kW S/D, > 45 kW SS"
+                    onClick={() => onUpdateNode(node.id, (n) => ({ ...n, starter: sug }))}
+                    className="text-[11px] px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    Tự chọn: {MOTOR_STARTER_INFO[sug].tag}
+                  </button>
+                ) : null;
+              })()}
             </div>
           )}
+
+          {node.kind !== 'LOAD' &&
+            (() => {
+              // Tự chọn bộ khởi động cho các tải động cơ / bơm / quạt bên dưới tủ chưa khai báo
+              const missing: number[] = [0];
+              const walk = (n: DistributionNode) => {
+                if (n.kind === 'LOAD' && !n.starter && suggestMotorStarter(n.category, n.ratedPowerKw ?? 0)) missing[0]++;
+                n.children.forEach(walk);
+              };
+              walk(node);
+              if (missing[0] === 0) return null;
+              const fill = (n: DistributionNode): DistributionNode => ({
+                ...n,
+                starter:
+                  n.kind === 'LOAD' && !n.starter ? suggestMotorStarter(n.category, n.ratedPowerKw ?? 0) ?? n.starter : n.starter,
+                children: n.children.map(fill),
+              });
+              return (
+                <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded">
+                  <div className="text-[11px] text-slate-600">
+                    {missing[0]} tải động cơ / bơm / quạt bên dưới chưa có bộ khởi động
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateNode(node.id, fill)}
+                    className="text-[11px] px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    Tự chọn bộ khởi động
+                  </button>
+                </div>
+              );
+            })()}
 
           {node.kind !== 'MSB' &&
             (() => {
@@ -2767,6 +2886,59 @@ export function NodeInspector({
               )}
             </div>
           )}
+
+          {res &&
+            (res.selectedBreakerType === 'ACB' ||
+              (res.selectedBreakerType === 'MCCB' && res.selectedBreakerInA >= MIN_ELECTRONIC_MCCB_A)) && (
+              <div className="grid grid-cols-2 gap-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Bộ cắt</label>
+                  <select
+                    value={res.selectedBreakerCurve === 'ELEC' ? 'ELEC' : 'TM'}
+                    disabled={res.selectedBreakerType === 'ACB'}
+                    onChange={(e) =>
+                      onUpdateNode(node.id, (n) => ({
+                        ...n,
+                        breaker: { ...effectiveBreaker, curve: e.target.value as BreakerCurve },
+                      }))
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                  >
+                    <option value="TM">Nhiệt-từ (Im 12×In)</option>
+                    <option value="ELEC">Điện tử (chỉnh Isd)</option>
+                  </select>
+                </div>
+                {res.selectedBreakerCurve === 'ELEC' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Isd (×Ir, trễ tsd ≤ 0,4 s)
+                    </label>
+                    <input
+                      type="number"
+                      min={ISD_RANGE.min}
+                      max={ISD_RANGE.max}
+                      step={0.5}
+                      value={res.isdMultiple ?? DEFAULT_ISD_MULTIPLE}
+                      onChange={(e) =>
+                        onUpdateNode(node.id, (n) => ({
+                          ...n,
+                          breaker: {
+                            ...effectiveBreaker,
+                            curve: 'ELEC',
+                            isdMultiple: Math.max(ISD_RANGE.min, Math.min(ISD_RANGE.max, Number(e.target.value) || DEFAULT_ISD_MULTIPLE)),
+                          },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                )}
+                <p className="col-span-2 text-[10.5px] text-slate-500 leading-tight">
+                  Cắt nguồn khi chạm vỏ cần Ik1 min ≥ 1,1 × ngưỡng (Isd × Ir với bộ điện tử). Ik1 min cuối tuyến:{' '}
+                  {res.ik1MinKa.toFixed(2)} kA · Lmax {res.maxProtectedLengthM} m.
+                </p>
+              </div>
+            )}
 
           {!effectiveBreaker.autoSelect && (
             <div className="grid grid-cols-2 gap-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded">

@@ -74,3 +74,11 @@ export function loadCodePrefixForParent(parent?: { kind: NodeKind; code: string 
   if (parent.kind === 'MSB') return 'F0';
   return parent.code.replace(/^(MDB|DB)-?/i, 'F') || 'F';
 }
+
+/**
+ * Lộ dự phòng (Spare 1P / Spare 3P / Dự phòng): chỉ lắp CB, chưa có tải và chưa kéo cáp
+ * → không chọn tiết diện cáp, không kiểm tra sụt áp / ống thang, không ghi cỡ cáp trên bản vẽ.
+ */
+export function isSpareNode(node: { kind: NodeKind; name?: string }): boolean {
+  return node.kind === 'LOAD' && /^\s*(spare|dự\s*phòng|du\s*phong)\b/i.test(node.name ?? '');
+}

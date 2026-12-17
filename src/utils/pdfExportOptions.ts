@@ -117,7 +117,7 @@ export const SCHEDULE_COLUMN_DEFS: ScheduleColumnDef[] = [
   { key: 'kFactor', label: 'Ksd / Kdt', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => (r.kFactor !== undefined ? `${r.kFactorKind ?? ''} ${r.kFactor.toFixed(2)}` : '—') },
   { key: 'activeKw', label: 'Ptt (kW)', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => r.activePowerKw.toFixed(1) },
   { key: 'ib', label: 'Ib (A)', width: 105, align: 'right', mono: true, layer: 'power', value: (r) => r.designCurrentA.toFixed(1) },
-  { key: 'cable', label: 'Cáp & Ống/Thang cáp', width: 335, align: 'left', mono: true, layer: 'cable', value: (r) => `${r.cableLabel} · ${r.raceway.shortLabel}` },
+  { key: 'cable', label: 'Cáp & Ống/Thang cáp', width: 335, align: 'left', mono: true, layer: 'cable', value: (r) => (r.isSpare ? '— (dự phòng)' : `${r.cableLabel} · ${r.raceway.shortLabel}`) },
   { key: 'iz', label: 'Iz (A)', width: 95, align: 'right', mono: true, layer: 'cable', value: (r) => r.correctedAmpacityA.toFixed(0) },
   { key: 'breaker', label: 'CB & Hãng / Model', width: 354, align: 'left', layer: 'breaker', value: (r) => `${r.breakerLabel} · ${r.breakerBrandLabel} ${r.equipmentSeries}` },
   { key: 'drop', label: 'ΔU (%)', width: 105, align: 'right', mono: true, layer: 'ik', value: (r) => `${r.cumulativeDropPercent.toFixed(2)}%` },

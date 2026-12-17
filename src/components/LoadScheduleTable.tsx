@@ -267,13 +267,19 @@ export function LoadScheduleTable({
                       {row.designCurrentA.toFixed(1)}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-800 whitespace-nowrap">
-                      <div>{row.cableLabel}</div>
-                      <div className="text-[10.5px] text-slate-500">
-                        N={row.neutralSectionMm2}mm² · PE={row.peSectionMm2}mm²
-                      </div>
+                      {row.isSpare ? (
+                        <div className="text-slate-400">— (dự phòng)</div>
+                      ) : (
+                        <>
+                          <div>{row.cableLabel}</div>
+                          <div className="text-[10.5px] text-slate-500">
+                            N={row.neutralSectionMm2}mm² · PE={row.peSectionMm2}mm²
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                      {row.correctedAmpacityA.toFixed(0)}
+                      {row.isSpare ? '—' : row.correctedAmpacityA.toFixed(0)}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <div

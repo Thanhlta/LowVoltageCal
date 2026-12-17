@@ -814,14 +814,16 @@ export function buildSldDxfString(
     // Nhãn cáp viết dọc theo tuyến: loại cáp / PE · L · Iz / ống-thang cáp
     // Lộ thuộc nhánh tải ưu tiên (cấp từ MPĐ): chữ cáp màu đỏ
     const cabColor = isPriorityFed(res, gen) ? PRIORITY_CABLE_ACI : undefined;
-    addVerticalLabel(cableTextX - 3, cableTextMidY, 8.0, res.cableLabel, LAYER_CABLE, cabColor);
-    addVerticalLabel(
-      cableTextX + 9,
-      cableTextMidY,
-      7.6,
-      `PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A`,
-      LAYER_CABLE
-    );
+    if (!res.isSpare) {
+      addVerticalLabel(cableTextX - 3, cableTextMidY, 8.0, res.cableLabel, LAYER_CABLE, cabColor);
+      addVerticalLabel(
+        cableTextX + 9,
+        cableTextMidY,
+        7.6,
+        `PE ${res.peSectionMm2} · L=${node.cable.lengthM}m · Iz=${res.correctedAmpacityA}A`,
+        LAYER_CABLE
+      );
+    }
     if (res.raceway.kind !== 'NONE') {
       addVerticalLabel(
         cableTextX + 20,

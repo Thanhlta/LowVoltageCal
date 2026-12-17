@@ -48,16 +48,13 @@ describe('Cáp máy phát', () => {
     expect(long.segmentDropPercent).toBeLessThanOrEqual(1);
   });
 
-  it('cáp nhôm cần tiết diện lớn hơn cáp đồng', () => {
-    const cu = genOf(project({})).unitCable!;
-    const al = genOf(
-      project({
-        cable: {
-          material: 'Al', insulation: 'XLPE', method: 'E', lengthM: 18, ambientTempC: 35,
-          groupingCircuits: 1, autoSelect: true, manualSectionMm2: 240, manualRuns: 1,
-        },
-      })
-    ).unitCable!;
+  it('cáp nhôm cần tiết diện lớn hơn cáp đồng (cùng số sợi)', () => {
+    const cab = (material: 'Cu' | 'Al') => ({
+      material, insulation: 'XLPE' as const, method: 'E' as const, lengthM: 18, ambientTempC: 35,
+      groupingCircuits: 1, autoSelect: true, manualSectionMm2: 240, manualRuns: 1, preferredRuns: 2,
+    });
+    const cu = genOf(project({ cable: cab('Cu') } as any)).unitCable!;
+    const al = genOf(project({ cable: cab('Al') } as any)).unitCable!;
     expect(al.selectedSectionMm2 * al.selectedRuns).toBeGreaterThan(cu.selectedSectionMm2 * cu.selectedRuns);
   });
 

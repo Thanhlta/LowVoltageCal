@@ -1,5 +1,5 @@
 import { markFireShuntTrip } from './fireShuntTrip';
-import { isPowerLeaf } from '../utils/nodeKind';
+import { isPowerLeaf, isSpareNode } from '../utils/nodeKind';
 import { PANEL_KDT_MIN, clampPanelKdt } from './demandFactor';
 import { assessGenProtection } from './genProtection';
 import {
@@ -9,8 +9,11 @@ import {
   BREAKER_ICU_KA,
   BREAKER_RATINGS_A,
   BUSBAR_CATALOG,
+  BUSWAY_CATALOG,
+  buswayAmbientFactor,
   CABLE_OD_CATALOG,
   CABLE_TABLE,
+  MIN_PARALLEL_SECTION_MM2,
   CABLE_TRAY_WIDTHS_MM,
   GENERATOR_RATINGS_KVA,
   getCableRowElectrical,
@@ -58,6 +61,10 @@ import {
   SubstationUnit,
   SystemCalculationResult,
   SystemTotalsSummary,
+  SharedSyncCalculation,
+  SharedSyncConfig,
+  SharedSyncOutput,
+  SharedSyncScenario,
   TransformerCalculation,
   UpsCalculationResult,
   UpsConfig,
@@ -74,21 +81,39 @@ interface AggregatedLoad {
   phaseCurrentsA: { L1: number; L2: number; L3: number };
 }
 
-export function getNodeSafetyFactor(node: DistributionNode): number {
-  if (typeof node.safetyFactor === 'number' && !Number.isNaN(node.safetyFactor)) {
-    return Math.max(1.0, Math.min(2.5, node.safetyFactor));
-  }
-  if (
+/** Kat mặc định của dự án (quyết định thiết kế 16/12/2026, đo trên dự án Promea — xem docs chương 03) */
+export const DEFAULT_KAT = { load: 1.0, motor: 1.25, panel: 1.1 } as const;
+
+type KatSettings = { katLoad?: number; katMotor?: number; katPanel?: number };
+
+/** Tải có dòng khởi động lớn → giữ Kat cao để CB không nhảy khi khởi động */
+export function isMotorLikeLoad(node: DistributionNode): boolean {
+  return (
     isPowerLeaf(node) &&
-    (node.phase !== '3P' ||
-      node.category === 'MOTOR' ||
+    (node.category === 'MOTOR' ||
       node.category === 'HVAC' ||
       node.category === 'FIRE_PUMP' ||
       node.category === 'SMOKE_FAN')
-  ) {
-    return 1.25;
+  );
+}
+
+const clampKat = (v: number | undefined, fallback: number) =>
+  typeof v === 'number' && !Number.isNaN(v) ? Math.max(1.0, Math.min(2.5, v)) : fallback;
+
+/** Kat mặc định theo dự án cho nút (không xét Kat riêng của nút) */
+export function getProjectDefaultKat(node: DistributionNode, settings?: KatSettings): number {
+  if (!isPowerLeaf(node)) return clampKat(settings?.katPanel, DEFAULT_KAT.panel);
+  return isMotorLikeLoad(node)
+    ? clampKat(settings?.katMotor, DEFAULT_KAT.motor)
+    : clampKat(settings?.katLoad, DEFAULT_KAT.load);
+}
+
+/** Kat của nút: Kat riêng nếu đã nhập, ngược lại Kat mặc định của dự án */
+export function getNodeSafetyFactor(node: DistributionNode, settings?: KatSettings): number {
+  if (typeof node.safetyFactor === 'number' && !Number.isNaN(node.safetyFactor)) {
+    return Math.max(1.0, Math.min(2.5, node.safetyFactor));
   }
-  return 1.2;
+  return getProjectDefaultKat(node, settings);
 }
 
 function worstStatus(statuses: CheckStatus[]): CheckStatus {
@@ -130,15 +155,37 @@ function pickDefaultBreakerType(inA: number, kind: NodeKind): BreakerType {
 export function magTripMultiplier(
   curve: BreakerCurve,
   type: BreakerType,
-  bound: 'max' | 'min' = 'max'
+  bound: 'max' | 'min' = 'max',
+  /** Isd/Ir của bộ cắt điện tử (chỉ dùng cho bound 'max' — kiểm tra cắt nguồn khi sự cố) */
+  isdMultiple?: number
 ): number {
   const hi = bound === 'max';
   if (curve === 'B') return hi ? 5 : 3;
   if (curve === 'C') return hi ? 10 : 5;
   if (curve === 'D') return hi ? 20 : 10;
-  if (curve === 'ELEC' || type === 'ACB') return hi ? 8.8 : 7.2;
+  if (curve === 'ELEC' || type === 'ACB') {
+    // Isd có trễ ngắn tsd ≤ 0,4 s: đủ điều kiện cắt nguồn (IEC 60364-4-41) khi Ik1 ≥ 1,1 × Isd.
+    // Chọn lọc với CB phía dưới dựa vào trễ thời gian tsd, nên giới hạn chọn lọc dòng ('min') giữ 7,2 In
+    // (không giảm theo Isd đã chỉnh).
+    return hi ? clampIsd(isdMultiple) * 1.1 : 7.2;
+  }
   return hi ? 12 : 8; // TM
 }
+
+/**
+ * Nhắc "sụt áp gần giới hạn" khi ΔU tích lũy > tỷ lệ này × giới hạn (vẫn đạt).
+ * 95% (trước 85%): thuật toán chọn cáp kinh tế dùng gần hết ngân sách sụt áp, nhắc từ 85% làm
+ * hầu hết lộ cuối bị cảnh báo (Promea 215 lộ) — chỉ nhắc các lộ thật sát giới hạn.
+ */
+export const VOLTAGE_DROP_NEAR_RATIO = 0.95;
+
+/** Isd/Ir mặc định của bộ cắt điện tử và dải chỉnh */
+export const DEFAULT_ISD_MULTIPLE = 8;
+export const ISD_RANGE = { min: 1.5, max: 10 } as const;
+export const clampIsd = (v: number | undefined) =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(ISD_RANGE.min, Math.min(ISD_RANGE.max, v)) : DEFAULT_ISD_MULTIPLE;
+/** MCCB từ cỡ này trở lên có bộ cắt điện tử (Micrologic / ETS…) */
+export const MIN_ELECTRONIC_MCCB_A = 100;
 
 /**
  * Chọn tiết diện dây tiếp địa (PE / E) theo IEC 60364-5-54 Bảng 54.2:
@@ -209,7 +256,7 @@ export function getNormalizedSubstations(project: Project): SubstationUnit[] {
  */
 function aggregateLoads(
   node: DistributionNode,
-  settings: { voltageLineV: number; voltagePhaseV: number },
+  settings: { voltageLineV: number; voltagePhaseV: number } & KatSettings,
   map: Record<string, AggregatedLoad>,
   /** Tải có hoạt động trong chế độ đang xét (không truyền = mọi tải hoạt động) */
   isActive?: (loadId: string) => boolean
@@ -227,17 +274,26 @@ function aggregateLoads(
     const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
     // Ksd = 0 (thiết bị dự phòng, VD bơm PCCC dự phòng): không cộng vào tủ cấp nguồn,
     // nhưng CB / cáp riêng của lộ vẫn chọn theo công suất đầy đủ khi thiết bị chạy thay thế
-    const ownKva = ksd === 0 ? (pInput * on) / cosPhi : apparentKva;
+    // Phụ tải (lộ cuối): CB / cáp chọn theo dòng định mức của thiết bị, KHÔNG nhân Ksd
+    // (IEC 60364-4-43 / Ecodial: ku chỉ dùng khi cộng tải lên tủ). Tủ gộp tải: Ksd/Kdt là hệ số đồng thời
+    // của các tải bên trong tủ → vẫn áp vào dòng của chính tủ.
+    const fullKva = (pInput * on) / cosPhi;
+    const ownKva = ksd === 0 || node.kind === 'LOAD' ? fullKva : apparentKva;
 
     // Kat chỉ dùng khi chọn CB (In ≥ Kat × Ib), không nhân vào Ib (IEC 60364-4-43: Ib ≤ In ≤ Iz)
-    const sf = getNodeSafetyFactor(node);
+    const sf = getNodeSafetyFactor(node, settings);
     const is1P = node.phase !== '3P';
     const designCurrentA = is1P
       ? (ownKva * 1000) / settings.voltagePhaseV
       : (ownKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
 
-    // Dòng pha cộng lên tủ: theo tải tính toán (thiết bị dự phòng Ksd = 0 không góp)
-    const phaseI = ksd === 0 ? 0 : designCurrentA;
+    // Dòng pha cộng lên tủ: theo tải tính toán có Ksd (thiết bị dự phòng Ksd = 0 không góp)
+    const phaseI =
+      ksd === 0
+        ? 0
+        : is1P
+          ? (apparentKva * 1000) / settings.voltagePhaseV
+          : (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
     const phaseCurrentsA = { L1: 0, L2: 0, L3: 0 };
     if (node.phase === '3P') {
       phaseCurrentsA.L1 = phaseI;
@@ -285,13 +341,27 @@ function aggregateLoads(
 
   // Kdt tủ (nguyên lý: engine/demandFactor.ts — Ksd đã nhân ở từng tải, Kdt tủ thường 0.8–1.0)
   const kdt = clampPanelKdt(node.demandFactor);
-  const sf = getNodeSafetyFactor(node);
+  const sf = getNodeSafetyFactor(node, settings);
   const activeKw = sumP * kdt;
   const reactiveKvar = sumQ * kdt;
   const apparentKva = Math.sqrt(activeKw * activeKw + reactiveKvar * reactiveKvar);
   const cosPhi = apparentKva > 0.001 ? Math.min(0.999, activeKw / apparentKva) : 0.9;
+  // Tủ cấp 1 pha (pha khai báo 1P, hoặc tủ UPS 1 pha vào): Ib = S / U pha, dồn lên đúng pha đó
+  const panel1P = isSinglePhaseSupply(node);
   const designCurrentA =
-    apparentKva > 0 ? (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV) : 0;
+    apparentKva <= 0
+      ? 0
+      : panel1P
+        ? (apparentKva * 1000) / settings.voltagePhaseV
+        : (apparentKva * 1000) / (Math.sqrt(3) * settings.voltageLineV);
+  if (panel1P) {
+    const ph = node.phase === '1P_L2' ? 'L2' : node.phase === '1P_L3' ? 'L3' : 'L1';
+    sumL1 = sumL2 = sumL3 = 0;
+    const iPh = kdt > 0 ? designCurrentA / kdt : 0;
+    if (ph === 'L1') sumL1 = iPh;
+    else if (ph === 'L2') sumL2 = iPh;
+    else sumL3 = iPh;
+  }
 
   const res: AggregatedLoad = {
     installedKw: sumInstalled,
@@ -309,6 +379,52 @@ function aggregateLoads(
   };
   map[node.id] = res;
   return res;
+}
+
+/**
+ * Chia ngân sách sụt áp khi tự chọn cáp.
+ * Đoạn cấp cho tủ còn n cấp cáp phía dưới chỉ được dùng 1/(n+1) phần sụt áp còn lại của nhánh;
+ * ngân sách nhánh = giới hạn nhỏ nhất của các tải bên dưới (có chiếu sáng → giới hạn chiếu sáng).
+ * Lộ cuối (phụ tải / tủ gộp tải) dùng toàn bộ phần còn lại.
+ */
+function makeDropBudget(settings: { maxDropPowerPercent: number; maxDropLightingPercent: number }) {
+  const depthMemo = new Map<DistributionNode, number>();
+  const allowMemo = new Map<DistributionNode, number>();
+  const depth = (n: DistributionNode): number => {
+    const hit = depthMemo.get(n);
+    if (hit !== undefined) return hit;
+    const d = n.children.length === 0 ? 0 : 1 + Math.max(...n.children.map(depth));
+    depthMemo.set(n, d);
+    return d;
+  };
+  const minAllowed = (n: DistributionNode): number => {
+    const hit = allowMemo.get(n);
+    if (hit !== undefined) return hit;
+    // Tủ có tải chiếu sáng → tuyến cấp phải chừa ngân sách theo giới hạn chiếu sáng
+    // (sụt áp đã mất ở tuyến trên không thể bù bằng cách tăng cáp lộ đèn)
+    const v =
+      n.children.length === 0
+        ? n.category === 'LIGHTING'
+          ? settings.maxDropLightingPercent
+          : settings.maxDropPowerPercent
+        : Math.min(...n.children.map(minAllowed));
+    allowMemo.set(n, v);
+    return v;
+  };
+  return {
+    /**
+     * Trần ΔU của đoạn = max(phần chia đều của ngân sách còn lại, sàn 30% giới hạn chia theo cấp).
+     * Sàn để khi cấp trên đã dùng gần hết giới hạn thì đoạn dưới KHÔNG phóng cáp lên cỡ khổng lồ
+     * mà chọn cáp hợp lý và báo lỗi sụt áp (nguyên nhân nằm ở tuyến cấp phía trên).
+     */
+    segmentCap(node: DistributionNode, upstreamDropPercent: number): number {
+      const levels = depth(node);
+      const allowed = minAllowed(node);
+      const fair = (allowed - upstreamDropPercent) / (levels + 1);
+      const floor = (allowed * 0.3) / (levels + 1);
+      return Math.max(fair, floor);
+    },
+  };
 }
 
 /**
@@ -345,6 +461,11 @@ function evaluateSegment(params: {
   voltageLineV: number;
   voltagePhaseV: number;
   allowedDropPercent: number;
+  /**
+   * Trần sụt áp riêng của đoạn khi TỰ CHỌN cáp (%), dành phần còn lại cho các cấp bên dưới.
+   * Không truyền → đoạn được dùng toàn bộ phần sụt áp còn lại (allowed − upstream).
+   */
+  segmentDropCapPercent?: number;
   projectBreakerBrand: BreakerBrand;
   upsCalc?: UpsCalculationResult;
   /** Loại phụ tải (lộ ổ cắm → bắt buộc RCD 30mA) */
@@ -376,6 +497,7 @@ function evaluateSegment(params: {
     voltageLineV,
     voltagePhaseV,
     allowedDropPercent,
+    segmentDropCapPercent,
     projectBreakerBrand,
     upsCalc,
     category,
@@ -415,10 +537,12 @@ function evaluateSegment(params: {
       ? breaker.curve === 'B'
         ? 'B' // giữ đường cong B đã chọn (vd. do "Tự động khắc phục" để đạt cắt từ)
         : 'C'
-      : selectedBreakerType === 'ACB'
-        ? 'ELEC'
+      : selectedBreakerType === 'ACB' ||
+          (breaker.curve === 'ELEC' && selectedBreakerInA >= MIN_ELECTRONIC_MCCB_A)
+        ? 'ELEC' // giữ bộ cắt điện tử đã chọn cho MCCB (vd. do "Tự động khắc phục" để đạt cắt nguồn)
         : 'TM'
     : breaker.curve;
+  const isdMultiple = selectedBreakerCurve === 'ELEC' ? clampIsd(breaker.isdMultiple) : undefined;
 
   // Chống dòng rò 30mA: bắt buộc cho lộ ổ cắm ≤ 32A (IEC 60364-4-41 §411.3.3), áp dụng cho mọi lộ ổ cắm.
   // MCB → RCBO (IEC 61009-1); MCCB → MCCB + khối RCD. ACB không áp dụng.
@@ -550,31 +674,56 @@ function evaluateSegment(params: {
   if (cable.autoSelect) {
     const fixedRuns =
       cable.preferredRuns && cable.preferredRuns >= 1
-        ? Math.min(8, Math.round(cable.preferredRuns))
+        ? Math.min(10, Math.round(cable.preferredRuns))
         : null;
-    const maxRuns = fixedRuns ?? (kind === 'MSB' ? 8 : kind === 'MDB' ? 6 : kind === 'DB' ? 4 : 2);
+    const maxRuns = fixedRuns ?? (kind === 'MSB' ? 10 : kind === 'MDB' ? 8 : kind === 'DB' ? 6 : 4);
     /** Tiết diện tổng tối thiểu do người dùng / "Tự động khắc phục" đặt (vẫn giữ chế độ tự chọn) */
     const minTotal = Math.max(0, cable.minTotalSectionMm2 ?? 0);
-    /** Phương án rẻ nhất (tổng tiết diện nhỏ nhất, ít sợi trước) thỏa điều kiện okDrop */
+    /**
+     * Danh sách phương án xếp theo tổng tiết diện tăng dần (đồng ít nhất = rẻ nhất);
+     * bằng nhau thì ưu tiên NHIỀU sợi nhỏ hơn (vd 2×150 trước 1×300) — tuyến lớn đi nhiều sợi song song.
+     */
+    const candidates: { sectionMm2: number; runs: number }[] = [];
+    for (let runs = fixedRuns ?? 1; runs <= maxRuns; runs++) {
+      for (const row of CABLE_TABLE) {
+        if (fixedRuns === null && runs > 1 && row.sectionMm2 < MIN_PARALLEL_SECTION_MM2) continue;
+        if (row.sectionMm2 * runs < minTotal) continue;
+        candidates.push({ sectionMm2: row.sectionMm2, runs });
+      }
+    }
+    candidates.sort((a, b) => a.sectionMm2 * a.runs - b.sectionMm2 * b.runs || b.runs - a.runs);
+    /** Phương án rẻ nhất thỏa dòng cho phép, ổn định nhiệt và điều kiện okDrop */
     const pickCheapest = (okDrop: (segDrop: number) => boolean) => {
-      for (let runs = fixedRuns ?? 1; runs <= maxRuns; runs++) {
-        for (const row of CABLE_TABLE) {
-          if (fixedRuns === null && runs > 1 && row.sectionMm2 < 150) continue;
-          if (row.sectionMm2 * runs < minTotal) continue;
-          const candidate = computeCableMetrics(row.sectionMm2, runs);
-          if (
-            candidate.correctedAmpacityA >= selectedBreakerInA &&
-            candidate.sectionMm2 * runs >= minThermalSectionMm2 &&
-            okDrop(candidate.segmentDropPercent)
-          ) {
-            return candidate;
-          }
+      for (const c of candidates) {
+        const candidate = computeCableMetrics(c.sectionMm2, c.runs);
+        if (
+          candidate.correctedAmpacityA >= selectedBreakerInA &&
+          candidate.sectionMm2 * c.runs >= minThermalSectionMm2 &&
+          okDrop(candidate.segmentDropPercent)
+        ) {
+          return candidate;
         }
       }
       return null;
     };
     const remainingBudget = allowedDropPercent - upstreamDropPercent;
+    // Chia ngân sách sụt áp theo cấp: đoạn cấp cho tủ chỉ dùng phần của mình, để dành cho lộ ra phía dưới
+    // (trước đây đoạn trên dùng hết ngân sách → lộ cuối vài kW phải phóng cáp lên hàng chục mm²)
+    // Trần có thể lớn hơn phần còn lại khi cấp trên đã dùng gần hết → chấp nhận báo lỗi thay vì phóng cáp
+    // Không đạt trần → nới dần (×1.5, ×2, ×3) để vẫn chọn phương án gần mục tiêu nhất (thêm sợi song song)
+    // thay vì nhảy thẳng tới phương án rẻ nhất trong toàn bộ ngân sách.
+    const segCap = segmentDropCapPercent;
+    const pickRelaxed = (cap: number) => {
+      for (const f of [1, 1.5, 2, 3]) {
+        const lim = cap * f;
+        if (f > 1 && lim >= remainingBudget) break;
+        const c = pickCheapest((d) => d <= lim);
+        if (c) return c;
+      }
+      return null;
+    };
     chosen =
+      (segCap !== undefined ? pickRelaxed(segCap) : null) ??
       pickCheapest((d) => d <= remainingBudget) ??
       // Không thể đạt ΔU tích lũy chỉ bằng đoạn này (sụt áp cấp trên đã gần/vượt ngưỡng):
       // KHÔNG phóng to cáp lộ đến cỡ lớn nhất (lãng phí) — chọn cáp hợp lý với ΔU đoạn ≤ 30% ngưỡng
@@ -582,7 +731,55 @@ function evaluateSegment(params: {
       (remainingBudget < allowedDropPercent * 0.5
         ? pickCheapest((d) => d <= allowedDropPercent * 0.3)
         : null) ??
-      computeCableMetrics(400, maxRuns);
+      computeCableMetrics(CABLE_TABLE[CABLE_TABLE.length - 1].sectionMm2, maxRuns);
+  }
+
+  // ---- Tùy chọn busway (thanh dẫn 3P+N+PE, IEC 61439-6) thay cho cáp, chỉ lộ 3 pha ----
+  const isBusway = cable.conductor === 'BUSWAY' && !isSinglePhase;
+  let busway: (typeof BUSWAY_CATALOG)[number] | undefined;
+  /** I²t xuyên qua CB (A²s) — với busway dùng kiểm tra Icw thay cho S_min của cáp */
+  const faultI2t = thermalI2t || Math.pow(minThermalSectionMm2 * thermalK, 2);
+  if (isBusway) {
+    const kAmb = buswayAmbientFactor(cable.ambientTempC);
+    const alFactor = cable.material === 'Al' ? 1.6 : 1;
+    const bwMetrics = (spec: (typeof BUSWAY_CATALOG)[number]) => {
+      const rOhmKm = spec.rCuMOhmM * alFactor; // mΩ/m = Ω/km
+      const rSeg = (rOhmKm * cable.lengthM) / 1000;
+      const xSeg = (spec.xMOhmM * cable.lengthM) / 1000;
+      return {
+        sectionMm2: 0,
+        runs: 1,
+        baseAmpacityA: spec.ratedA,
+        correctedAmpacityA: Number((spec.ratedA * kAmb).toFixed(1)),
+        rSeg,
+        xSeg,
+        rSegCold: rSeg / conductorTempRatio,
+        // Dây PE: vỏ busway / thanh PE — lấy bằng R pha (thiên an toàn cho Ik1 min)
+        rPeSeg: rSeg,
+        segmentDropPercent:
+          voltageLineV > 0
+            ? ((Math.sqrt(3) * ib * cable.lengthM * (rOhmKm * cosPhi + spec.xMOhmM * sinPhi)) / (1000 * voltageLineV)) * 100
+            : 0,
+      };
+    };
+    if (cable.autoSelect) {
+      const ok = BUSWAY_CATALOG.filter(
+        (b) => b.ratedA * kAmb >= selectedBreakerInA && (b.icwKa * 1000) ** 2 >= faultI2t
+      );
+      const pick = (lim: number) => ok.find((b) => bwMetrics(b).segmentDropPercent <= lim);
+      const remaining = allowedDropPercent - upstreamDropPercent;
+      busway =
+        (segmentDropCapPercent !== undefined ? pick(segmentDropCapPercent) ?? pick(segmentDropCapPercent * 2) : undefined) ??
+        pick(remaining) ??
+        ok[0] ??
+        BUSWAY_CATALOG[BUSWAY_CATALOG.length - 1];
+    } else {
+      busway =
+        BUSWAY_CATALOG.find((b) => b.ratedA >= (cable.buswayRatingA || selectedBreakerInA)) ??
+        BUSWAY_CATALOG[BUSWAY_CATALOG.length - 1];
+    }
+    chosen = bwMetrics(busway);
+    minThermalSectionMm2 = 0; // ổn định nhiệt kiểm tra bằng Icw bên dưới
   }
 
   // Tổng trở pha (R 20°C) & ngắn mạch 3 pha cực đại tại cuối đoạn cáp
@@ -613,9 +810,9 @@ function evaluateSegment(params: {
     maxSegDropPct: number,
     minSecTotal: number
   ): { text: string; iz: number; sectionMm2: number; runs: number } | null => {
-    for (let runs = chosen.runs; runs <= 8; runs++) {
+    for (let runs = chosen.runs; runs <= 10; runs++) {
       for (const row of CABLE_TABLE) {
-        if (runs > 1 && row.sectionMm2 < 150) continue;
+        if (runs > 1 && row.sectionMm2 < MIN_PARALLEL_SECTION_MM2) continue;
         const m = computeCableMetrics(row.sectionMm2, runs);
         if (
           m.correctedAmpacityA >= minIzTarget &&
@@ -816,7 +1013,7 @@ function evaluateSegment(params: {
             valueNum: recDrop.sectionMm2,
             valueNum2: recDrop.runs,
           }
-        : chosen.runs < 8
+        : chosen.runs < 10
           ? {
               label: `Tăng lên ${chosen.runs + 1} sợi/pha`,
               kind: 'SET_CABLE_SECTION',
@@ -828,7 +1025,7 @@ function evaluateSegment(params: {
         ? { label: 'Tự chọn lại cáp', kind: 'SET_CABLE_AUTO' }
         : undefined,
     });
-  } else if (cumulativeDropPercent > allowedDropPercent * 0.85) {
+  } else if (cumulativeDropPercent > allowedDropPercent * VOLTAGE_DROP_NEAR_RATIO) {
     const nextRow = CABLE_TABLE.find((r) => r.sectionMm2 > chosen.sectionMm2);
     issues.push({
       code: 'VOLTAGE_DROP_NEAR',
@@ -844,7 +1041,7 @@ function evaluateSegment(params: {
             valueNum: nextRow.sectionMm2,
             valueNum2: chosen.runs,
           }
-        : chosen.runs < 8
+        : chosen.runs < 10
           ? {
               label: `Tăng lên ${chosen.runs + 1} sợi/pha`,
               kind: 'SET_CABLE_SECTION',
@@ -858,7 +1055,7 @@ function evaluateSegment(params: {
   // Kiểm tra cắt từ (magnetic trip) & Lmax (IEC 60364 / Ecodial)
   // Ngưỡng cắt tức thời ĐẢM BẢO cắt (cận trên dung sai):
   // MCB IEC 60898-1: B 5In, C 10In, D 20In · MCCB nhiệt-từ 10In ±20% → 12In · ACB/điện tử Isd 8In ±10% → 8.8In
-  const magMultiplier = magTripMultiplier(selectedBreakerCurve, selectedBreakerType);
+  const magMultiplier = magTripMultiplier(selectedBreakerCurve, selectedBreakerType, 'max', isdMultiple);
   const magThresholdA = selectedBreakerInA * magMultiplier;
   const magThresholdKa = magThresholdA / 1000;
 
@@ -893,6 +1090,30 @@ function evaluateSegment(params: {
         lmaxFor(computeCableMetrics(r.sectionMm2, chosen.runs)) >= cable.lengthM
     );
     const minSecForLen = nextSecRow ? nextSecRow.sectionMm2 : CABLE_TABLE[CABLE_TABLE.length - 1].sectionMm2;
+    // ACB / MCCB ≥ 100A: chỉnh Isd của bộ cắt điện tử để Ik1 min ≥ 1,1 × Isd — không tốn thêm cáp.
+    // Isd tối thiểu: động cơ 6 × Ir (dòng khởi động), tủ 3 × Ir (khởi động động cơ lớn nhất + tải khác), tải khác 2 × Ir.
+    const canUseElectronic =
+      selectedBreakerType === 'ACB' ||
+      (selectedBreakerType === 'MCCB' && selectedBreakerInA >= MIN_ELECTRONIC_MCCB_A);
+    const minIsd =
+      kind === 'LOAD'
+        ? category === 'MOTOR' || category === 'HVAC' || category === 'FIRE_PUMP' || category === 'SMOKE_FAN'
+          ? 6
+          : 2
+        : 3;
+    const neededIsd = Math.floor(((ik1MinKa * 1000) / (1.1 * selectedBreakerInA)) * 2) / 2; // bước 0,5
+    const isdFix = canUseElectronic && neededIsd >= minIsd ? Math.min(ISD_RANGE.max, neededIsd) : null;
+    const isdAction: CheckIssueAction | undefined =
+      isdFix !== null
+        ? {
+            label:
+              selectedBreakerCurve === 'ELEC'
+                ? `Chỉnh Isd = ${isdFix}×Ir`
+                : `Dùng bộ cắt điện tử, Isd = ${isdFix}×Ir`,
+            kind: 'SET_BREAKER_ISD',
+            valueNum: isdFix,
+          }
+        : undefined;
     const cableAction: CheckIssueAction | undefined =
       nextSecRow && nextSecRow.sectionMm2 > chosen.sectionMm2
         ? {
@@ -908,11 +1129,13 @@ function evaluateSegment(params: {
       message: `Ik1 min (${ik1MinKa.toFixed(2)}kA) < ngưỡng cắt tức thời (${magThresholdKa.toFixed(2)}kA).`,
       recommendation: canFixWithCurveB
         ? `Đổi MCB sang đường cong B (ngưỡng ${(selectedBreakerInA * 5 / 1000).toFixed(2)}kA) nếu không phải động cơ; hoặc lắp thêm RCD/RCBO chống rò đất; hoặc tăng tiết diện lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax ≥ ${cable.lengthM}m.`
-        : `Lắp thêm thiết bị bảo vệ rò đất RCD/RCBO (30–300mA) hoặc tăng tiết diện cáp lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax (${maxProtectedLengthM}m) ≥ L tuyến (${cable.lengthM}m).`,
+        : isdFix !== null
+          ? `${selectedBreakerCurve === 'ELEC' ? 'Chỉnh' : 'Dùng bộ cắt điện tử (Micrologic / ETS…) và chỉnh'} ngưỡng ngắn mạch có trễ Isd = ${isdFix}×Ir (tsd ≤ 0,4 s): ngưỡng ${((isdFix * 1.1 * selectedBreakerInA) / 1000).toFixed(2)}kA ≤ Ik1 min — không cần tăng cáp. Hoặc lắp RCD, hoặc tăng tiết diện lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`}.`
+          : `Lắp thêm thiết bị bảo vệ rò đất RCD/RCBO (30–300mA) hoặc tăng tiết diện cáp lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax (${maxProtectedLengthM}m) ≥ L tuyến (${cable.lengthM}m).`,
       action: canFixWithCurveB
         ? { label: 'Đổi CB đường cong B', kind: 'SET_BREAKER_CURVE_B' }
-        : cableAction,
-      secondaryAction: canFixWithCurveB ? cableAction : undefined,
+        : isdAction ?? cableAction,
+      secondaryAction: canFixWithCurveB || isdAction ? cableAction : undefined,
     });
   }
 
@@ -1009,18 +1232,55 @@ function evaluateSegment(params: {
     selectedBreakerIcuKa
   );
 
+  if (isBusway && busway) {
+    const nextBw = BUSWAY_CATALOG.find((b) => b.ratedA > busway!.ratedA);
+    const bwAction: CheckIssueAction | undefined = nextBw
+      ? { label: `Busway → ${nextBw.ratedA}A`, kind: 'SET_BUSWAY_RATING', valueNum: nextBw.ratedA }
+      : undefined;
+    // Khuyến nghị / nút "tăng cáp" không áp dụng cho busway → đổi sang tăng cấp busway
+    const isCableAct = (a?: CheckIssueAction) =>
+      !!a && (a.kind === 'SET_CABLE_SECTION' || a.kind === 'SET_CABLE_AUTO');
+    for (let i = 0; i < issues.length; i++) {
+      const is = issues[i];
+      if (!isCableAct(is.action) && !isCableAct(is.secondaryAction) && !/mm²/.test(is.recommendation ?? '')) continue;
+      issues[i] = {
+        ...is,
+        recommendation: `Busway: chọn cấp dòng lớn hơn${nextBw ? ` (${nextBw.ratedA}A, R = ${(nextBw.rCuMOhmM * (cable.material === 'Al' ? 1.6 : 1)).toFixed(3)} mΩ/m)` : ''}, rút ngắn tuyến, hoặc chuyển lại cáp.`,
+        action: isCableAct(is.action) ? bwAction : is.action,
+        secondaryAction: isCableAct(is.secondaryAction) ? undefined : is.secondaryAction,
+      };
+    }
+    if ((busway.icwKa * 1000) ** 2 < faultI2t) {
+      const need = BUSWAY_CATALOG.find((b) => (b.icwKa * 1000) ** 2 >= faultI2t);
+      issues.push({
+        code: 'THERMAL_SC',
+        severity: 'FAIL',
+        message: `Busway ${busway.ratedA}A có Icw = ${busway.icwKa}kA (1 s) không chịu được năng lượng ngắn mạch I²t = ${(faultI2t / 1e6).toFixed(0)}·10⁶ A²s.`,
+        recommendation: need
+          ? `Chọn busway ≥ ${need.ratedA}A (Icw ${need.icwKa}kA) hoặc CB cắt nhanh hơn.`
+          : 'Dùng CB hạn dòng / cắt nhanh hơn ở đầu tuyến.',
+        action: need ? { label: `Busway → ${need.ratedA}A`, kind: 'SET_BUSWAY_RATING', valueNum: need.ratedA } : undefined,
+      });
+    }
+  }
+
   const raceway = computeRacewayForCable({
-    cable,
+    cable: isBusway || isSpareNode({ kind, name }) ? { ...cable, raceway: { type: 'NONE', autoSelect: false } } : cable,
     sectionMm2: chosen.sectionMm2,
     runs: chosen.runs,
     isSinglePhase,
     nodeCode: code,
   });
 
+  // Lộ dự phòng: chỉ giữ kiểm tra CB, bỏ toàn bộ kiểm tra cáp / sụt áp / ống thang
+  const isSpare = isSpareNode({ kind, name });
+  if (isSpare) {
+    for (let i = issues.length - 1; i >= 0; i--) if (!issues[i].code.startsWith('CB_')) issues.splice(i, 1);
+  }
   const status = worstStatus([
     ...issues.map((i) => i.severity),
     ...(upsCalc && upsCalc.enabled ? [upsCalc.status] : []),
-    raceway.status,
+    ...(isSpare ? [] : [raceway.status]),
   ]);
   const polesLabel = isSinglePhase ? '2P' : rcdDevice ? '4P' : '3P';
   const rcd = rcdDevice
@@ -1059,12 +1319,19 @@ function evaluateSegment(params: {
       L2: Number(agg.phaseCurrentsA.L2.toFixed(1)),
       L3: Number(agg.phaseCurrentsA.L3.toFixed(1)),
     },
-    selectedSectionMm2: chosen.sectionMm2,
-    selectedRuns: chosen.runs,
-    neutralSectionMm2: pickStandardNeutralSection(chosen.sectionMm2),
-    peSectionMm2: pickStandardPeSection(chosen.sectionMm2),
-    cableLabel: formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase),
-    deratingFactorK: kTotal,
+    selectedSectionMm2: isSpare ? 0 : chosen.sectionMm2,
+    selectedRuns: isSpare ? 0 : chosen.runs,
+    isSpare: isSpare || undefined,
+    buswayRatingA: busway?.ratedA,
+    buswayIcwKa: busway?.icwKa,
+    neutralSectionMm2: isBusway || isSpare ? 0 : pickStandardNeutralSection(chosen.sectionMm2),
+    peSectionMm2: isBusway || isSpare ? 0 : pickStandardPeSection(chosen.sectionMm2),
+    cableLabel: isSpare
+      ? ''
+      : busway
+      ? `Busway ${cable.material} ${busway.ratedA}A 3P+N+PE (Icw ${busway.icwKa}kA)`
+      : formatCableLabel(cable, chosen.sectionMm2, chosen.runs, isSinglePhase),
+    deratingFactorK: isBusway ? buswayAmbientFactor(cable.ambientTempC) : kTotal,
     baseAmpacityA: chosen.baseAmpacityA,
     correctedAmpacityA: chosen.correctedAmpacityA,
     selectedBreakerType,
@@ -1075,7 +1342,10 @@ function evaluateSegment(params: {
       ? rcd.device === 'RCBO'
         ? `RCBO ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA) ${rcd.idnMa}mA`
         : `MCCB ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA) + RCD ${rcd.idnMa}mA`
-      : `${selectedBreakerType} ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA)`,
+      : `${selectedBreakerType} ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA)${
+          isdMultiple !== undefined && breaker.isdMultiple !== undefined ? ` Isd ${isdMultiple}×Ir` : ''
+        }`,
+    isdMultiple,
     rcd,
     segmentImpedance: {
       rOhm: Number(chosen.rSeg.toFixed(5)),
@@ -1101,8 +1371,8 @@ function evaluateSegment(params: {
     breakerBrand: effectiveBrand,
     breakerBrandLabel,
     equipmentSeries: rcd ? (rcd.device === 'RCBO' ? rcd.model : `${equipmentSeries} + ${rcd.model}`) : equipmentSeries,
-    segmentDropPercent: Number(chosen.segmentDropPercent.toFixed(2)),
-    cumulativeDropPercent: Number(cumulativeDropPercent.toFixed(2)),
+    segmentDropPercent: isSpare ? 0 : Number(chosen.segmentDropPercent.toFixed(2)),
+    cumulativeDropPercent: Number((isSpare ? upstreamDropPercent : cumulativeDropPercent).toFixed(2)),
     allowedDropPercent,
     minThermalSectionMm2: Number(minThermalSectionMm2.toFixed(1)),
     thermalI2t: Math.round(thermalI2t || Math.pow(minThermalSectionMm2 * thermalK, 2)),
@@ -1642,9 +1912,20 @@ function computeCapacitorForMsb(
     const breakerInA = pickStandardBreakerIn(capCurrentA * 1.43);
     const breakerIcuKa = pickStandardIcu(ik3SecondaryKa, 'MCCB');
 
-    const capRow =
-      CABLE_TABLE.find((r) => r.iz0CuXlpe.E * 0.91 >= breakerInA) ||
-      CABLE_TABLE[CABLE_TABLE.length - 1];
+    // Cáp tủ bù: 1 sợi đến 300 mm²; dòng lớn chạy song song (≥ MIN_PARALLEL_SECTION_MM2), Iz = Iz0(E) × 0,91 × số sợi
+    let capRow = CABLE_TABLE[CABLE_TABLE.length - 1];
+    let capRuns = Math.ceil(breakerInA / (capRow.iz0CuXlpe.E * 0.91));
+    for (let runs = 1; runs <= 10; runs++) {
+      const row = CABLE_TABLE.find(
+        (r) => (runs === 1 || r.sectionMm2 >= MIN_PARALLEL_SECTION_MM2) && r.iz0CuXlpe.E * 0.91 * runs >= breakerInA
+      );
+      if (row) {
+        capRow = row;
+        capRuns = runs;
+        break;
+      }
+    }
+    const capCore = `Cu/XLPE 3x${capRow.sectionMm2}+1E${pickStandardPeSection(capRow.sectionMm2)}mm²`;
 
     return {
       qAfter,
@@ -1658,7 +1939,7 @@ function computeCapacitorForMsb(
         contactorRatingA: Math.ceil(capCurrentA * 1.43),
         breakerInA,
         breakerIcuKa,
-        cableLabel: `Cu/XLPE 3x${capRow.sectionMm2}+1E${pickStandardPeSection(capRow.sectionMm2)}mm²`,
+        cableLabel: capRuns > 1 ? `${capRuns}×(${capCore})` : capCore,
         cosPhiBefore: Number(cosBefore.toFixed(3)),
         cosPhiAfter: Number(cosAfter.toFixed(3)),
         evnCompliant: cosAfter >= 0.9,
@@ -1809,7 +2090,7 @@ function computeGeneratorForMsb(params: {
   const reqCosPhi = reqKva > 0.001 ? Math.min(0.999, reqKw / reqKva) : 0.85;
 
   const unitCount = Math.max(1, Math.min(4, Math.round(genConfig.unitCount || 1)));
-  const requiresSyncPanel = unitCount >= 2;
+  const requiresSyncPanel = unitCount >= 2 || !!genConfig.sharedSyncCode;
   const genPf = Math.max(0.7, Math.min(0.95, genConfig.powerFactor || 0.8));
   const xdPrime = Math.max(8, Math.min(30, genConfig.xdPrimePercent || 15));
 
@@ -1904,7 +2185,9 @@ function computeGeneratorForMsb(params: {
       breaker: {
         autoSelect: false,
         type: br.type,
-        curve: br.type === 'ACB' ? 'ELEC' : 'TM',
+        // Bộ cắt LSI người dùng chọn cho CB MPĐ: kiểm tra cắt từ / Lmax theo đúng Isd đã chỉnh
+        curve: br.type === 'ACB' || genConfig.breakerTripUnit === 'LSI' ? 'ELEC' : 'TM',
+        isdMultiple: genConfig.breakerTripUnit === 'LSI' ? genConfig.lsiIsdMultiple : undefined,
         manualInA: br.inA,
         manualIcuKa: br.icuKa,
         poles: '4P',
@@ -1938,9 +2221,14 @@ function computeGeneratorForMsb(params: {
       excitation: genConfig.excitation,
     });
     const issues = [...res.issues];
+    const withStatus = (list: CheckIssue[]) => ({
+      ...res,
+      issues: list,
+      status: worstStatus([...list.map((i) => i.severity), res.raceway?.status ?? 'PASS']),
+    });
     if (prot.ok) {
       issues.splice(idx, 1);
-      return { ...res, issues };
+      return withStatus(issues);
     }
     issues[idx] = {
       code: 'GEN_MAG_TRIP',
@@ -1950,7 +2238,7 @@ function computeGeneratorForMsb(params: {
       action: prot.action,
       secondaryAction: prot.secondaryAction,
     };
-    return { ...res, issues };
+    return withStatus(issues);
   };
 
   const unitCable = evalGenCable(
@@ -1964,7 +2252,9 @@ function computeGeneratorForMsb(params: {
   const unitCableAdapted = adaptGenMagTrip(unitCable, unitBreakerInA);
   const unitCableLabel = unitCable.cableLabel;
 
-  const syncBreakerInA = pickStandardBreakerIn(totalRatedCurrentA * 1.1);
+  // Tủ SYNC dùng chung: CB lộ ra → MSB này chọn theo dòng lớn nhất của lộ (không theo tổng MPĐ)
+  const syncOutA = genConfig.sharedSyncCode && genConfig.syncOutputCurrentA ? genConfig.syncOutputCurrentA : totalRatedCurrentA;
+  const syncBreakerInA = pickStandardBreakerIn(syncOutA * 1.1);
   const syncBreakerType: BreakerType = syncBreakerInA >= 630 ? 'ACB' : 'MCCB';
   const syncBreakerIcuKa = pickStandardIcu(ik3TotalKa, syncBreakerType);
   const syncBreakerModel = resolveEquipmentModel(
@@ -1973,12 +2263,16 @@ function computeGeneratorForMsb(params: {
     syncBreakerInA,
     syncBreakerIcuKa
   );
-  const syncCableLen = requiresSyncPanel ? Math.max(5, Math.round(genCableLen * 0.7)) : 0;
+  const syncCableLen = !requiresSyncPanel
+    ? 0
+    : genConfig.sharedSyncCode && genConfig.syncOutputCableLengthM
+      ? Math.max(3, genConfig.syncOutputCableLengthM)
+      : Math.max(5, Math.round(genCableLen * 0.7));
   const syncCable = requiresSyncPanel
     ? evalGenCable(
         'sync',
-        totalGenKva,
-        totalRatedCurrentA,
+        genConfig.sharedSyncCode ? (syncOutA * Math.sqrt(3) * uLine) / 1000 : totalGenKva,
+        syncOutA,
         { inA: syncBreakerInA, type: syncBreakerType, icuKa: syncBreakerIcuKa },
         syncCableLen,
         unitCount
@@ -2061,7 +2355,8 @@ function computeGeneratorForMsb(params: {
       });
     }
   }
-  if (genConfig.enabled) {
+  // MSB thuộc tủ SYNC dùng chung: công suất MPĐ kiểm tra ở cấp tủ SYNC (tổng 2 MSB), không theo riêng MSB
+  if (genConfig.enabled && !genConfig.sharedSyncCode) {
     if (genConfig.operationMode === 'PRIORITY_ONLY' && reqKva <= 0.1) {
       genIssues.push({
         code: 'GEN_NO_PRIORITY',
@@ -2094,6 +2389,15 @@ function computeGeneratorForMsb(params: {
         secondaryAction: !genConfig.autoSelect
           ? { label: 'Bật Tự chọn MPĐ', kind: 'SET_GENERATOR_AUTO' }
           : undefined,
+      });
+    } else if (devReserve > 0 && reqKva > totalGenKva + 1e-6) {
+      // Đủ tải thực nhưng thiếu dự phòng phát triển (đồng bộ với cảnh báo MBA)
+      genIssues.push({
+        code: 'GEN_DEV_RESERVE',
+        severity: 'WARNING',
+        message: `MPĐ ${totalGenKva} kVA đủ tải hiện tại (${actualGovKva.toFixed(1)} kVA) nhưng chưa đủ dự phòng phát triển ${Math.round(devReserve * 100)}% (S thiết kế ${reqKva.toFixed(1)} kVA).`,
+        recommendation: `Chọn tổ máy ≥ ${recommendedUnitKva} kVA/tổ, hoặc bật Tự chọn MPĐ.`,
+        action: { label: `Đặt MPĐ ${recommendedUnitKva}kVA`, kind: 'SET_GENERATOR_KVA', valueNum: recommendedUnitKva },
       });
     } else if (genLoadingPercent > 85) {
       const nextGenKva = GENERATOR_RATINGS_KVA.find((k) => k > chosenUnitKva) || chosenUnitKva;
@@ -2180,6 +2484,7 @@ function computeGeneratorForMsb(params: {
     recommendedUnitKva,
     caseLoads: { GRID_LOSS: case1, FIRE: case2 },
     governingCase,
+    designCaseLoads: { GRID_LOSS: design1, FIRE: design2 },
     designCaseKva: { GRID_LOSS: Number(design1.sKva.toFixed(2)), FIRE: Number(design2.sKva.toFixed(2)) },
     devReservePercent: Math.round(devReserve * 100),
     status: genStatus,
@@ -2255,7 +2560,7 @@ export function assignSpdToPanels(
   walk(rootMsb);
 }
 
-export function calculateSystem(project: Project): SystemCalculationResult {
+function calculateSystemCore(project: Project): SystemCalculationResult {
   const { settings } = project;
   const substations = getNormalizedSubstations(project);
   const projectBreakerBrand: BreakerBrand = settings.breakerBrand || 'SCHNEIDER';
@@ -2341,6 +2646,26 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const pcccAgg: Record<string, AggregatedLoad> = {};
       aggregateLoads(rootMsb, settings, pcccAgg, (id) => loadRoles.get(id) === 'FIRE' && (activity.get(id)?.FIRE ?? false));
       const aggMap: Record<string, AggregatedLoad> = {};
+      /**
+       * In tối thiểu của CB cấp tủ = max(Kat × Ib) của các lộ ra (CB tủ trên không nhỏ hơn CB lộ dưới).
+       * Cần khi Kat lệch nhau (VD tủ 1.10 cấp cho 1 động cơ 1.25): nếu không, CB tổng tủ < CB động cơ.
+       */
+      const breakerNeedMemo = new Map<DistributionNode, number>();
+      /** Dòng CB tối thiểu của lộ cấp tới nút = max(Kat × Ib của nút, nhu cầu của các lộ ra bên dưới) — lan nhiều cấp */
+      const breakerNeedA = (n: DistributionNode): number => {
+        const hit = breakerNeedMemo.get(n);
+        if (hit !== undefined) return hit;
+        const a = aggMap[n.id];
+        let m = a ? a.designCurrentA * a.safetyFactor : 0;
+        for (const c of n.children) m = Math.max(m, breakerNeedA(c));
+        breakerNeedMemo.set(n, m);
+        return m;
+      };
+      const outgoingBreakerFloorA = (n: DistributionNode): number | undefined => {
+        let m = 0;
+        for (const c of n.children) m = Math.max(m, breakerNeedA(c));
+        return m > 0 ? m : undefined;
+      };
       const governingModeById: Record<string, OperatingMode> = {};
       for (const id of Object.keys(aggByMode.NORMAL)) {
         let gov: OperatingMode = 'NORMAL';
@@ -2389,7 +2714,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const sAfter = Math.sqrt(pBefore * pBefore + qAfter * qAfter);
       const cosAfterFinal = sAfter > 0 ? Math.min(0.999, pBefore / sAfter) : 1;
 
-      const msbSf = getNodeSafetyFactor(rootMsb);
+      const msbSf = getNodeSafetyFactor(rootMsb, settings);
       const msbAfterAgg: AggregatedLoad = {
         ...msbAgg,
         reactiveKvar: qAfter,
@@ -2402,6 +2727,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
       const feederCable = isSingleMsb ? tr.feederCable : rootMsb.cable;
       const feederBreaker = isSingleMsb ? tr.mainBreaker : rootMsb.breaker;
 
+      const dropBudget = makeDropBudget(settings);
       const rootMsbUpsCalc = computeUpsForNode({
         node: rootMsb,
         agg: msbAfterAgg,
@@ -2432,10 +2758,11 @@ export function calculateSystem(project: Project): SystemCalculationResult {
         upstreamBreakerType: null,
         upstreamBreakerCurve: null,
         // CB tổng lộ MBA → MSB (1 MSB / trạm) chọn theo dòng định mức MBA để khai thác hết công suất trạm
-        minBreakerInA: isSingleMsb ? ratedCurrentA : undefined,
+        minBreakerInA: Math.max(isSingleMsb ? ratedCurrentA : 0, outgoingBreakerFloorA(rootMsb) ?? 0) || undefined,
         voltageLineV: uLine,
         voltagePhaseV: uPhase,
         allowedDropPercent: settings.maxDropPowerPercent,
+        segmentDropCapPercent: dropBudget.segmentCap(rootMsb, 0),
         projectBreakerBrand,
         upsCalc: rootMsbUpsCalc,
       });
@@ -2488,7 +2815,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
             substationCode: sub.code,
             msbId: msbUnit.id,
             msbCode: rootMsb.code,
-            isSinglePhase: child.phase !== '3P',
+            isSinglePhase: isSinglePhaseSupply(child),
             isLighting,
             category: child.kind === 'LOAD' ? child.category : undefined,
             agg: childAgg,
@@ -2510,6 +2837,8 @@ export function calculateSystem(project: Project): SystemCalculationResult {
             voltageLineV: uLine,
             voltagePhaseV: uPhase,
             allowedDropPercent: allowedDrop,
+            segmentDropCapPercent: dropBudget.segmentCap(child, parentResult.cumulativeDropPercent),
+            minBreakerInA: child.children.length > 0 ? outgoingBreakerFloorA(child) : undefined,
             projectBreakerBrand,
             upsCalc: childUpsCalc,
           });
@@ -3027,6 +3356,242 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     totalPassCount,
     totalWarningCount,
     totalFailCount,
+  };
+}
+
+/** Nguồn cấp 1 pha: pha khai báo 1P, hoặc tủ có UPS 1 pha vào / 1 pha ra */
+export function isSinglePhaseSupply(node: DistributionNode): boolean {
+  return node.phase !== '3P' || (node.kind !== 'LOAD' && !!node.ups?.enabled && node.ups.phaseMode === '1P_1P');
+}
+
+/** Tủ SYNC dùng chung hợp lệ: bật, 2 MSB khác nhau và đều tồn tại */
+export function resolveSharedSync(project: Project): SharedSyncConfig | null {
+  const ss = project.sharedSync;
+  if (!ss?.enabled || !ss.priorityMsbId || !ss.nonPriorityMsbId || ss.priorityMsbId === ss.nonPriorityMsbId) return null;
+  const ids = new Set(getNormalizedSubstations(project).flatMap((s) => s.msbs.map((m) => m.id)));
+  return ids.has(ss.priorityMsbId) && ids.has(ss.nonPriorityMsbId) ? ss : null;
+}
+
+/** Thay cấu hình MPĐ của 2 MSB thành viên tủ SYNC dùng chung */
+function withMemberGenerators(
+  project: Project,
+  ss: SharedSyncConfig,
+  map: (role: 'PRIORITY' | 'NON_PRIORITY', g: GeneratorConfig, prioGen: GeneratorConfig) => GeneratorConfig
+): Project {
+  const subs = getNormalizedSubstations(project);
+  const prioGen = subs.flatMap((s) => s.msbs).find((m) => m.id === ss.priorityMsbId)!.generator;
+  return {
+    ...project,
+    substations: subs.map((s) => ({
+      ...s,
+      msbs: s.msbs.map((m) =>
+        m.id === ss.priorityMsbId
+          ? { ...m, generator: map('PRIORITY', m.generator, prioGen) }
+          : m.id === ss.nonPriorityMsbId
+            ? { ...m, generator: map('NON_PRIORITY', m.generator, prioGen) }
+            : m
+      ),
+    })),
+  };
+}
+
+/**
+ * Tính toàn hệ thống. Có tủ SYNC dùng chung 2 MSB → tính 2 lượt:
+ *  1) lấy tải thiết kế từng MSB theo các trạng thái vận hành (mất lưới / cháy);
+ *  2) chọn tổ máy theo kịch bản nặng nhất của TỔNG 2 lộ ra SYNC, rồi tính lại 2 MSB với đúng các tổ máy đó
+ *     (ATS, ngắn mạch MPĐ, CB + cáp lộ SYNC → MSB theo dòng lớn nhất của lộ).
+ */
+export function calculateSystem(project: Project): SystemCalculationResult {
+  const ss = resolveSharedSync(project);
+  if (!ss) return calculateSystemCore(project);
+  const uLine = project.settings.voltageLineV;
+
+  // Lượt 1: MSB ưu tiên theo đánh dấu "Tải ưu tiên"; MSB không ưu tiên khi đóng thì cấp toàn bộ tải
+  const pass1 = calculateSystemCore(
+    withMemberGenerators(project, ss, (role, g) => ({
+      ...g,
+      enabled: false,
+      operationMode: role === 'PRIORITY' ? 'PRIORITY_ONLY' : 'ALL_LOADS',
+      priorityBusSplit: role === 'PRIORITY' ? g.priorityBusSplit : false,
+    }))
+  );
+  const gP = pass1.msbsById[ss.priorityMsbId].generator;
+  const gN = pass1.msbsById[ss.nonPriorityMsbId].generator;
+  const zero: ModeLoad = { pKw: 0, qKvar: 0, sKva: 0, cosPhi: 1 };
+  const dP = gP.designCaseLoads ?? { GRID_LOSS: zero, FIRE: zero };
+  const dN = gN.designCaseLoads ?? { GRID_LOSS: zero, FIRE: zero };
+  const aP = gP.caseLoads ?? { GRID_LOSS: zero, FIRE: zero };
+  const aN = gN.caseLoads ?? { GRID_LOSS: zero, FIRE: zero };
+  const add = (a: ModeLoad, b: ModeLoad): ModeLoad => {
+    const p = a.pKw + b.pKw, q = a.qKvar + b.qKvar, sk = Math.sqrt(p * p + q * q);
+    return { pKw: p, qKvar: q, sKva: sk, cosPhi: sk > 0.001 ? Math.min(0.999, p / sk) : 1 };
+  };
+
+  const prioMsb = getNormalizedSubstations(project).flatMap((s) => s.msbs).find((m) => m.id === ss.priorityMsbId)!;
+  const genPf = Math.max(0.7, Math.min(0.95, prioMsb.generator.powerFactor || 0.8));
+  const unitCount = Math.max(1, Math.min(6, Math.round(ss.unitCount || 2)));
+  const unitFor = (l: ModeLoad) => {
+    const target = Math.max(l.sKva / 0.8, l.pKw / (0.8 * genPf)) / unitCount;
+    return GENERATOR_RATINGS_KVA.find((k) => k >= target) || GENERATOR_RATINGS_KVA[GENERATOR_RATINGS_KVA.length - 1];
+  };
+  const fireLoad = add(dP.FIRE, dN.FIRE);
+  const scen = (key: SharedSyncScenario['key'], label: string, pr: ModeLoad, np: ModeLoad, applies: boolean): SharedSyncScenario & { load: ModeLoad } => {
+    const load = add(pr, np);
+    return {
+      key, label, applies, load,
+      priorityKva: Number(pr.sKva.toFixed(1)), nonPriorityKva: Number(np.sKva.toFixed(1)),
+      totalKw: Number(load.pKw.toFixed(1)), totalKva: Number(load.sKva.toFixed(1)), unitKvaNeeded: unitFor(load),
+      unitCountAtMax: (() => {
+        const maxKva = GENERATOR_RATINGS_KVA[GENERATOR_RATINGS_KVA.length - 1];
+        const need = Math.max(load.sKva / 0.8, load.pKw / (0.8 * genPf));
+        return need > maxKva * unitCount ? Math.ceil(need / maxKva) : undefined;
+      })(),
+    };
+  };
+  const scenarios = [
+    scen('GRID_LOSS_PRIORITY', 'Mất lưới — chỉ MSB ưu tiên', dP.GRID_LOSS, zero, !ss.nonPriorityOnGridLoss),
+    scen('GRID_LOSS_BOTH', 'Mất lưới — cả 2 MSB', dP.GRID_LOSS, dN.GRID_LOSS, ss.nonPriorityOnGridLoss),
+    scen('FIRE', 'Mất lưới khi cháy — tải PCCC', dP.FIRE, dN.FIRE, true),
+  ];
+  const gov = scenarios.filter((x) => x.applies).reduce((a, b) => (b.load.sKva > a.load.sKva ? b : a));
+  const recommendedUnitKva = unitFor(gov.load);
+  const unitKva = ss.autoSelect ? recommendedUnitKva : Math.max(30, ss.unitKva || recommendedUnitKva);
+  const totalGenKva = unitKva * unitCount;
+  const totalGenA = (totalGenKva * 1000) / (Math.sqrt(3) * uLine);
+  const amps = (l: ModeLoad) => (l.sKva * 1000) / (Math.sqrt(3) * uLine);
+
+  // Dòng lớn nhất qua từng lộ ra SYNC (theo tải thực, các trạng thái lộ đóng), không vượt tổng dòng MPĐ
+  const prioEnergized = ['Mất lưới', ...(dP.FIRE.sKva > 0.1 ? ['Cháy'] : [])];
+  const nonEnergized = [...(ss.nonPriorityOnGridLoss ? ['Mất lưới'] : []), ...(dN.FIRE.sKva > 0.1 ? ['Cháy'] : [])];
+  const prioA = Math.min(totalGenA, Math.max(amps(dP.GRID_LOSS), amps(dP.FIRE)));
+  const nonA = Math.min(
+    totalGenA,
+    nonEnergized.length > 0
+      ? Math.max(ss.nonPriorityOnGridLoss ? amps(dN.GRID_LOSS) : 0, amps(dN.FIRE))
+      : amps(dN.GRID_LOSS) // chỉ đóng tay: CB theo tải MSB, giới hạn bởi tổng MPĐ
+  );
+
+  // Lượt 2: 2 MSB dùng đúng các tổ máy của tủ SYNC
+  const pass2 = calculateSystemCore(
+    withMemberGenerators(project, ss, (role, g, pg) => ({
+      ...g,
+      ...(role === 'NON_PRIORITY'
+        ? {
+            powerFactor: pg.powerFactor,
+            xdPrimePercent: pg.xdPrimePercent,
+            excitation: pg.excitation,
+            breakerTripUnit: pg.breakerTripUnit,
+            lsiIsdMultiple: pg.lsiIsdMultiple,
+            cableLengthM: pg.cableLengthM,
+            cable: pg.cable,
+          }
+        : {}),
+      enabled: true,
+      unitCount,
+      unitKva,
+      autoSelect: false,
+      operationMode: role === 'PRIORITY' ? 'PRIORITY_ONLY' : 'ALL_LOADS',
+      priorityBusSplit: role === 'PRIORITY' ? g.priorityBusSplit : false,
+      syncPanelCode: ss.code || 'SYNC-01',
+      sharedSyncCode: ss.code || 'SYNC-01',
+      syncOutputCurrentA: Math.max(1, role === 'PRIORITY' ? prioA : nonA),
+      syncOutputCableLengthM: role === 'PRIORITY' ? ss.priorityCableLengthM : ss.nonPriorityCableLengthM,
+    }))
+  );
+  const rP = pass2.msbsById[ss.priorityMsbId];
+  const rN = pass2.msbsById[ss.nonPriorityMsbId];
+  const govActual = gov.key === 'FIRE' ? add(aP.FIRE, aN.FIRE) : gov.key === 'GRID_LOSS_BOTH' ? add(aP.GRID_LOSS, aN.GRID_LOSS) : aP.GRID_LOSS;
+  const loadingPercent = totalGenKva > 0 ? (govActual.sKva / totalGenKva) * 100 : 0;
+  const totalGenKw = totalGenKva * genPf;
+
+  const issues: CheckIssue[] = [];
+  if (gov.load.sKva <= 0.1) {
+    issues.push({
+      code: 'GEN_NO_PRIORITY',
+      severity: 'WARNING',
+      message: `Tủ ${ss.code}: chưa có tải nào cần cấp từ MPĐ (MSB ưu tiên chưa đánh dấu "Tải ưu tiên", không có PCCC).`,
+      recommendation: 'Đánh dấu "Tải ưu tiên (MPĐ)" cho các lộ của MSB ưu tiên, hoặc bật "Mất lưới cấp cả 2 MSB".',
+    });
+  } else if (loadingPercent > 100 || gov.load.pKw > totalGenKw) {
+    issues.push({
+      code: 'GEN_OVERLOAD',
+      severity: 'FAIL',
+      message: `Tủ ${ss.code}: ${unitCount} × ${unitKva} kVA nhỏ hơn tải kịch bản "${gov.label}" (${gov.totalKva} kVA / ${gov.totalKw} kW).`,
+      recommendation: (() => {
+        const maxKva = GENERATOR_RATINGS_KVA[GENERATOR_RATINGS_KVA.length - 1];
+        const needTotal = Math.max(gov.load.sKva / 0.8, gov.load.pKw / (0.8 * genPf));
+        const nNeed = Math.ceil(needTotal / maxKva);
+        return recommendedUnitKva * unitCount * 0.8 >= gov.load.sKva && recommendedUnitKva > unitKva
+          ? `Chọn tổ máy ≥ ${recommendedUnitKva} kVA/tổ hoặc bật Tự chọn.`
+          : `Cỡ lớn nhất ${maxKva} kVA/tổ vẫn không đủ với ${unitCount} tổ: tăng lên ≥ ${nNeed} tổ (mang tải ≤ 80%), hoặc chọn phương án mất lưới chỉ cấp MSB ưu tiên.`;
+      })(),
+    });
+  } else if (loadingPercent > 85) {
+    issues.push({
+      code: 'GEN_HIGH_LOAD',
+      severity: 'WARNING',
+      message: `Tủ ${ss.code}: MPĐ mang tải ${loadingPercent.toFixed(1)}% ở kịch bản "${gov.label}".`,
+      recommendation: 'Nên giữ ≤ 80% khi chạy liên tục, có dự phòng khởi động động cơ / bơm PCCC.',
+    });
+  } else if (!ss.autoSelect && loadingPercent < 50 && recommendedUnitKva < unitKva) {
+    issues.push({
+      code: 'GEN_OVERSIZED',
+      severity: 'WARNING',
+      message: `Tủ ${ss.code}: MPĐ ${unitKva} kVA/tổ chỉ mang tải ${loadingPercent.toFixed(1)}%.`,
+      recommendation: `Cỡ kinh tế ${recommendedUnitKva} kVA/tổ.`,
+    });
+  }
+  const outputs: SharedSyncOutput[] = [
+    { role: 'PRIORITY', r: rP, a: prioA, en: prioEnergized, len: ss.priorityCableLengthM },
+    { role: 'NON_PRIORITY', r: rN, a: nonA, en: nonEnergized.length ? nonEnergized : ['Chỉ đóng tay'], len: ss.nonPriorityCableLengthM },
+  ].map(({ role, r, a, en, len }) => ({
+    role: role as SharedSyncOutput['role'],
+    msbId: r.msbId,
+    msbCode: r.msbCode,
+    maxCurrentA: Number(a.toFixed(1)),
+    energizedIn: en,
+    breakerLabel: r.generator.syncBreakerLabel,
+    cableLabel: r.generator.syncCableLabel,
+    cableLengthM: r.generator.syncCableLengthM || len,
+    atsLabel: r.generator.atsLabel,
+  }));
+  const status = worstStatus(issues.map((i) => i.severity));
+  const sharedSync: SharedSyncCalculation = {
+    code: ss.code || 'SYNC-01',
+    priorityMsbCode: rP.msbCode,
+    nonPriorityMsbCode: rN.msbCode,
+    nonPriorityOnGridLoss: ss.nonPriorityOnGridLoss,
+    scenarios: scenarios.map(({ load: _l, ...x }) => x),
+    governingCase: gov.key,
+    requiredKw: Number(gov.load.pKw.toFixed(1)),
+    requiredKva: Number(gov.load.sKva.toFixed(1)),
+    unitCount,
+    unitKva,
+    recommendedUnitKva,
+    totalGenKva,
+    loadingPercent: Number(loadingPercent.toFixed(1)),
+    ratedCurrentPerUnitA: rP.generator.ratedCurrentPerUnitA,
+    unitBreakerLabel: rP.generator.unitBreakerLabel,
+    unitCableLabel: rP.generator.unitCableLabel,
+    ik3TotalKa: rP.generator.ik3TotalKa,
+    outputs,
+    status,
+    issues,
+  };
+  // Tổng số / công suất MPĐ: 2 MSB dùng chung một bộ tổ máy → chỉ tính 1 lần
+  const totals = {
+    ...pass2.totals,
+    totalGenCount: pass2.totals.totalGenCount - unitCount,
+    totalGenKva: pass2.totals.totalGenKva - totalGenKva,
+  };
+  const fails = issues.filter((i) => i.severity === 'FAIL').length;
+  return {
+    ...pass2,
+    totals,
+    sharedSync,
+    overallStatus: worstStatus([pass2.overallStatus, status]),
+    totalFailCount: pass2.totalFailCount + fails,
+    totalWarningCount: pass2.totalWarningCount + issues.length - fails,
   };
 }
 

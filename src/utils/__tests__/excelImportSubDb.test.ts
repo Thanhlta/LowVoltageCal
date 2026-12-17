@@ -89,7 +89,7 @@ describe('Tủ chưa có phụ tải con (tủ gộp tải)', () => {
     return { r, calc, mcc, res };
   };
 
-  it('DB không có tải con → tính theo P đặt của chính tủ, bằng phụ tải cùng thông số', () => {
+  it('DB không có tải con → tính theo P đặt của chính tủ; Kdt áp cho dòng của tủ, lộ phụ tải theo dòng định mức', () => {
     const { r, res, calc, mcc } = build([
       ['MSB-1', 'MCC', 'MCC AC', 'DB', 0, '3P', '', ''],
       ['MCC', 'AHU-001', 'Tủ AHU (DB, chưa có tải con)', 'DB', 4, '3P', 0.8, 0.85],
@@ -98,7 +98,9 @@ describe('Tủ chưa có phụ tải con (tủ gộp tải)', () => {
     expect(r.totalInstalledKw).toBe(8);
     expect(r.warnings.some((w) => w.includes('AHU-001=4kW'))).toBe(true);
     expect(res('AHU-001').activePowerKw).toBeCloseTo(res('AHU-002').activePowerKw, 3);
-    expect(res('AHU-001').designCurrentA).toBeCloseTo(res('AHU-002').designCurrentA, 3);
+    // Tủ gộp tải: hệ số 0.8 là đồng thời của các tải trong tủ → dòng tủ = 0.8 × dòng định mức;
+    // phụ tải: CB / cáp lộ cuối theo dòng định mức (Ksd chỉ dùng khi cộng lên tủ)
+    expect(res("AHU-001").designCurrentA).toBeCloseTo(res("AHU-002").designCurrentA * 0.8, 1);
     expect(res('AHU-001').installedKw ?? 4).toBe(4);
     // Tủ MCC cộng cả hai
     expect(calc.nodesById[mcc.id].activePowerKw).toBeGreaterThan(res('AHU-002').activePowerKw * 1.5);

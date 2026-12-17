@@ -319,7 +319,7 @@ export function SldCanvas({
             strokeWidth={isSubPanelKind(node.kind) ? 2.5 : 1.75}
           />
 
-          {layers.cable && (
+          {layers.cable && !res.isSpare && (
             <g
               transform={`translate(${cableTextX}, ${cableTextMidY}) rotate(-90)`}
               fontFamily="JetBrains Mono, monospace"

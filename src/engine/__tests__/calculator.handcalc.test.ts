@@ -27,17 +27,17 @@ const U = 400;
 const U0 = 230;
 
 describe('Ib và chọn CB (sửa 1)', () => {
-  it('Ib là dòng thực, không nhân Kat', () => {
-    // P = 30/0.91 × 0.8 = 26.37kW; S = P/0.83 = 31.77kVA; Ib = S/(√3·0.4) = 45.86A
-    const ib = ((30 / 0.91) * 0.8) / 0.83 / (Math.sqrt(3) * U) * 1000;
+  it('Ib lộ cuối = dòng định mức thiết bị: không nhân Kat, không nhân Ksd', () => {
+    // P = 30/0.91 = 32.97kW; S = P/0.83 = 39.72kVA; Ib = S/(√3·0.4) = 57.33A (Ksd 0.8 chỉ dùng khi cộng lên tủ)
+    const ib = (30 / 0.91) / 0.83 / (Math.sqrt(3) * U) * 1000;
     expect(node(project(), 'F1.1').designCurrentA).toBeCloseTo(ib, 1);
   });
 
-  it('In CB ≥ Kat × Ib (Kat 1.25 cho động cơ → 57.3A → 63A)', () => {
+  it('In CB ≥ Kat × Ib (Kat 1.25 cho động cơ → 1.25 × 57.3 = 71.7A → 80A)', () => {
     const f = node(project(), 'F1.1');
     expect(f.safetyFactor).toBe(1.25);
-    expect(f.selectedBreakerInA).toBe(63);
-    expect(f.correctedAmpacityA).toBeGreaterThanOrEqual(63);
+    expect(f.selectedBreakerInA).toBe(80);
+    expect(f.correctedAmpacityA).toBeGreaterThanOrEqual(80);
   });
 });
 

@@ -39,3 +39,22 @@ export function parseMotorStarter(val: unknown): MotorStarter | undefined {
   if (s.includes('dol') || s.includes('tructiep') || s.includes('direct')) return 'DOL';
   return undefined;
 }
+
+/** Ô "Khởi động" ghi rõ không dùng bộ khởi động: Không / None / - / 0 */
+export function isNoStarterCell(val: unknown): boolean {
+  const s = String(val ?? '').trim().toLowerCase();
+  return s === '-' || s === '0' || s === 'none' || s === 'no' || s === 'khong' || s === 'không';
+}
+
+/**
+ * Tự chọn bộ khởi động khi ô "Khởi động" trống (thực hành thiết kế phổ biến, công suất định mức động cơ):
+ *  - Bơm PCCC, quạt hút khói: ≤ 11 kW DOL, > 11 kW S/D (không dùng biến tần cho thiết bị PCCC).
+ *  - Động cơ / máy sản xuất: ≤ 7,5 kW DOL; ≤ 45 kW S/D; > 45 kW SS (khởi động mềm).
+ * Nhóm tải khác không gắn bộ khởi động.
+ */
+export function suggestMotorStarter(category: string | undefined, ratedKw: number): MotorStarter | undefined {
+  if (!(ratedKw > 0)) return undefined;
+  if (category === 'FIRE_PUMP' || category === 'SMOKE_FAN') return ratedKw <= 11 ? 'DOL' : 'SD';
+  if (category === 'MOTOR') return ratedKw <= 7.5 ? 'DOL' : ratedKw <= 45 ? 'SD' : 'SOFT';
+  return undefined;
+}

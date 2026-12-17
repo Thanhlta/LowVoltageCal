@@ -26,6 +26,8 @@ import {
   updateSubstationById,
 } from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
+import { SharedSyncPanel } from './SharedSyncPanel';
+import { resolveSharedSync } from '../engine/calculator';
 
 interface TransformerCapacitorViewProps {
   project: Project;
@@ -310,7 +312,7 @@ export function TransformerCapacitorView({
             <tbody className="divide-y divide-slate-100">
               {catalog.map((spec) => {
                 const isActive = spec.kva === tr.kva;
-                const estIn = (spec.kva * 1000) / (Math.sqrt(3) * 400);
+                const estIn = (spec.kva * 1000) / (Math.sqrt(3) * (project.settings.voltageLineV || 400));
                 const estLoad = (trCalc.loadAfterKva / spec.kva) * 100;
                 let verdict = 'Dự phòng lớn';
                 let verdictColor = 'text-slate-600';
@@ -382,6 +384,8 @@ export function TransformerCapacitorView({
       </section>
 
       {/* Section 2: Backup Generator, Sync Panel & ATS */}
+      <SharedSyncPanel project={project} calc={calc} onUpdateProject={onUpdateProject} />
+
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-200">
           <div>
@@ -423,6 +427,16 @@ export function TransformerCapacitorView({
             {gen.enabled && <StatusText status={genCalc.status} />}
           </div>
         </div>
+        {(() => {
+          const ss = resolveSharedSync(project);
+          return ss && (ss.priorityMsbId === activeMsb.id || ss.nonPriorityMsbId === activeMsb.id) ? (
+            <div className="p-3 text-xs bg-sky-50 border border-sky-200 text-sky-900 rounded">
+              {activeMsb.rootMsb.code} được cấp từ tủ hòa đồng bộ dùng chung <b>{ss.code}</b> (lộ{' '}
+              {ss.priorityMsbId === activeMsb.id ? 'ưu tiên' : 'không ưu tiên'}). Số tổ / công suất máy phát chọn ở mục tủ
+              SYNC phía trên; phần dưới đây chỉ dùng cho ATS, cáp và bảo vệ của {activeMsb.rootMsb.code}.
+            </div>
+          ) : null;
+        })()}
 
         {gen.enabled && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

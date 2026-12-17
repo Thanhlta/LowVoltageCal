@@ -1,3 +1,4 @@
+import { DEFAULT_KAT } from '../engine/calculator';
 import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
@@ -51,6 +52,9 @@ async function normalizeLogoToPng(file: File): Promise<string> {
   return canvas.toDataURL('image/png');
 }
 
+const clampKatInput = (v: number, fallback: number) =>
+  Number.isFinite(v) && v > 0 ? Math.max(1, Math.min(2.5, v)) : fallback;
+
 export function ProjectInfoModal({
   open,
   project,
@@ -82,6 +86,9 @@ export function ProjectInfoModal({
   const [fireScenario, setFireScenario] = useState<'PCCC_ONLY' | 'KEEP_ESSENTIAL'>(
     project.settings.fireScenario ?? 'PCCC_ONLY'
   );
+  const [katLoad, setKatLoad] = useState(project.settings.katLoad ?? DEFAULT_KAT.load);
+  const [katMotor, setKatMotor] = useState(project.settings.katMotor ?? DEFAULT_KAT.motor);
+  const [katPanel, setKatPanel] = useState(project.settings.katPanel ?? DEFAULT_KAT.panel);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -103,6 +110,9 @@ export function ProjectInfoModal({
     setLpsClass(project.settings.lpsClass ?? 'III');
     setDevReserve(project.settings.developmentReservePercent ?? 0);
     setFireScenario(project.settings.fireScenario ?? 'PCCC_ONLY');
+    setKatLoad(project.settings.katLoad ?? DEFAULT_KAT.load);
+    setKatMotor(project.settings.katMotor ?? DEFAULT_KAT.motor);
+    setKatPanel(project.settings.katPanel ?? DEFAULT_KAT.panel);
   }, [open, project]);
 
   if (!open) return null;
@@ -141,6 +151,9 @@ export function ProjectInfoModal({
         lpsClass,
         developmentReservePercent: Math.max(0, Math.min(100, Number(devReserve) || 0)),
         fireScenario,
+        katLoad: clampKatInput(katLoad, DEFAULT_KAT.load),
+        katMotor: clampKatInput(katMotor, DEFAULT_KAT.motor),
+        katPanel: clampKatInput(katPanel, DEFAULT_KAT.panel),
       },
     });
     onClose();
@@ -380,6 +393,36 @@ export function ProjectInfoModal({
                 onChange={(e) => setMaxDropLight(Number(e.target.value))}
                 className="w-full px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded"
               />
+            </div>
+            <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">
+              <div className="font-semibold text-slate-700">Hệ số an toàn chọn CB (Kat mặc định)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {(
+                  [
+                    ['Tải thường', katLoad, setKatLoad],
+                    ['Động cơ / HVAC / bơm / quạt', katMotor, setKatMotor],
+                    ['Tủ phân phối', katPanel, setKatPanel],
+                  ] as const
+                ).map(([label, value, set]) => (
+                  <label key={label} className="flex items-center justify-between gap-2 text-slate-700">
+                    {label}
+                    <input
+                      type="number"
+                      min={1}
+                      max={2.5}
+                      step={0.05}
+                      value={value}
+                      onChange={(e) => set(Number(e.target.value))}
+                      className="w-20 px-2 py-1 font-mono tabular-nums bg-white border border-slate-300 rounded"
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                In ≥ Kat × Ib. Áp cho lộ không nhập Kat riêng (ô Kat trống trong Excel). Mặc định 1.00 / 1.25 / 1.10:
+                tải thường theo IEC (Ib ≤ In ≤ Iz), động cơ giữ dự phòng dòng khởi động, tủ dự phòng 10% để giữ chọn lọc.
+                CB cấp tủ luôn ≥ CB lộ ra lớn nhất.
+              </div>
             </div>
             <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">
               <div className="font-semibold text-slate-700">Chọn MBA / máy phát</div>

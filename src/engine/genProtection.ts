@@ -38,7 +38,8 @@ const floor1 = (v: number) => Math.floor(v * 10) / 10;
 export function assessGenProtection(p: GenProtectionInput): GenProtectionResult {
   const pmg = p.excitation === 'PMG_AREP';
   const availableA = pmg ? Math.min(p.ik1MinA, PMG_SUSTAINED_MULTIPLE * p.unitRatedCurrentA) : p.ik1MinA;
-  const maxIsd = floor1(availableA / p.breakerInA);
+  // Như lộ thường (magTripMultiplier): dòng sự cố phải ≥ 1,1 × Isd (dung sai ngưỡng cắt ±10%)
+  const maxIsd = floor1(availableA / (1.1 * p.breakerInA));
   const tsdNote = pmg ? 'tsd 0.1–0.3s' : 'tsd thấp nhất (0–0.1s) vì kích từ shunt dòng ngắn mạch suy giảm nhanh';
 
   if (p.tripUnit === 'LSI' && p.isdMultiple && p.isdMultiple <= maxIsd) {

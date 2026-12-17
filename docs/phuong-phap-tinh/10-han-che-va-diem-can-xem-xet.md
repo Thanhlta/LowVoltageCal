@@ -1,0 +1,70 @@
+# 10. Hạn chế và điểm cần xem xét
+
+Danh sách rà soát phương pháp tính hiện tại so với IEC / Ecodial / ETAP, ngày 16/12/2026. Mỗi mục ghi **ảnh hưởng** và **hướng xử lý đề xuất**. Mục nào đã sửa thì chuyển xuống phần "Đã xử lý" và ghi ngày.
+
+## A. Ảnh hưởng trực tiếp đến kết quả chọn thiết bị
+
+| # | Vấn đề | Ảnh hưởng | Hướng xử lý |
+|---|---|---|---|
+| A1 <a id="tai"></a> | ~~**Ksd làm giảm Ib của chính lộ cuối.**~~ **Đã xử lý 16/12/2026.** CB và cáp của tải Ksd 0,8 được chọn theo 80% dòng định mức. Ecodial / Schneider chỉ dùng ku khi cộng lên tủ; lộ cuối mang dòng định mức. | CB / cáp lộ cuối có thể nhỏ hơn thực tế. Kat 1,25 đang che bớt phần thiếu. | Lộ cuối dùng Ib = P/η/(√3 U cosφ) không nhân Ksd; Ksd chỉ dùng khi cộng lên tủ. |
+| A2 | **Số sợi song song không tính vào hệ số nhóm K2.** IEC 60364-5-52 coi mỗi sợi song song là một mạch trong nhóm. | Tuyến nhiều sợi (vd 8×240) được tính Iz quá cao. | K2 theo (số mạch nhập × số sợi), giới hạn bảng mở rộng tới 9–12 mạch. |
+| A3 | **`MAG_TRIP` chỉ là cảnh báo.** IEC 60364-4-41 bắt buộc cắt nguồn tự động; Ecodial báo lỗi. | Lộ dài không đảm bảo cắt sự cố vẫn "đạt". | Nâng lên Lỗi, giữ miễn trừ khi có RCD. |
+| A4 | **MCB có thể được gán Icu 15–100 kA** (không tồn tại MCB như vậy). | Đề xuất thiết bị không có thật khi Ik3 lớn. | Khi Ik3 > 10 kA (hoặc 15 kA), tự chuyển MCB lên MCCB. |
+| A5 | **Dây trung tính giảm từ 50 mm² mà không xét sóng hài bậc 3** (IEC 60364-5-52 phụ lục E). | Tải LED / IT / UPS có thể quá tải trung tính. | Thêm thông số THD3 theo tủ; THD3 > 15% thì dùng N = pha, > 33% thì chọn cáp theo dòng trung tính. |
+| A6 | **Tủ có tải 1 pha vẫn tính Ib cân bằng 3 pha** (S/√3U); dòng pha lớn nhất không được dùng để chọn cáp / CB tủ. | Tủ lệch pha nhiều bị chọn nhỏ. | Ib tủ = max(S/√3U, I pha lớn nhất). |
+
+## B. Ngắn mạch và bảo vệ
+
+| # | Vấn đề | Ảnh hưởng | Hướng xử lý |
+|---|---|---|---|
+| B1 | Chưa có hệ số hiệu chỉnh K_T của MBA (IEC 60909-0 §6.3.3). c_max = 1,05; IEC cho hệ thống hạ áp dung sai +10% dùng 1,10. | Ik3 max thấp hơn khoảng 3–8%, nên Icu và Icw có thể thiếu. | Thêm K_T; cho chọn c_max 1,05 / 1,10. |
+| B2 | Ổn định nhiệt với ACB giả thiết cắt trong 0,1 s, trong khi phần chọn lọc coi ACB có trễ thời gian (tsd 0,2–0,4 s). | Cáp sau ACB có thể thiếu tiết diện ổn định nhiệt. | Dùng tsd thực của ACB (mặc định 0,4 s). |
+| B3 | Bảng I²t MCB là ước lượng; > 32 A không có nguồn tiêu chuẩn. Sự cố 1 pha lấy 0,85 Ik3. | Sai số nhỏ khi kiểm tra ổn định nhiệt. | Dùng số liệu IEC 60898-1 phụ lục ZA cấp 3 / catalog hãng. |
+| B4 | Hệ số nóng cho Ik1 min (1,15 × R làm việc) ≈ 1,38 R20 với PVC, thấp hơn 1,5 R20 của CENELEC TR 50480. | Lmax của cáp PVC hơi lạc quan. | Dùng 1,5 × R20 cho mọi loại cách điện. |
+| B5 | Chọn lọc chỉ dựa trên tỷ số In ≥ 1,6 và so ngưỡng cắt từ. Chưa có bảng chọn lọc của hãng, chưa có cascading / Ics. | Khác kết quả Ecodial; có thể chọn CB lớn hơn cần thiết. | Nhập bảng chọn lọc / cascading Schneider cho các dòng phổ biến. |
+| B6 | Chưa mô hình dòng góp ngắn mạch của động cơ, MBA song song, máy phát + lưới cùng cấp. | Ik3 thấp hơn thực tế ở nhà máy nhiều động cơ. | Thêm tùy chọn dòng góp động cơ (IEC 60909-0 §3.8). |
+| B7 | **Isd đã có từ 16/12/2026.** Chưa có chỉnh định Ir cho MCCB / ACB điện tử; In là cố định. | Không tối ưu được cáp theo Ir như Ecodial. | Thêm Ir (0,4–1 In) cho thiết bị điện tử; điều kiện cáp dùng Ir. |
+
+## C. Phụ tải, nguồn
+
+| # | Vấn đề | Hướng xử lý |
+|---|---|---|
+| C1 | Chưa kiểm tra sụt áp khi khởi động động cơ; kiểu khởi động (DOL / sao – tam giác / biến tần) chỉ dùng để vẽ. | Kiểm tra sụt áp khởi động theo dòng khởi động từng kiểu; khả năng nhận tải từng bậc của máy phát. |
+| C2 | Tủ bù tính theo chế độ NORMAL, dùng lại ở FIRE; cuộn kháng 7% / 14% không tham gia tính toán; cáp tủ bù không xét phương pháp lắp, nhiệt độ, chiều dài. | Tính cáp tủ bù bằng `evaluateSegment` như lộ thường; xét cuộn kháng khi chọn tụ. |
+| C3 | Giới hạn nhập Ksd / Kdt / Kat / cosφ / η khác nhau giữa engine, giao diện và Excel (vd Ksd 0,1–1,2 với 0,1–1,0). | Thống nhất một bộ giới hạn dùng chung. |
+| C4 | Cỡ MBA không có trong catalog thì phần mềm âm thầm lấy dữ liệu cỡ đầu tiên. | Báo lỗi hoặc nội suy. |
+| C5 | Mức tải MBA / máy phát tính trên tải thực; chọn cỡ tính trên tải có dự phòng phát triển. Hai con số này có thể gây hiểu nhầm. | Hiển thị cả hai. |
+| C6 | Hệ số K1 ở nhiệt độ > 50°C dùng giá trị của 50°C (IEC: XLPE 55°C là 0,76). | Mở rộng bảng K1. |
+| C7 | Cân bằng pha chỉ kiểm tra tại MSB. | Kiểm tra từng tủ. |
+
+## D. Quy tắc riêng của phần mềm (không phải tiêu chuẩn)
+
+Các quy tắc sau là lựa chọn thiết kế của công ty, cần nêu rõ khi đối chiếu với Ecodial / ETAP:
+- Kat mặc định 1,00 tải thường / 1,25 động cơ / 1,10 tủ (IEC chỉ yêu cầu Ib ≤ In ≤ Iz; 1,25 và 1,10 là dự phòng của công ty).
+- CB cấp tủ ≥ max(Kat × Ib) của các lộ ra.
+- Chia ngân sách sụt áp theo cấp, sàn 30%, nới ×1,5 / ×2 / ×3.
+- Không dùng cáp > 300 mm²; đi song song từ 120 mm²; ưu tiên nhiều sợi khi bằng tổng tiết diện.
+- Giới hạn sụt áp mặc định 3% / 5% (IEC loại A), chặt hơn mức cho trạm riêng (6% / 8%).
+- Máy phát chọn theo mục tiêu tải 80%; MBA gợi ý theo mức tải ≤ 85%.
+
+## Đã thử và loại bỏ
+
+| Ngày | Đề xuất | Lý do loại bỏ (đo trên dự án Promea, 844 tải) |
+|---|---|---|
+| 16/12/2026 | Tuyến cấp tủ chỉ theo giới hạn chiếu sáng khi đèn chiếm ≥ 30% công suất tủ | Lộ lỗi sụt áp tăng từ 3 lên 78. Sụt áp đã mất ở tuyến trên không thể bù bằng cách tăng cáp lộ đèn, nên tuyến cấp tủ có đèn **phải** chừa ngân sách theo giới hạn chiếu sáng. |
+| 16/12/2026 | Chặn lộ cuối không tăng quá 2 cấp tiết diện vì sụt áp | Không làm cáp nhỏ đi: tải < 10 A vẫn tối đa 6 mm² vì sàn 30% đã giới hạn sẵn. Chỉ sinh thêm lỗi giả, lộ lỗi tăng lên 95 (chặn 2 cấp) / 79 (chặn 3 cấp). |
+
+## Đã xử lý
+
+| Ngày | Nội dung |
+|---|---|
+| 16/12/2026 | Chia ngân sách sụt áp theo cấp (trước đây tuyến cấp tủ dùng hết ngân sách → lộ cuối phóng cáp). |
+| 16/12/2026 | Bỏ cáp 400 mm²; tuyến lớn ưu tiên nhiều sợi ≤ 300 mm². |
+| 16/12/2026 | Nút "Xóa tiết diện tối thiểu" để chọn lại cáp sau khi phương pháp tính thay đổi. |
+| 16/12/2026 | Kat mặc định theo dự án (1,00 / 1,25 / 1,10), Excel để trống Kat thì theo dự án; CB cấp tủ ≥ CB lộ ra lớn nhất (xét nhiều cấp). |
+| 17/12/2026 | Rà soát code: (1) CSV thiếu cột Ksd/Kdt làm lệch 18 cột; (2) cáp tủ bù chạy song song khi In CB lớn (trước chỉ 1 sợi ≤ 300 mm²); (3) CB máy phát LSI: kiểm tra cắt từ/Lmax theo Isd đã chỉnh, biên 1,1 × Isd như lộ thường, cập nhật trạng thái sau khi bỏ lỗi; (4) tủ 1 pha có nhánh con và tủ UPS 1P/1P tính Ib theo U pha; (5) cảnh báo MPĐ thiếu dự phòng phát triển (GEN_DEV_RESERVE) như MBA; (6) bảng chọn MBA dùng U dây dự án, Iz lộ dự phòng hiện "—". |
+| 17/12/2026 | Lộ dự phòng "Spare…" chỉ chọn CB, không chọn / ghi cỡ cáp. Xuất CAD/PDF có tờ tủ hòa đồng bộ dùng chung. |
+| 16/12/2026 | Tùy chọn busway thay cáp cho từng lộ 3 pha (R, X, Icw tham khảo — cần cập nhật theo catalogue hãng). |
+| 16/12/2026 | Tủ hòa đồng bộ dùng chung 2 MSB (2 lộ ra ưu tiên / không ưu tiên), chọn tổ máy theo kịch bản vận hành. Ngưỡng nhắc sụt áp gần giới hạn 85% → 95%. |
+| 16/12/2026 | Bộ cắt điện tử chỉnh Isd (ACB, MCCB ≥ 100 A): lỗi cắt từ ưu tiên xử lý bằng Isd trước khi tăng cáp. Promea: cảnh báo cắt từ 130 → 1 sau "Tự động khắc phục". |
+| 16/12/2026 | A1: lộ cuối chọn CB / cáp theo dòng định mức, Ksd chỉ dùng khi cộng lên tủ. Bắt buộc đi kèm Kat 1,00: nếu không, 131 / 844 tải của Promea có CB nhỏ hơn dòng định mức. |

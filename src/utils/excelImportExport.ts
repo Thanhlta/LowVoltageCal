@@ -18,7 +18,7 @@ import {
 } from '../types/electrical';
 import { ensureProjectSubstations } from './treeHelpers';
 import { PANEL_KDT_MIN, suggestPanelKdt } from '../engine/demandFactor';
-import { isStarterEligible, parseMotorStarter } from './motorStarter';
+import { isNoStarterCell, isStarterEligible, parseMotorStarter, suggestMotorStarter } from './motorStarter';
 
 /** Màu nền dòng được cấp từ máy phát trong bảng tính Excel */
 export const GEN_FED_PANEL_FILL = 'FFFED7AA';
@@ -149,8 +149,8 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     key: 'safetyFactor',
     header: 'Hệ số an toàn (Kat)',
     required: false,
-    example: '1.25',
-    description: 'Hệ số dự phòng chọn CB: In ≥ Kat × Ib, không nhân vào Ib (1.0–2.5; mặc định 1.25 cho tải 1P/động cơ, 1.20 cho tủ)',
+    example: '',
+    description: 'Hệ số dự phòng chọn CB: In ≥ Kat × Ib, không nhân vào Ib (1.0–2.5). Để trống = theo Kat mặc định của dự án (1.00 tải thường / 1.25 động cơ–HVAC–bơm–quạt / 1.10 tủ)',
   },
   {
     key: 'priorityLoad',
@@ -171,9 +171,9 @@ export const EXCEL_COLUMNS_SPEC: ExcelColumnSpec[] = [
     key: 'starter',
     header: 'Khởi động',
     required: false,
-    example: 'DOL, S/D, VFD, SS, TPR hoặc để trống',
+    example: 'DOL, S/D, VFD, SS, TPR, Không hoặc để trống (tự chọn)',
     description:
-      'Bộ khởi động vẽ dưới CB trong sơ đồ nguyên lý: DOL trực tiếp, S/D sao–tam giác, VFD biến tần, SS khởi động mềm, TPR điều khiển thyristor (gia nhiệt). Chỉ áp dụng cho phụ tải động cơ / máy sản xuất (nhóm MOTOR, FIRE_PUMP, SMOKE_FAN); nhóm khác bỏ qua',
+      'Bộ khởi động vẽ dưới CB trong sơ đồ nguyên lý: DOL trực tiếp, S/D sao–tam giác, VFD biến tần, SS khởi động mềm, TPR điều khiển thyristor (gia nhiệt). Chỉ áp dụng cho phụ tải động cơ / máy sản xuất (nhóm MOTOR, FIRE_PUMP, SMOKE_FAN); nhóm khác bỏ qua. Để trống → tự chọn: bơm PCCC / quạt hút khói ≤ 11 kW DOL, > 11 kW S/D; động cơ ≤ 7,5 kW DOL, ≤ 45 kW S/D, > 45 kW SS. Ghi "Không" để không vẽ bộ khởi động',
   },
 ];
 
@@ -392,7 +392,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
   ws.mergeCells('A2:S2');
   const noteCell = ws.getCell('A2');
   noteCell.value =
-    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát. Cột "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (để trống → tự nhận theo Nhóm tải). Nhiều tủ tổng: khai báo mỗi MSB một dòng Loại = MSB, cột "Tủ cấp nguồn" ghi trạm (TBA-01, TBA-02…) — cùng mã TBA = chung trạm. Tủ phụ tải con (vd tủ AHU cấp từ DB-HVAC): khai báo Loại = DB, "Tủ cấp nguồn" ghi mã DB cha.';
+    'Hướng dẫn: Cột tiêu đề màu đỏ là bắt buộc (Mã lộ, Tên tủ/tải, P đặt). Cột Loại, Nhóm tải, Số pha, Cáp hỗ trợ danh sách xổ xuống (Dropdown). Cột "Tải ưu tiên (MPĐ)": ghi x cho tủ/tải cấp từ máy phát. Cột "Chế độ vận hành": Thường / Ưu tiên / PCCC / Luôn chạy (để trống → tự nhận theo Nhóm tải). Cột "Khởi động": DOL / S/D / VFD / SS / TPR cho động cơ, bơm PCCC, quạt hút khói (để trống → tự chọn theo công suất, ghi "Không" để bỏ). Nhiều tủ tổng: khai báo mỗi MSB một dòng Loại = MSB, cột "Tủ cấp nguồn" ghi trạm (TBA-01, TBA-02…) — cùng mã TBA = chung trạm. Tủ phụ tải con (vd tủ AHU cấp từ DB-HVAC): khai báo Loại = DB, "Tủ cấp nguồn" ghi mã DB cha.';
   noteCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
   noteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -528,7 +528,7 @@ export async function downloadSampleExcelTemplate(): Promise<void> {
     ws.getCell(r, 20).dataValidation = {
       type: 'list',
       allowBlank: true,
-      formulae: ['"DOL,S/D,VFD,SS,TPR"'],
+      formulae: ['"DOL,S/D,VFD,SS,TPR,Không"'],
     };
   }
 
@@ -680,6 +680,7 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     'hesoksd', 'hesokdt', 'hieusuat', 'chatlieu', 'cachdien', 'phuongphap', 'chieudai',
     'nhietdo', 'somach', 'hesoantoan', 'kat', 'uutien',
   ];
+  let autoStarterCount = 0;
   const headerScore = (row: unknown[] | undefined): number => {
     const distinct = new Set(
       (row || []).map((cell) => normalizeStr(cell)).filter((s) => s !== '' && s.length <= 40)
@@ -848,28 +849,19 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
       )
     );
 
-    const defaultSf =
-      kind === 'LOAD' &&
-      (phase !== '3P' || category === 'MOTOR' || category === 'HVAC' || category === 'FIRE_PUMP')
-        ? 1.25
-        : 1.2;
-    const safetyFactor = Math.min(
-      2.5,
-      Math.max(
-        1.0,
-        parseNumber(
-          pickField(raw, [
-            'Hệ số an toàn (Kat)',
-            'Hệ số an toàn',
-            'Safety',
-            'Starting',
-            'Safety / Starting',
-            'Kat',
-          ]),
-          defaultSf
-        )
-      )
+    // Kat để trống → không ghi vào lộ, lộ dùng Kat mặc định của dự án (Thông tin dự án)
+    const sfParsed = parseNumber(
+      pickField(raw, [
+        'Hệ số an toàn (Kat)',
+        'Hệ số an toàn',
+        'Safety',
+        'Starting',
+        'Safety / Starting',
+        'Kat',
+      ]),
+      NaN
     );
+    const safetyFactor = Number.isFinite(sfParsed) ? Math.min(2.5, Math.max(1.0, sfParsed)) : undefined;
 
     const priorityLoad = parseYes(
       pickField(raw, ['Tải ưu tiên (MPĐ)', 'Tải ưu tiên', 'Ưu tiên', 'Priority', 'Cấp từ MPĐ'])
@@ -877,9 +869,15 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     const modeRole = parseModeRole(
       pickField(raw, ['Chế độ vận hành', 'Chế độ', 'Vai trò', 'Operating mode', 'Mode'])
     );
-    const starter = parseMotorStarter(
-      pickField(raw, ['Khởi động', 'Kiểu khởi động', 'Bộ khởi động', 'Starter', 'Starting method'])
-    );
+    const starterCell = pickField(raw, ['Khởi động', 'Kiểu khởi động', 'Bộ khởi động', 'Starter', 'Starting method']);
+    const starterGiven = parseMotorStarter(starterCell);
+    // Ô trống → tự chọn theo nhóm tải & công suất; ghi "Không" / "-" → không gắn bộ khởi động
+    const starterAuto =
+      !starterGiven && !isNoStarterCell(starterCell) && kind === 'LOAD'
+        ? suggestMotorStarter(category, ratedPowerKw)
+        : undefined;
+    const starter = starterGiven ?? starterAuto;
+    if (starterAuto) autoStarterCount++;
 
     let rowWarning: string | undefined;
     if (kind === 'LOAD' && ratedPowerKw <= 0) {
@@ -916,6 +914,11 @@ export function parseLoadMatrix(matrix: unknown[][]): ExcelParseResult {
     });
   });
 
+  if (autoStarterCount > 0) {
+    warnings.push(
+      `Tự chọn bộ khởi động cho ${autoStarterCount} phụ tải động cơ / bơm / quạt có ô "Khởi động" trống (DOL / S/D / SS theo công suất). Ghi "Không" để bỏ.`
+    );
+  }
   if (parsedRows.length === 0) {
     throw new Error('Không đọc được dòng phụ tải hợp lệ nào từ file.');
   }
@@ -1012,7 +1015,7 @@ function buildTreeFromRows(rows: ParsedExcelRow[], warnings: string[]) {
       efficiency: row.efficiency,
       category: row.category,
       demandFactor: row.demandFactor,
-      safetyFactor: row.safetyFactor ?? 1.2,
+      safetyFactor: row.safetyFactor,
       cosPhi: row.cosPhi,
       cable: cableOf(row),
       breaker: { ...DEFAULT_BREAKER, type: 'MCCB', curve: 'TM' },
@@ -2052,8 +2055,8 @@ export async function exportProjectToXlsx(
       row.cosPhi,
       row.safetyFactor,
       row.designCurrentA,
-      row.cableLabel,
-      row.correctedAmpacityA,
+      row.isSpare ? '— (dự phòng)' : row.cableLabel,
+      row.isSpare ? '' : row.correctedAmpacityA,
       racewayText,
       row.breakerLabel,
       row.breakerBrandLabel,

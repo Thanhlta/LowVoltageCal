@@ -373,9 +373,9 @@ export function PrintReport({ project, calc }: PrintReportProps) {
                   {row.designCurrentA.toFixed(1)}
                 </td>
                 <td className="border border-slate-300 p-1 font-mono">
-                  <div>{row.cableLabel}</div>
+                  <div>{row.isSpare ? '— (dự phòng)' : row.cableLabel}</div>
                   <div className="text-[9.5px] text-slate-600">
-                    {row.raceway.sizeLabel}
+                    {row.isSpare ? '' : row.raceway.sizeLabel}
                     {row.raceway.kind !== 'NONE' ? ` (${row.raceway.fillPercent}%)` : ''}
                   </div>
                 </td>

@@ -1,4 +1,4 @@
-import { Edit3, SlidersHorizontal, Wand2 } from 'lucide-react';
+import { Edit3, Eraser, SlidersHorizontal, Wand2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AutoFixModal } from './components/AutoFixModal';
 import { CadTemplateModal } from './components/CadTemplateModal';
@@ -25,7 +25,7 @@ import {
 } from './data/presets';
 import { BREAKER_BRAND_LABELS } from './data/standards';
 import { DEFAULT_TPL_FIRM_NAME, getDefaultTplLogoDataUrl } from './data/tplLogo';
-import { autoFixProject, type AutoFixReport } from './engine/autoFix';
+import { autoFixProject, clearMinCableSections, countMinCableSections, type AutoFixReport } from './engine/autoFix';
 import { calculateSystem } from './engine/calculator';
 import { CadTitleBlockTemplate } from './types/cadTemplate';
 import {
@@ -201,6 +201,19 @@ export default function App() {
     const report = autoFixProject(prev);
     handleUpdateProject(() => report.project);
     setAutoFix({ report, prev });
+  };
+  // Xóa tiết diện tối thiểu đã lưu (thường do Tự động khắc phục đặt theo phương pháp tính cũ)
+  const minSectionCount = useMemo(() => countMinCableSections(activeProject), [activeProject]);
+  const handleClearMinSections = () => {
+    if (
+      !window.confirm(
+        `Xóa "tiết diện tối thiểu" đã lưu ở ${minSectionCount} lộ cáp để phần mềm chọn lại cáp theo phương pháp tính hiện tại?\n(Cáp chọn tay không bị ảnh hưởng.)`
+      )
+    )
+      return;
+    const { project, count } = clearMinCableSections(activeProject);
+    handleUpdateProject(() => project);
+    showToast(`Đã xóa tiết diện tối thiểu ở ${count} lộ cáp — cáp được chọn lại.`);
   };
   const handleUndoAutoFix = () => {
     if (!autoFix) return;
@@ -688,6 +701,17 @@ export default function App() {
               >
                 <Wand2 className="w-3.5 h-3.5" />
                 <span>Tự động khắc phục</span>
+              </button>
+            )}
+            {minSectionCount > 0 && (
+              <button
+                type="button"
+                onClick={handleClearMinSections}
+                title="Xóa tiết diện cáp tối thiểu đã lưu (do Tự động khắc phục đặt trước đây) để chọn lại cáp theo phương pháp tính hiện tại"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors"
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                <span>Xóa tiết diện tối thiểu ({minSectionCount})</span>
               </button>
             )}
           </div>

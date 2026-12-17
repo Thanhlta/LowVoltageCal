@@ -564,8 +564,11 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   const cableMid = -500;
   // Lộ thuộc nhánh tải ưu tiên (cấp từ MPĐ): chữ cáp màu đỏ
   const cabColor = col.kind === 'NODE' && isPriorityFed(col.res, ctx.gen) ? PRIORITY_CABLE_ACI : undefined;
-  r.text(x - 57, cableMid, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90, color: cabColor });
-  r.text(x - 29, cableMid, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90, color: cabColor });
+  // Lộ dự phòng (Spare): chỉ có CB, không ghi cỡ cáp
+  if (!col.res?.isSpare) {
+    r.text(x - 57, cableMid, 15, cab.main, L.TEXT, { at: A.MiddleCenter, rot: 90, color: cabColor });
+    r.text(x - 29, cableMid, 15, cab.pe, L.TEXT, { at: A.MiddleCenter, rot: 90, color: cabColor });
+  }
 
   // Ký hiệu đầu cuối
   if (col.kind === 'CAP') {
@@ -777,20 +780,29 @@ function drawGeneratorIncomer(
   r: Recorder,
   x: number,
   gen: MsbCalculationResult['generator'],
-  index: number
+  index: number,
+  fromSync?: string
 ) {
   const L = TPL_LAYERS;
-  r.text(x, 870, 15, `GENERATOR ${gen.totalGenKva}kVA`, L.TEXT, { at: A.MiddleCenter });
-  r.text(
-    x,
-    850,
-    15,
-    gen.unitCount > 1 ? `(${gen.unitCount} x ${gen.unitKva}kVA · STANDBY)` : '(STANDBY)',
-    L.TEXT,
-    { at: A.MiddleCenter }
-  );
-  r.circle(x, 790, 36, L.THIETBI);
-  r.text(x, 790, 17, 'GENS', L.TEXT, { at: A.MiddleCenter });
+  if (fromSync) {
+    // Nguồn dự phòng từ tủ hòa đồng bộ dùng chung (tờ riêng)
+    r.text(x, 870, 15, `TỪ TỦ HÒA ĐỒNG BỘ ${fromSync}`, L.TEXT, { at: A.MiddleCenter });
+    r.text(x, 850, 15, `FROM ${fromSync} (${gen.unitCount} x ${gen.unitKva}kVA)`, L.TEXT, { at: A.MiddleCenter });
+    r.pline([[x - 9, 820], [x, 803], [x + 9, 820]], L.CABLE);
+    r.line(x, 830, x, 754, L.CABLE);
+  } else {
+    r.text(x, 870, 15, `GENERATOR ${gen.totalGenKva}kVA`, L.TEXT, { at: A.MiddleCenter });
+    r.text(
+      x,
+      850,
+      15,
+      gen.unitCount > 1 ? `(${gen.unitCount} x ${gen.unitKva}kVA · STANDBY)` : '(STANDBY)',
+      L.TEXT,
+      { at: A.MiddleCenter }
+    );
+    r.circle(x, 790, 36, L.THIETBI);
+    r.text(x, 790, 17, 'GENS', L.TEXT, { at: A.MiddleCenter });
+  }
   r.line(x, 754, x, 383, L.CABLE);
   const cableLabel = gen.requiresSyncPanel ? gen.syncCableLabel : gen.unitCableLabel;
   const cableRes = gen.requiresSyncPanel ? gen.syncCable : gen.unitCable;
@@ -1307,18 +1319,19 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
     if (stXs.length > 0) {
       const xDown = FIRST_COL_X - P / 2 - 10;
       r.line(xDown, FIRE_ALARM_Y, Math.max(...stXs), FIRE_ALARM_Y, L.FIRE);
-      r.line(xDown, FIRE_ALARM_Y, xDown, -215, L.FIRE);
+      // Tín hiệu báo cháy đi ra ngoài khung tủ (viền dưới y = -242), chữ ghi dưới khung — không đè nét
+      r.line(xDown, FIRE_ALARM_Y, xDown, -272, L.FIRE);
       r.pline(
         [
-          [xDown - 6, -215],
-          [xDown + 6, -215],
-          [xDown, -225],
+          [xDown - 6, -272],
+          [xDown + 6, -272],
+          [xDown, -282],
         ],
         L.FIRE,
         { closed: true }
       );
-      r.text(xDown - 10, -232, 10, 'FIRE ALARM', L.TEXT, { at: A.MiddleRight });
-      r.text(xDown - 10, -246, 8, `ST: ${stXs.length} lộ cắt khi báo cháy`, L.TEXT, { at: A.MiddleRight });
+      r.text(xDown, -296, 10, 'FIRE ALARM', L.TEXT, { at: A.MiddleCenter });
+      r.text(xDown, -312, 8, `ST: ${stXs.length} lộ cắt khi báo cháy`, L.TEXT, { at: A.MiddleCenter });
     }
 
     let busRight = contentLastX + (spareXs.length > 0 ? P * 0.45 : P * 0.75);
@@ -1332,7 +1345,13 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
       busRight = xT + P * 0.9;
       if (genEnabled && msbCalc) {
         const xG = xT + P * 3.2;
-        drawGeneratorIncomer(r, xG, msbCalc.generator, 2);
+        drawGeneratorIncomer(
+          r,
+          xG,
+          msbCalc.generator,
+          2,
+          calc.sharedSync?.outputs.some((o) => o.msbId === job.msbUnit.id) ? calc.sharedSync.code : undefined
+        );
         // chừa chỗ cho relay / Power Meter vẽ bên phải đầu vào MPĐ
         busRight = xG + P * 1.65;
         r.line(xT + 8, 359, xG - 8, 359, L.CABLE, { lt: 'DASHED' });
@@ -1447,14 +1466,207 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
   });
 }
 
+/** Tách nhãn CB "ACB 3P 2500A (50kA)" → loại, In, Icu */
+function parseBreakerLabel(label: string): { type: 'ACB' | 'MCCB'; inA: number; icu: number } {
+  const m = /(ACB|MCCB)\b.*?\b(\d+)A\s*\(([\d.]+)kA\)/.exec(label || '');
+  return m
+    ? { type: m[1] as 'ACB' | 'MCCB', inA: Number(m[2]), icu: Number(m[3]) }
+    : { type: 'ACB', inA: 0, icu: 0 };
+}
+
+/** ACB/MCCB đứng tại cao độ yc (tâm), chữ ghi bên phải */
+function drawBreakerAt(r: Recorder, x: number, yc: number, name: string, b: { type: 'ACB' | 'MCCB'; inA: number; icu: number }) {
+  const L = TPL_LAYERS;
+  const frame = b.type === 'MCCB' ? mccbFrame(b.inA) : acbFrame(b.inA);
+  r.circle(x, yc + 21.5, 3, L.THIETBI);
+  r.circle(x, yc - 21.5, 3, L.THIETBI);
+  r.arc(x - 10, yc, 24, -62, 63, L.THIETBI);
+  r.text(x + 40, yc + 24, 12, `${b.type}(${name})-4P`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + 40, yc + 4, 12, `${frame}AF/${b.inA}AT`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + 40, yc - 16, 12, `${b.icu}kA`, L.TEXT, { at: A.MiddleLeft });
+}
+
+/** 4xPCT → relay EF/OC, cuộn cắt ST nối vào CB (theo bản vẽ mẫu tủ hòa) */
+function drawPctRelay(r: Recorder, x: number, yCt: number, yCb: number, inA: number) {
+  const L = TPL_LAYERS;
+  drawCt(r, x - 4, yCt, 11);
+  r.text(x - 30, yCt + 8, 12, '4xPCT', L.TEXT, { at: A.MiddleRight });
+  r.text(x - 30, yCt - 10, 12, `${inA}A/5A`, L.TEXT, { at: A.MiddleRight });
+  r.line(x + 7, yCt, x + 60, yCt, L.THIETBI);
+  r.rect(x + 60, yCt - 13, x + 135, yCt + 13, L.THIETBI);
+  r.text(x + 97.5, yCt, 14, 'EF/OC', L.TEXT, { at: A.MiddleCenter });
+  // EF/OC → cuộn cắt ST của CB (đi vòng bên phải, không cắt qua chữ CB)
+  const up = yCb > yCt ? 1 : -1;
+  r.pline([[x + 135, yCt], [x + 173, yCt], [x + 173, yCb - up * 10]], L.THIETBI, { lt: 'DASHED' });
+  r.rect(x + 160, yCb - 10, x + 186, yCb + 10, L.THIETBI);
+  r.text(x + 173, yCb, 10, 'ST', L.THIETBI, { at: A.MiddleCenter });
+}
+
+/** Đồng hồ đa năng qua MCT (kWh, A, V, PF) + kết nối BMS */
+function drawMultiMeter(r: Recorder, x: number, yCt: number, inA: number) {
+  const L = TPL_LAYERS;
+  drawCt(r, x - 4, yCt, 11);
+  r.text(x - 30, yCt + 8, 12, '3xMCT', L.TEXT, { at: A.MiddleRight });
+  r.text(x - 30, yCt - 10, 12, `${inA}A/5A`, L.TEXT, { at: A.MiddleRight });
+  r.line(x + 7, yCt, x + 60, yCt, L.THIETBI);
+  r.rect(x + 60, yCt - 22, x + 185, yCt + 22, L.THIETBI);
+  r.text(x + 122.5, yCt + 8, 11, 'MULTI METER', L.TEXT, { at: A.MiddleCenter });
+  r.text(x + 122.5, yCt - 9, 10, 'kWh, A, V, PF', L.TEXT, { at: A.MiddleCenter });
+  r.line(x + 185, yCt, x + 205, yCt, L.THIETBI, { lt: 'DASHED' });
+  r.text(x + 210, yCt, 10, 'BMS', L.TEXT, { at: A.MiddleLeft });
+}
+
+/**
+ * Tờ "Tủ hòa đồng bộ dùng chung 2 MSB" theo mẫu SCHEMATIC DIAGRAM DB-SYNC:
+ * n tổ MPĐ (dưới) → ACB đầu vào Q1..Qn → thanh cái SYNC → 2 ACB lộ ra → MSB ưu tiên / không ưu tiên (trên).
+ */
+export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSldSheet | null {
+  const ss = calc.sharedSync;
+  if (!ss) return null;
+  const L = TPL_LAYERS;
+  const r = new Recorder();
+  const S = 560;
+  const n = Math.max(1, ss.unitCount);
+  const cols = Math.max(n, 2);
+  const genXs = Array.from({ length: n }, (_, i) => 300 + (i + (cols - n) / 2) * S);
+  const outXs = [0, 1].map((j) => 300 + (j + (cols - 2) / 2) * S);
+  const unitCb = parseBreakerLabel(ss.unitBreakerLabel);
+  const ENC_BOT = -600;
+  const ENC_TOP = 560;
+
+  // ---- Tổ máy phát → ACB đầu vào ----
+  genXs.forEach((x, i) => {
+    const no = i + 1;
+    r.circle(x, -1010, 42, L.THIETBI);
+    r.text(x, -1010, 26, 'G', L.TEXT, { at: A.MiddleCenter });
+    r.text(x + 60, -975, 12, `GENERATOR ${no}: ${ss.unitKva}kVA - STANDBY`, L.TEXT, { at: A.MiddleLeft });
+    r.text(x + 60, -995, 12, '50 Hz, 3P/4W/0.4kV ENGINE DIESEL', L.TEXT, { at: A.MiddleLeft });
+    r.text(x + 60, -1025, 12, `MÁY PHÁT ĐIỆN ${no}: ${ss.unitKva}kVA - STANDBY`, L.TEXT, { at: A.MiddleLeft });
+    r.text(x + 60, -1045, 12, '50 Hz, 3P/4W/0.4kV ĐỘNG CƠ DIESEL', L.TEXT, { at: A.MiddleLeft });
+    r.text(x, -1075, 12, 'P. MÁY PHÁT ĐIỆN', L.TEXT, { at: A.MiddleCenter });
+    r.text(x, -1093, 12, 'GENERATOR ROOM', L.TEXT, { at: A.MiddleCenter });
+    r.line(x, -968, x, ENC_BOT, L.CABLE);
+    const cab = splitCableLabel(ss.unitCableLabel, undefined, undefined);
+    r.text(x - 12, -820, 12, `GEN CABLE-${String(no).padStart(2, '0')}`, L.ETEXT, { at: A.MiddleRight });
+    r.text(x - 12, -800, 12, cab.main, L.TEXT, { at: A.MiddleRight });
+    if (cab.pe) r.text(x - 12, -780, 12, cab.pe, L.TEXT, { at: A.MiddleRight });
+    // Thanh dẫn ngắt tại 2 tiếp điểm của CB (tâm -250, tiếp điểm ±21,5)
+    r.pline([[x, ENC_BOT], [x, -271.5]], L.DAY, { w: BUS_W });
+    r.pline([[x, -228.5], [x, 0]], L.DAY, { w: BUS_W });
+    drawMultiMeter(r, x, -520, unitCb.inA);
+    drawPhaseLamps(r, x, -440, 1, '2A');
+    drawPctRelay(r, x, -370, -250, unitCb.inA);
+    drawBreakerAt(r, x, -250, `Q${no}`, unitCb);
+  });
+
+  // ---- Bộ điều khiển hòa đồng bộ tự động ----
+  const ctlX = Math.min(...genXs) - 420;
+  r.rect(ctlX, -205, ctlX + 230, -145, L.THIETBI);
+  r.text(ctlX + 115, -165, 12, 'AUTO-SYNCHRONIZE', L.TEXT, { at: A.MiddleCenter });
+  r.text(ctlX + 115, -185, 12, 'CONTROL PANEL', L.TEXT, { at: A.MiddleCenter });
+  // Tín hiệu điều khiển đóng ACB hòa (đi phía trên các ACB đầu vào)
+  r.line(ctlX + 230, -175, Math.max(...genXs) - 14, -175, L.CABLE, { lt: 'DASHED' });
+  genXs.forEach((x) => r.line(x - 14, -175, x - 14, -226, L.CABLE, { lt: 'DASHED' }));
+
+  // ---- 2 lộ ra → MSB ----
+  ss.outputs.forEach((o, j) => {
+    const x = outXs[j];
+    const b = parseBreakerLabel(o.breakerLabel);
+    const name = `Q${n + 1 + j}`;
+    r.pline([[x, 0], [x, 208.5]], L.DAY, { w: BUS_W });
+    r.pline([[x, 251.5], [x, ENC_TOP]], L.DAY, { w: BUS_W });
+    drawPctRelay(r, x, 110, 230, b.inA);
+    drawBreakerAt(r, x, 230, name, b);
+    drawPhaseLamps(r, x, 340, 1, '2A');
+    drawMultiMeter(r, x, 420, b.inA);
+    r.line(x, ENC_TOP, x, 1000, L.CABLE, { color: o.role === 'PRIORITY' ? Colors.Red : undefined });
+    const cab = splitCableLabel(o.cableLabel, undefined, o.cableLengthM);
+    r.text(x - 12, 800, 12, `SYN CABLE-${String(j + 1).padStart(2, '0')}`, L.ETEXT, { at: A.MiddleRight });
+    r.text(x - 12, 780, 12, cab.main, L.TEXT, { at: A.MiddleRight });
+    if (cab.pe) r.text(x - 12, 760, 12, cab.pe, L.TEXT, { at: A.MiddleRight });
+    r.text(x - 12, 740, 12, `Imax = ${o.maxCurrentA}A`, L.TEXT, { at: A.MiddleRight });
+    r.pline([[x - 9, 985], [x, 1002], [x + 9, 985]], L.CABLE);
+    r.text(x, 1040, 14, `ĐẾN ${o.msbCode}${o.role === 'PRIORITY' ? ' (ƯU TIÊN)' : ''}\\PTO ${o.msbCode}`, L.TEXT, { at: A.BottomCenter });
+    r.text(x + 12, 900, 11, `Đóng khi: ${o.energizedIn.join(', ')}`, L.ETEXT, { at: A.MiddleLeft });
+    r.text(x + 12, 880, 11, `Chuyển nguồn tại MSB: ${o.atsLabel}`, L.ETEXT, { at: A.MiddleLeft });
+  });
+
+  // ---- Thanh cái & khung tủ ----
+  const allXs = [...genXs, ...outXs];
+  const busLeft = Math.min(...allXs) - 80;
+  const busRight = Math.max(...allXs) + 300;
+  r.pline([[busLeft, 0], [busRight, 0]], L.DAY, { w: BUS_W });
+  const busA = acbFrame((ss.totalGenKva * 1000) / (Math.sqrt(3) * 400) * 1.1);
+  r.text(busRight - 10, -22, 12, `TC: ${busA}A · Ik3 MPĐ ≈ ${fmt(ss.ik3TotalKa)} kA`, L.ETEXT, { at: A.MiddleRight });
+  const encLeft = Math.min(busLeft, ctlX) - 40;
+  r.rect(encLeft, ENC_BOT, busRight + 40, ENC_TOP, L.FRAME, { color: Colors.Red, lt: 'DASHED' });
+  r.text(encLeft + 16, ENC_TOP - 24, 19, ss.code, L.TEXT, { at: A.MiddleLeft });
+  r.text(encLeft + 16, ENC_TOP - 48, 15, '(400V)', L.TEXT, { at: A.MiddleLeft });
+  r.text(
+    encLeft + 16,
+    ENC_TOP - 72,
+    12,
+    `${ss.unitCount} × ${ss.unitKva} kVA = ${ss.totalGenKva} kVA · tải yêu cầu ${ss.requiredKva} kVA · mang tải ${ss.loadingPercent}%`,
+    L.ETEXT,
+    { at: A.MiddleLeft }
+  );
+  r.line(encLeft, ENC_BOT + 40, encLeft - 22, ENC_BOT + 40, L.THIETBI);
+  drawEarth(r, encLeft - 22, ENC_BOT + 40);
+
+  // ---- Bảng trạng thái ACB theo chế độ vận hành ----
+  const prio = ss.outputs.find((o) => o.role === 'PRIORITY');
+  const non = ss.outputs.find((o) => o.role === 'NON_PRIORITY');
+  const has = (o: typeof prio, k: string) => (o?.energizedIn.includes(k) ? '1' : '0');
+  const genNames = n === 1 ? 'Q1' : `Q1÷Q${n}`;
+  const rows: string[][] = [
+    ['TRẠNG THÁI', genNames, `Q${n + 1} → ${prio?.msbCode ?? ''}`, `Q${n + 2} → ${non?.msbCode ?? ''}`],
+    ['TH1: CÓ ĐIỆN LƯỚI (MBA CẤP)', '0', '0', '0'],
+    ['TH2: MẤT ĐIỆN LƯỚI', '1', has(prio, 'Mất lưới'), has(non, 'Mất lưới')],
+    ['TH3: CÓ TÍN HIỆU BÁO CHÁY', '1', has(prio, 'Cháy'), has(non, 'Cháy')],
+  ];
+  const widths = [300, 120, 190, 190];
+  const tx = busRight + 140;
+  const rowH = 36;
+  const tTop = 300;
+  rows.forEach((row, i) => {
+    let cx = tx;
+    row.forEach((cell, k) => {
+      r.rect(cx, tTop - (i + 1) * rowH, cx + widths[k], tTop - i * rowH, L.TEXT);
+      r.text(k === 0 ? cx + 8 : cx + widths[k] / 2, tTop - (i + 0.5) * rowH, 11, cell, L.TEXT, {
+        at: k === 0 ? A.MiddleLeft : A.MiddleCenter,
+      });
+      cx += widths[k];
+    });
+  });
+  r.text(tx, tTop + 20, 13, 'DIỄN GIẢI', L.TEXT, { at: A.MiddleLeft });
+  r.text(tx, tTop - 4.6 * rowH, 11, 'KÝ HIỆU 1 - ACB ĐÓNG MẠCH · KÝ HIỆU 0 - ACB NGẮT MẠCH', L.TEXT, { at: A.MiddleLeft });
+  if (non && !non.energizedIn.some((e) => e === 'Mất lưới' || e === 'Cháy')) {
+    r.text(tx, tTop - 5.2 * rowH, 11, `${non.msbCode}: lộ không ưu tiên chỉ đóng tay khi MPĐ còn dư công suất`, L.TEXT, { at: A.MiddleLeft });
+  }
+
+  return { title: `SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG ${ss.code}`, rec: r };
+}
+
 export function planTemplateSldSheets(
   project: Project,
   calc: SystemCalculationResult,
   filterSubstationId = 'ALL'
 ): TemplateSldSheet[] {
-  return collectPanelJobs(project, calc, filterSubstationId).flatMap((job) =>
+  const sheets = collectPanelJobs(project, calc, filterSubstationId).flatMap((job) =>
     buildPanelSheets(job, calc)
   );
+  // Tờ tủ hòa đồng bộ dùng chung: đặt trước các tờ MSB khi xuất toàn dự án hoặc trạm có MSB thành viên
+  const ss = calc.sharedSync;
+  if (ss) {
+    const memberSubs = calc.substations
+      .filter((s) => s.msbs.some((m) => ss.outputs.some((o) => o.msbId === m.msbId)))
+      .map((s) => s.substationId);
+    if (filterSubstationId === 'ALL' || memberSubs.includes(filterSubstationId)) {
+      const sync = buildSharedSyncSheet(calc);
+      if (sync) sheets.unshift(sync);
+    }
+  }
+  return sheets;
 }
 
 // ---------------- Khung tờ & ghép DXF ----------------

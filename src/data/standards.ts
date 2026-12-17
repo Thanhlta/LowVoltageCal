@@ -205,16 +205,12 @@ export const CABLE_TABLE: CableTableRow[] = [
     xOhmKm: 0.077,
     iz0CuXlpe: { A1: 394, B1: 547, B2: 486, C: 621, D: 474, E: 703, F: 741 },
   },
-  {
-    sectionMm2: 400,
-    rCuXlpe: 0.064,
-    rCuPvc: 0.060,
-    rAlXlpe: 0.105,
-    rAlPvc: 0.098,
-    xOhmKm: 0.076,
-    iz0CuXlpe: { A1: 458, B1: 635, B2: 562, C: 720, D: 540, E: 823, F: 865 },
-  },
+  // Không dùng cáp 400mm² trở lên (khó thi công, đầu cốt/thiết bị đấu nối hạn chế):
+  // tuyến dòng lớn đi nhiều sợi ≤ 300mm² song song.
 ];
+
+/** Tiết diện nhỏ nhất được phép đi song song nhiều sợi/pha */
+export const MIN_PARALLEL_SECTION_MM2 = 120;
 
 export const BREAKER_RATINGS_A = [
   6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400,
@@ -259,6 +255,36 @@ export const BUSBAR_CATALOG: BusbarSpec[] = [
   { ratedA: 4000, cuBarMm: '4×(100×10mm)', alBarMm: '4×(120×10mm)', icwKa: 100 },
   { ratedA: 5000, cuBarMm: '4×(120×10mm)', alBarMm: '5×(120×10mm)', icwKa: 100 },
 ];
+
+/**
+ * Thanh dẫn busway 3P+N+PE (IEC 61439-6), loại sandwich. R, X pha ở nhiệt độ làm việc (mΩ/m), Icw 1 s (kA).
+ * Giá trị tham khảo trung bình các hãng (LS, Schneider I-Line, Siemens LI) — cần đối chiếu catalogue hãng được chọn.
+ * Nhôm: cùng cấp dòng, R ≈ 1,6 × đồng (thanh tiết diện lớn hơn), X gần bằng.
+ */
+export interface BuswaySpec {
+  ratedA: number;
+  rCuMOhmM: number;
+  xMOhmM: number;
+  icwKa: number;
+}
+export const BUSWAY_CATALOG: BuswaySpec[] = [
+  { ratedA: 400, rCuMOhmM: 0.15, xMOhmM: 0.04, icwKa: 25 },
+  { ratedA: 630, rCuMOhmM: 0.098, xMOhmM: 0.03, icwKa: 36 },
+  { ratedA: 800, rCuMOhmM: 0.077, xMOhmM: 0.025, icwKa: 50 },
+  { ratedA: 1000, rCuMOhmM: 0.062, xMOhmM: 0.021, icwKa: 50 },
+  { ratedA: 1250, rCuMOhmM: 0.048, xMOhmM: 0.017, icwKa: 65 },
+  { ratedA: 1600, rCuMOhmM: 0.037, xMOhmM: 0.014, icwKa: 65 },
+  { ratedA: 2000, rCuMOhmM: 0.029, xMOhmM: 0.012, icwKa: 80 },
+  { ratedA: 2500, rCuMOhmM: 0.023, xMOhmM: 0.01, icwKa: 100 },
+  { ratedA: 3200, rCuMOhmM: 0.018, xMOhmM: 0.008, icwKa: 100 },
+  { ratedA: 4000, rCuMOhmM: 0.014, xMOhmM: 0.007, icwKa: 120 },
+  { ratedA: 5000, rCuMOhmM: 0.011, xMOhmM: 0.006, icwKa: 120 },
+];
+/** Hệ số nhiệt độ môi trường busway (định mức ở 35°C trung bình, IEC 61439-6) */
+export function buswayAmbientFactor(ambientC: number): number {
+  if (!Number.isFinite(ambientC) || ambientC <= 35) return 1;
+  return Math.max(0.6, 1 - 0.01 * (ambientC - 35));
+}
 
 export const ATS_INTERLOCK_LABELS = {
   ATS_4P: 'ATS 4P (Chuyển nguồn tự động 4 cực)',

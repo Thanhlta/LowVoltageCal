@@ -91,6 +91,10 @@ export interface CableInput {
   manualRuns: number;
   /** Phương án ống HDPE ngầm / thang cáp / ống luồn cho lộ cáp này */
   raceway?: RacewayInput;
+  /** Dây dẫn: cáp (mặc định) hoặc thanh dẫn busway (chỉ lộ 3 pha) — tùy chọn cho lộ dòng lớn */
+  conductor?: 'CABLE' | 'BUSWAY';
+  /** Cấp dòng busway chọn tay (A), dùng khi autoSelect = false */
+  buswayRatingA?: number;
 }
 
 export interface BreakerInput {
@@ -106,6 +110,11 @@ export interface BreakerInput {
    * ON = luôn lắp, OFF = không lắp. MCB → RCBO; MCCB → MCCB + khối RCD (Vigi).
    */
   rcdMode?: RcdMode;
+  /**
+   * Bộ cắt điện tử (curve ELEC — ACB, MCCB Micrologic…): ngưỡng ngắn mạch có trễ Isd = isdMultiple × Ir.
+   * Không đặt → 8. Giới hạn 1.5–10 (dải chỉnh thông dụng). Thời gian trễ tsd ≤ 0,4 s.
+   */
+  isdMultiple?: number;
 }
 
 export type RcdMode = 'AUTO' | 'ON' | 'OFF';
@@ -312,6 +321,85 @@ export interface GeneratorConfig {
    * Bật tùy chọn này thì MPĐ chạy chế độ tải ưu tiên.
    */
   priorityBusSplit?: boolean;
+  /**
+   * (Nội bộ — engine tự đặt khi MSB thuộc Tủ hòa đồng bộ dùng chung, không lưu dự án)
+   * Mã tủ SYNC dùng chung; dòng lớn nhất của lộ SYNC → MSB này; chiều dài cáp lộ đó.
+   */
+  sharedSyncCode?: string;
+  syncOutputCurrentA?: number;
+  syncOutputCableLengthM?: number;
+}
+
+/**
+ * Tủ hòa đồng bộ (SYNC) dùng chung cho 2 MSB: n tổ MPĐ hòa lên thanh cái SYNC, 2 lộ ra (ACB/MCCB):
+ * lộ → MSB ưu tiên và lộ → MSB không ưu tiên. Tại mỗi MSB, ATS / ACB liên động theo cấu hình MPĐ của MSB đó.
+ * Thông số tổ máy (cosφ, X''d, kích từ, bộ cắt, cáp tổ máy) lấy theo cấu hình MPĐ của MSB ưu tiên.
+ */
+export interface SharedSyncConfig {
+  enabled: boolean;
+  code: string;
+  priorityMsbId: string;
+  nonPriorityMsbId: string;
+  /** Mất lưới (không cháy): đóng cả lộ → MSB không ưu tiên (MPĐ gánh cả 2 MSB) */
+  nonPriorityOnGridLoss: boolean;
+  unitCount: number;
+  unitKva: number;
+  autoSelect: boolean;
+  /** Chiều dài cáp lộ SYNC → MSB ưu tiên / không ưu tiên (m) */
+  priorityCableLengthM: number;
+  nonPriorityCableLengthM: number;
+}
+
+export interface SharedSyncScenario {
+  key: 'GRID_LOSS_PRIORITY' | 'GRID_LOSS_BOTH' | 'FIRE';
+  label: string;
+  /** Tải thiết kế qua từng lộ ra và tổng (đã nhân dự phòng phát triển, trừ PCCC) */
+  priorityKva: number;
+  nonPriorityKva: number;
+  totalKw: number;
+  totalKva: number;
+  /** Cỡ tổ máy cần nếu thiết kế theo riêng kịch bản này */
+  unitKvaNeeded: number;
+  /** Cỡ lớn nhất vẫn không đủ với số tổ đã chọn → số tổ cần (cỡ lớn nhất, mang tải ≤ 80%) */
+  unitCountAtMax?: number;
+  /** Kịch bản này có được áp dụng theo cấu hình (mất lưới chỉ 1 trong 2 phương án) */
+  applies: boolean;
+}
+
+export interface SharedSyncOutput {
+  role: 'PRIORITY' | 'NON_PRIORITY';
+  msbId: string;
+  msbCode: string;
+  maxCurrentA: number;
+  /** Trạng thái vận hành mà lộ đóng */
+  energizedIn: string[];
+  breakerLabel: string;
+  cableLabel: string;
+  cableLengthM: number;
+  atsLabel: string;
+}
+
+export interface SharedSyncCalculation {
+  code: string;
+  priorityMsbCode: string;
+  nonPriorityMsbCode: string;
+  nonPriorityOnGridLoss: boolean;
+  scenarios: SharedSyncScenario[];
+  governingCase: SharedSyncScenario['key'];
+  requiredKw: number;
+  requiredKva: number;
+  unitCount: number;
+  unitKva: number;
+  recommendedUnitKva: number;
+  totalGenKva: number;
+  loadingPercent: number;
+  ratedCurrentPerUnitA: number;
+  unitBreakerLabel: string;
+  unitCableLabel: string;
+  ik3TotalKa: number;
+  outputs: SharedSyncOutput[];
+  status: CheckStatus;
+  issues: CheckIssue[];
 }
 
 /** ACB liên lạc giữa phân đoạn không ưu tiên và phân đoạn ưu tiên của MSB */
@@ -371,6 +459,13 @@ export interface ProjectSettings {
    * KEEP_ESSENTIAL = cắt HVAC, tải ưu tiên khác vẫn chạy (KB2b bảng phụ tải V5)
    */
   fireScenario?: 'PCCC_ONLY' | 'KEEP_ESSENTIAL';
+  /**
+   * Hệ số an toàn Kat mặc định khi chọn CB (In ≥ Kat × Ib) cho lộ KHÔNG nhập Kat riêng.
+   * Không đặt → 1.00 tải thường / 1.25 động cơ–HVAC–bơm–quạt / 1.10 tủ (quyết định thiết kế 16/12/2026).
+   */
+  katLoad?: number;
+  katMotor?: number;
+  katPanel?: number;
 }
 
 export interface Project {
@@ -387,6 +482,8 @@ export interface Project {
   busCouplerEnabled?: boolean;
   /** Danh sách Trạm biến áp & các tủ MSB thuộc dự án */
   substations?: SubstationUnit[];
+  /** Tủ hòa đồng bộ dùng chung cho 2 MSB */
+  sharedSync?: SharedSyncConfig;
   /** Trường tương thích ngược với cấu trúc 1 trạm - 1 MSB */
   transformer: TransformerConfig;
   capacitor: CapacitorConfig;
@@ -401,8 +498,10 @@ export interface CheckIssueAction {
     | 'SET_BREAKER_ICU'
     | 'SET_BREAKER_AUTO'
     | 'SET_BREAKER_CURVE_B'
+    | 'SET_BREAKER_ISD'
     | 'SET_CABLE_AUTO'
     | 'SET_CABLE_SECTION'
+    | 'SET_BUSWAY_RATING'
     | 'SET_RACEWAY_AUTO'
     | 'SET_RACEWAY_SIZE'
     | 'SET_BUSBAR_AUTO'
@@ -466,6 +565,11 @@ export interface CalculatedNodeResult {
   phaseCurrentsA: { L1: number; L2: number; L3: number };
   /** Thông số cáp đã chọn */
   selectedSectionMm2: number;
+  /** Lộ dự phòng (Spare): chỉ có CB, không cáp */
+  isSpare?: boolean;
+  /** Lộ dùng busway: cấp dòng và Icw 1 s */
+  buswayRatingA?: number;
+  buswayIcwKa?: number;
   selectedRuns: number;
   neutralSectionMm2: number;
   peSectionMm2: number;
@@ -478,6 +582,8 @@ export interface CalculatedNodeResult {
   selectedBreakerInA: number;
   selectedBreakerIcuKa: number;
   selectedBreakerCurve: BreakerCurve;
+  /** Isd/Ir của bộ cắt điện tử (chỉ có khi đặc tính ELEC) */
+  isdMultiple?: number;
   breakerLabel: string;
   /** Chế độ vận hành quyết định dòng tính toán của lộ (S lớn nhất) */
   governingMode?: OperatingMode;
@@ -619,6 +725,8 @@ export interface GeneratorCalculation {
   caseLoads?: Record<'GRID_LOSS' | 'FIRE', ModeLoad>;
   /** Kịch bản quyết định công suất MPĐ */
   governingCase?: 'GRID_LOSS' | 'FIRE';
+  /** Tải thiết kế (P, Q) từng kịch bản (đã nhân dự phòng phát triển, trừ PCCC) */
+  designCaseLoads?: Record<'GRID_LOSS' | 'FIRE', ModeLoad>;
   /** S thiết kế từng kịch bản (đã nhân dự phòng phát triển cho tải không phải PCCC) */
   designCaseKva?: Record<'GRID_LOSS' | 'FIRE', number>;
   devReservePercent?: number;
@@ -813,4 +921,6 @@ export interface SystemCalculationResult {
   totalPassCount: number;
   totalWarningCount: number;
   totalFailCount: number;
+  /** Tủ hòa đồng bộ dùng chung 2 MSB (nếu bật) */
+  sharedSync?: SharedSyncCalculation;
 }

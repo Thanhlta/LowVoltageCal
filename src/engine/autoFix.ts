@@ -1,3 +1,4 @@
+import { BUSWAY_CATALOG } from '../data/standards';
 /**
  * "Tự động khắc phục" — sửa lần lượt các lỗi / cảnh báo của dự án theo phương án KINH TẾ NHẤT:
  *  - CB, cáp chọn tay bị lỗi → trả về "Tự chọn" (chọn cấp chuẩn nhỏ nhất đạt yêu cầu).
@@ -58,7 +59,7 @@ function countIssues(c: SystemCalculationResult) {
 function nextCableStep(sec: number, runs: number): { sec: number; runs: number } | null {
   const i = SECTIONS.indexOf(sec);
   if (i >= 0 && i < SECTIONS.length - 1) return { sec: SECTIONS[i + 1], runs };
-  if (runs < 8) return { sec: Math.max(150, sec), runs: runs + 1 };
+  if (runs < 10) return { sec: Math.max(150, sec), runs: runs + 1 };
   return null;
 }
 
@@ -133,6 +134,11 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
               editNode(r.nodeId, (x) => ({ ...x, cable: { ...x.cable, autoSelect: true } }), {
                 nodeId: r.nodeId, code: r.code, what: 'Cáp → Tự chọn (tiết diện nhỏ nhất đạt Iz, ổn định nhiệt, ΔU)', reason: is.code,
               });
+            } else if (is.action?.kind === 'SET_BUSWAY_RATING') {
+              const a = is.action.valueNum!;
+              editNode(r.nodeId, (x) => ({ ...x, cable: { ...x.cable, autoSelect: false, buswayRatingA: a } }), {
+                nodeId: r.nodeId, code: r.code, what: `Busway → ${a}A`, reason: is.code,
+              });
             } else if (is.action?.kind === 'SET_CABLE_SECTION') {
               const sec = is.action.valueNum!, runs = is.action.valueNum2 || 1;
               editNode(r.nodeId, (x) => withCableAtLeast(x, sec, runs), {
@@ -150,6 +156,19 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
                   breaker: { ...x.breaker, curve: 'B' },
                 }),
                 { nodeId: r.nodeId, code: r.code, what: `MCB ${r.selectedBreakerInA}A đường cong C → B (không phát sinh chi phí)`, reason: is.code }
+              );
+            } else if (is.action?.kind === 'SET_BREAKER_ISD') {
+              // Bộ cắt điện tử: chỉnh Isd để Ik1 min ≥ 1,1 × Isd — ưu tiên trước tăng cáp
+              const isd = is.action.valueNum!;
+              editNode(
+                r.nodeId,
+                (x) => ({ ...x, breaker: { ...x.breaker, curve: 'ELEC', isdMultiple: isd } }),
+                {
+                  nodeId: r.nodeId,
+                  code: r.code,
+                  what: `${r.selectedBreakerType} ${r.selectedBreakerInA}A: ${r.selectedBreakerCurve === 'ELEC' ? '' : 'bộ cắt điện tử, '}Isd = ${isd}×Ir (không tăng cáp)`,
+                  reason: is.code,
+                }
               );
             } else {
               const act = is.action?.kind === 'SET_CABLE_SECTION' ? is.action : is.secondaryAction?.kind === 'SET_CABLE_SECTION' ? is.secondaryAction : undefined;
@@ -182,7 +201,7 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
         }
         return p;
       };
-      type Cand = { seg: CalculatedNodeResult; step: { sec: number; runs: number }; red: number; cost: number; benefit: number };
+      type Cand = { seg: CalculatedNodeResult; step: { sec: number; runs: number; buswayA?: number }; red: number; cost: number; benefit: number };
       const cands = new Map<string, Cand>();
       const paths = failing.map((f) => ({ f, excess: f.cumulativeDropPercent - allowedOf(f), path: pathOf(f) }));
       for (const { path } of paths)
@@ -190,6 +209,20 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
           if (cands.has(seg.nodeId)) continue;
           const n = findInput(project, seg.nodeId);
           if (!n || n.cable.lengthM <= 0) continue;
+          if (seg.buswayRatingA) {
+            // Busway: lên 1 cấp dòng; chi phí quy đổi ≈ đồng thanh dẫn (~1,6 A/mm²) × 4 thanh
+            const cur = BUSWAY_CATALOG.find((b) => b.ratedA === seg.buswayRatingA);
+            const nxt = BUSWAY_CATALOG.find((b) => b.ratedA > seg.buswayRatingA!);
+            if (!cur || !nxt) continue;
+            cands.set(seg.nodeId, {
+              seg,
+              step: { sec: 0, runs: 1, buswayA: nxt.ratedA },
+              red: seg.segmentDropPercent * (1 - nxt.rCuMOhmM / cur.rCuMOhmM),
+              cost: ((nxt.ratedA - cur.ratedA) / 1.6) * n.cable.lengthM * 4,
+              benefit: 0,
+            });
+            continue;
+          }
           const step = nextCableStep(seg.selectedSectionMm2, seg.selectedRuns);
           if (!step) continue;
           const sOld = seg.selectedSectionMm2 * seg.selectedRuns;
@@ -224,6 +257,13 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
       for (const c of ranked) {
         if (taken.some((t) => isAncestor(t.seg.nodeId, c.seg.nodeId) || isAncestor(c.seg.nodeId, t.seg.nodeId))) continue;
         taken.push(c);
+        if (c.step.buswayA) {
+          const a = c.step.buswayA;
+          editNode(c.seg.nodeId, (x) => ({ ...x, cable: { ...x.cable, autoSelect: false, buswayRatingA: a } }), {
+            nodeId: c.seg.nodeId, code: c.seg.code, what: `Busway ${c.seg.buswayRatingA}A → ${a}A`, reason: 'VOLTAGE_DROP',
+          });
+          continue;
+        }
         editNode(c.seg.nodeId, (x) => withCableAtLeast(x, c.step.sec, c.step.runs), {
           nodeId: c.seg.nodeId,
           code: c.seg.code,
@@ -301,4 +341,35 @@ export function autoFixProject(input: Project, maxPasses = 60): AutoFixReport {
   }
   const systemChanges = changes.filter((c) => !c.nodeId);
   return { project, passes, before, after: countIssues(calc), changes, nodeChanges, systemChanges, remaining };
+}
+
+/** Đếm số lộ đang có "tiết diện tổng tối thiểu" lưu trong dự án */
+export function countMinCableSections(project: Project): number {
+  let n = 0;
+  const walk = (node: DistributionNode) => {
+    if (node.cable.minTotalSectionMm2) n++;
+    node.children.forEach(walk);
+  };
+  for (const s of ensureProjectSubstations(project)) for (const m of s.msbs) walk(m.rootMsb);
+  return n;
+}
+
+/**
+ * Xóa toàn bộ "tiết diện tổng tối thiểu" (do người dùng / Tự động khắc phục đặt trước đây)
+ * để phần mềm chọn lại cáp theo phương pháp tính hiện tại. Cáp chọn tay không bị ảnh hưởng.
+ */
+export function clearMinCableSections(project: Project): { project: Project; count: number } {
+  let count = 0;
+  const strip = (node: DistributionNode): DistributionNode => {
+    const children = node.children.map(strip);
+    if (!node.cable.minTotalSectionMm2) return children === node.children ? node : { ...node, children };
+    count++;
+    const { minTotalSectionMm2: _drop, ...cable } = node.cable;
+    return { ...node, cable, children };
+  };
+  const substations = ensureProjectSubstations(project).map((s) => ({
+    ...s,
+    msbs: s.msbs.map((m) => ({ ...m, rootMsb: strip(m.rootMsb) })),
+  }));
+  return { project: { ...project, substations }, count };
 }

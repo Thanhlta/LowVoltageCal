@@ -8,8 +8,8 @@ describe('assessGenProtection', () => {
   it('CB nhiệt-từ → cảnh báo, có nút đổi sang LSI với Isd ≤ Ik1min/In và nút PMG/AREP', () => {
     const r = assessGenProtection(base);
     expect(r.ok).toBe(false);
-    expect(r.maxIsdMultiple).toBe(3.6);
-    expect(r.action).toMatchObject({ kind: 'SET_GEN_BREAKER_LSI', valueNum: 3.6 });
+    expect(r.maxIsdMultiple).toBe(3.2); // 3,6 / 1,1 (dung sai ngưỡng cắt ±10%);
+    expect(r.action).toMatchObject({ kind: 'SET_GEN_BREAKER_LSI', valueNum: 3.2 });
     expect(r.secondaryAction?.kind).toBe('SET_GEN_EXCITATION_PMG');
   });
   it('LSI với Isd trong giới hạn → đạt', () => {
@@ -22,7 +22,7 @@ describe('assessGenProtection', () => {
   });
   it('PMG/AREP: giới hạn theo dòng duy trì 3×Ir', () => {
     const r = assessGenProtection({ ...base, ik1MinA: 1000, excitation: 'PMG_AREP' });
-    expect(r.maxIsdMultiple).toBe(3.3); // 3×180/160
+    expect(r.maxIsdMultiple).toBe(3.0); // 3×180/160 / 1,1
     expect(r.secondaryAction).toBeUndefined();
   });
   it('Ik1 min < 1.5×In → không gợi ý LSI, khuyên xử lý cáp / MPĐ', () => {
