@@ -1405,7 +1405,8 @@ function evaluateSegment(params: {
     ...(upsCalc && upsCalc.enabled ? [upsCalc.status] : []),
     ...(isSpare ? [] : [raceway.status]),
   ]);
-  const polesLabel = isSinglePhase ? '2P' : rcdDevice ? '4P' : '3P';
+  // ACB (tổng / lộ lớn) cắt cả trung tính 4P: chuyển nguồn MBA ↔ MPĐ, liên lạc thanh cái, TN-S nhiều điểm nối đất
+  const polesLabel = isSinglePhase ? '2P' : rcdDevice || selectedBreakerType === 'ACB' ? '4P' : '3P';
   const rcd = rcdDevice
     ? {
         device: rcdDevice,
@@ -2653,7 +2654,7 @@ function computeGeneratorForMsb(params: {
     unitBreakerInA,
     unitBreakerIcuKa,
     unitBreakerType,
-    unitBreakerLabel: `${unitBreakerType} 3P ${unitBreakerInA}A (${unitBreakerIcuKa}kA)`,
+    unitBreakerLabel: `${unitBreakerType} ${unitBreakerType === 'ACB' ? '4P' : '3P'} ${unitBreakerInA}A (${unitBreakerIcuKa}kA)`,
     unitBreakerModel: `${BREAKER_BRAND_SHORT[projectBreakerBrand]} ${unitBreakerModel}`,
     unitCableLabel,
     unitCable: unitCableAdapted,
@@ -2662,7 +2663,7 @@ function computeGeneratorForMsb(params: {
     syncBreakerIcuKa,
     syncBreakerType,
     syncCableLengthM: syncCableLen,
-    syncBreakerLabel: `${syncBreakerType} 3P ${syncBreakerInA}A (${syncBreakerIcuKa}kA)`,
+    syncBreakerLabel: `${syncBreakerType} ${syncBreakerType === 'ACB' ? '4P' : '3P'} ${syncBreakerInA}A (${syncBreakerIcuKa}kA)`,
     syncBreakerModel: `${BREAKER_BRAND_SHORT[projectBreakerBrand]} ${syncBreakerModel}`,
     syncCableLabel,
     syncCable: syncCableAdapted,

@@ -43,7 +43,8 @@ In   = cấp chuẩn nhỏ nhất ≥ max(6 A, Kat × I_lộ, In tối thiểu, 
 | MCCB | nhiệt – từ (TM) |
 | ACB | điện tử (ELEC) |
 
-- Số cực: lộ 1 pha luôn 2P (1P+N), kể cả RCBO; lộ 3 pha 3P, lộ 3 pha có RCD thì 4P.
+- Số cực: lộ 1 pha luôn 2P (1P+N), kể cả RCBO; lộ 3 pha MCB/MCCB 3P, lộ 3 pha có RCD thì 4P.
+- **ACB luôn 4P** (ACB tổng, ACB lộ, ACB máy phát, ACB tủ hòa, ACB liên lạc): cắt cả trung tính khi chuyển nguồn MBA ↔ MPĐ và khi liên lạc 2 thanh cái, tránh dòng trung tính chạy vòng qua nhiều điểm nối đất N–PE (TN-S). Các dòng ACB của mọi hãng trong phần mềm (MasterPact MTZ, AE-SW, Metasol/Susol, Emax 2, 3WA/3WL, NXA) đều có bản 4P.
 - Kiểu khởi động động cơ (DOL / sao – tam giác / biến tần / khởi động mềm) chỉ dùng để vẽ, không ảnh hưởng tính toán.
 
 ## 3. Khả năng cắt Icu

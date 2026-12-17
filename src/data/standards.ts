@@ -606,7 +606,8 @@ export function resolveEquipmentModel(
 
     case 'ABB': {
       if (type === 'ACB') {
-        return inA >= 2000 ? 'Emax 2 (E4.2 / E6.2)' : 'Emax 2 (E1.2 / E2.2)';
+        // Emax 2: E1.2 ≤ 1600A · E2.2 ≤ 2500A · E4.2 ≤ 4000A · E6.2 ≤ 6300A (đều có 3P / 4P)
+        return inA > 4000 ? 'Emax 2 E6.2' : inA > 2500 ? 'Emax 2 E4.2' : inA > 1600 ? 'Emax 2 E2.2' : 'Emax 2 (E1.2 / E2.2)';
       }
       if (type === 'MCCB') {
         if (inA > 630) return 'Tmax XT7';
