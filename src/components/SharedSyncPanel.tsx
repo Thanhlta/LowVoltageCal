@@ -275,7 +275,11 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                 <div
                   key={k}
                   className={`p-3 text-xs rounded border ${
-                    i.severity === 'FAIL' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-amber-50 border-amber-200 text-amber-800'
+                    i.severity === 'FAIL'
+                      ? 'bg-red-50 border-red-200 text-red-800'
+                      : i.severity === 'INFO'
+                        ? 'bg-slate-50 border-slate-200 text-slate-700'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
                   }`}
                 >
                   <div className="font-semibold">{i.message}</div>

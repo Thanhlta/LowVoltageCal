@@ -5,6 +5,7 @@ Mã nguồn: `src/engine/calculator.ts`, `src/engine/autoFix.ts`, `src/engine/fi
 ## 1. Mức độ và trạng thái
 
 - **Mức độ:** Lỗi (FAIL) > Cảnh báo (WARNING) > Đạt (PASS).
+- **Ghi chú (INFO, từ 18/12/2026):** trường hợp vẫn **nằm trong phạm vi cho phép** (gần giới hạn nhưng đạt, chọn dư công suất, chọn lọc chưa toàn phần ở lộ thường…). Hiện trong khung xám ở phần thuộc tính để tham khảo, **không tính là cảnh báo**, không đổi trạng thái lộ, không xuất trong thuyết minh PDF / Excel.
 - **Trạng thái một lộ** = mức nặng nhất trong các kiểm tra của lộ, kể cả UPS và máng / ống cáp.
 - **Trạng thái MSB** = mức nặng nhất của các lộ, thanh cái và máy phát.
 - **Trạng thái MBA** = mức nặng nhất của các kiểm tra MBA và các lộ.
@@ -22,11 +23,12 @@ Mã nguồn: `src/engine/calculator.ts`, `src/engine/autoFix.ts`, `src/engine/fi
 | Cáp | `CABLE_AMPACITY` | Lỗi | Iz < In | [04](04-chon-cap-va-sut-ap.md) |
 | | `THERMAL_SC` | Lỗi | S < S_min ổn định nhiệt | [06](06-bao-ve-va-chon-loc.md) |
 | | `VOLTAGE_DROP` | Lỗi | ΔU tích lũy > giới hạn | [04](04-chon-cap-va-sut-ap.md) |
-| | `VOLTAGE_DROP_NEAR` | Cảnh báo | ΔU tích lũy > 95% giới hạn | [04](04-chon-cap-va-sut-ap.md) |
-| | `CABLE_MIN_FLOOR_EXCESS` | Cảnh báo | Lộ cuối bị giữ ở "tiết diện tối thiểu" cũ, trong khi cáp nhỏ hơn vẫn đạt Iz, ổn định nhiệt, ΔU ≤ 95% giới hạn và Lmax. Tự động khắc phục bỏ mức tối thiểu đó | [04](04-chon-cap-va-sut-ap.md) |
+| | `VOLTAGE_DROP_NEAR` | Ghi chú | ΔU tích lũy > 95% giới hạn | [04](04-chon-cap-va-sut-ap.md) |
+| | `CABLE_MIN_FLOOR_EXCESS` | Ghi chú | Lộ cuối bị giữ ở "tiết diện tối thiểu" cũ, trong khi cáp nhỏ hơn vẫn đạt Iz, ổn định nhiệt, ΔU ≤ 95% giới hạn và Lmax. Tự động khắc phục bỏ mức tối thiểu đó | [04](04-chon-cap-va-sut-ap.md) |
 | | `BUSWAY_NOT_FIRE_RATED` | Cảnh báo | Lộ cấp tải PCCC / phải chạy khi cháy nhưng chọn busway thường. Chọn busway chống cháy (Fire Rated) hoặc để Tự động | [04](04-chon-cap-va-sut-ap.md) |
 | Bảo vệ | `MAG_TRIP` | Cảnh báo | Ik1 min < ngưỡng cắt từ | [06](06-bao-ve-va-chon-loc.md) |
-| | `SELECTIVITY` | Cảnh báo | tỷ số In < 1,6 | [06](06-bao-ve-va-chon-loc.md) |
+| | `SELECTIVITY` | Ghi chú (lộ thường) / Cảnh báo (lộ PCCC) | tỷ số In < 1,6 | [06](06-bao-ve-va-chon-loc.md) |
+| | `SELECTIVITY_PARTIAL` | Cảnh báo | lộ PCCC / phải chạy khi cháy chỉ đạt chọn lọc một phần | [06](06-bao-ve-va-chon-loc.md) |
 | | `FIRE_SHUNT_TRIP_ON_ESSENTIAL` | Cảnh báo | gắn shunt trip cho nhánh thiết yếu | [06](06-bao-ve-va-chon-loc.md) |
 | Phụ tải | `KDT_LEVEL` | Cảnh báo | tủ con lớn hơn tủ mẹ | [02](02-tinh-toan-phu-tai.md) |
 | | `PHASE_IMBALANCE` | Cảnh báo | lệch pha > 15% tại MSB | [02](02-tinh-toan-phu-tai.md) |
@@ -35,8 +37,9 @@ Mã nguồn: `src/engine/calculator.ts`, `src/engine/autoFix.ts`, `src/engine/fi
 | | `RACEWAY_TIGHT` | Cảnh báo | ống nhỏ hơn đường kính khuyến nghị | |
 | | `TRAY_OVERWIDTH` | Lỗi | cáp xếp 1 lớp rộng hơn máng | |
 | | `TRAY_FILL_OVER` | Lỗi | xếp nhiều lớp, lấp đầy > 50% | |
-| | `TRAY_HIGH_FILL` | Cảnh báo | lấp đầy > 85% (1 lớp) / 40% (nhiều lớp) | |
+| | `TRAY_HIGH_FILL` | Ghi chú | lấp đầy > 85% (1 lớp) / 40% (nhiều lớp) | |
 | Nguồn | `TR_*`, `COS_PHI_LOW`, `GEN_*`, `UPS_*`, `BUSBAR_*` | | | [07](07-mba-may-phat-tu-bu-ups-thanh-cai.md) |
+| | `TR_HIGH_LOAD` (MBA > 85%, chưa quá tải), `GEN_HIGH_LOAD`, `UPS_HIGH_LOAD`, `BUSBAR_HIGH_LOAD`, `TR_OVERSIZED`, `GEN_OVERSIZED` | Ghi chú | mang tải cao nhưng ≤ định mức, hoặc chọn dư công suất | [07](07-mba-may-phat-tu-bu-ups-thanh-cai.md) |
 
 **Cách tính máng / ống:**
 - **Hệ số lấp đầy dùng để chọn cỡ ống:** 45% (1 cáp), 31% (2 cáp), 40% (≥ 3 cáp).

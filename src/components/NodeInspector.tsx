@@ -185,6 +185,10 @@ export function NodeInspector({
             breaker: {
               ...n.breaker,
               autoSelect: false,
+              // CB đang tự chọn: giữ đúng cỡ hiện tại (valueNum2) khi chuyển sang chọn tay
+              ...(n.breaker.autoSelect && action.valueNum2
+                ? { manualInA: action.valueNum2, type: action.valueNum2 > 63 ? 'MCCB' : n.breaker.type }
+                : {}),
               manualIcuKa: action.valueNum!,
             },
           }));
@@ -204,6 +208,26 @@ export function NodeInspector({
           onUpdateNode(tid, (n) => ({
             ...n,
             breaker: { ...n.breaker, curve: 'ELEC', isdMultiple: isd },
+          }));
+        }
+        break;
+      case 'SET_BREAKER_ELEC':
+        // Bộ cắt điện tử LSI (chọn lọc theo thời gian); có valueNum → đổi luôn cỡ CB (chọn tay)
+        if (tid) {
+          const inA = action.valueNum;
+          const icu = action.valueNum2;
+          onUpdateNode(tid, (n) => ({
+            ...n,
+            breaker: inA
+              ? {
+                  ...n.breaker,
+                  autoSelect: false,
+                  type: inA >= 800 ? 'ACB' : 'MCCB',
+                  curve: 'ELEC',
+                  manualInA: inA,
+                  manualIcuKa: Math.max(icu ?? n.breaker.manualIcuKa ?? 25, inA >= 800 ? 50 : 25),
+                }
+              : { ...n.breaker, curve: 'ELEC' },
           }));
         }
         break;
@@ -513,29 +537,40 @@ export function NodeInspector({
     ctx: { substationId?: string; msbId?: string; nodeId?: string }
   ) => {
     if (issues.length === 0) return null;
+    // Lỗi → cảnh báo → ghi chú (INFO: trong phạm vi cho phép, chỉ để tham khảo)
+    const rank = { FAIL: 0, WARNING: 1, INFO: 2, PASS: 3 } as const;
+    const sorted = [...issues].sort((a, b) => rank[a.severity] - rank[b.severity]);
     return (
       <div className="space-y-2">
-        {issues.map((issue, idx) => {
+        {sorted.map((issue, idx) => {
           const isFail = issue.severity === 'FAIL';
+          const isInfo = issue.severity === 'INFO';
           return (
             <div
               key={`${issue.code}-${idx}`}
               className={`px-3 py-2 text-xs rounded border space-y-1.5 ${
                 isFail
                   ? 'bg-rose-50 border-rose-200 text-rose-900'
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
+                  : isInfo
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
               }`}
             >
-              <div className="font-medium leading-snug">{issue.message}</div>
+              <div className="font-medium leading-snug">
+                {isInfo && <span className="font-semibold text-slate-500">Ghi chú · </span>}
+                {issue.message}
+              </div>
               {issue.recommendation && (
                 <div
                   className={`text-[11px] leading-relaxed pt-1 border-t ${
                     isFail
                       ? 'border-rose-200/80 text-rose-800'
-                      : 'border-amber-200/80 text-amber-800'
+                      : isInfo
+                        ? 'border-slate-200 text-slate-600'
+                        : 'border-amber-200/80 text-amber-800'
                   }`}
                 >
-                  <span className="font-semibold">Khuyến nghị điều chỉnh: </span>
+                  <span className="font-semibold">{isInfo ? 'Gợi ý: ' : 'Khuyến nghị điều chỉnh: '}</span>
                   {issue.recommendation}
                 </div>
               )}
@@ -548,7 +583,9 @@ export function NodeInspector({
                       className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
                         isFail
                           ? 'bg-white border-rose-300 text-rose-800 hover:bg-rose-100'
-                          : 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
+                          : isInfo
+                            ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                            : 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
                       }`}
                     >
                       {issue.action.label}

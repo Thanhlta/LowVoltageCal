@@ -49,7 +49,7 @@ exports[`calculateSystem — baseline các dự án mẫu > Cao ốc Văn phòng
       "ik3": 11.26,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 250.3,
@@ -65,7 +65,7 @@ exports[`calculateSystem — baseline các dự án mẫu > Cao ốc Văn phòng
       "ik3": 10.87,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 103.5,
@@ -161,7 +161,7 @@ exports[`calculateSystem — baseline các dự án mẫu > Cao ốc Văn phòng
       "ik3": 12.59,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
   ],
   "overall": "WARNING",
@@ -231,7 +231,7 @@ exports[`calculateSystem — baseline các dự án mẫu > KCN Đa trạm TPL (
       "ik3": 14.21,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 203.2,
@@ -263,7 +263,7 @@ exports[`calculateSystem — baseline các dự án mẫu > KCN Đa trạm TPL (
       "ik3": 10.14,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 165.9,
@@ -279,7 +279,7 @@ exports[`calculateSystem — baseline các dự án mẫu > KCN Đa trạm TPL (
       "ik3": 14.74,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 214.3,
@@ -295,7 +295,7 @@ exports[`calculateSystem — baseline các dự án mẫu > KCN Đa trạm TPL (
       "ik3": 11.88,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 101.5,
@@ -455,7 +455,7 @@ exports[`calculateSystem — baseline các dự án mẫu > KCN Đa trạm TPL (
       "ik3": 5.6,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 43.5,
@@ -689,7 +689,7 @@ exports[`calculateSystem — baseline các dự án mẫu > Nhà máy Cơ khí C
       "ik3": 10.26,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 61.1,
@@ -737,7 +737,7 @@ exports[`calculateSystem — baseline các dự án mẫu > Nhà máy Cơ khí C
       "ik3": 2.15,
       "issues": "SELECTIVITY",
       "sel": "NONE",
-      "status": "WARNING",
+      "status": "PASS",
     },
     {
       "Ib": 31.4,

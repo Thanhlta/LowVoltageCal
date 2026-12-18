@@ -558,6 +558,8 @@ export interface CheckIssueAction {
     | 'SET_BREAKER_AUTO'
     | 'SET_BREAKER_CURVE_B'
     | 'SET_BREAKER_ISD'
+    /** CB dùng bộ cắt điện tử (LSI); valueNum = In mới (chọn tay), valueNum2 = Icu giữ nguyên */
+    | 'SET_BREAKER_ELEC'
     | 'SET_CABLE_AUTO'
     | 'SET_CABLE_SECTION'
     | 'CLEAR_MIN_SECTION'
@@ -585,9 +587,15 @@ export interface CheckIssueAction {
   targetNodeId?: string;
 }
 
+/**
+ * Mức của một mục kiểm tra. INFO = ghi chú: vẫn nằm trong phạm vi cho phép (gần giới hạn, chọn dư,
+ * chọn lọc một phần ở lộ thường…) — hiển thị để tham khảo, KHÔNG tính là cảnh báo, không đổi trạng thái lộ.
+ */
+export type IssueSeverity = CheckStatus | 'INFO';
+
 export interface CheckIssue {
   code: string;
-  severity: CheckStatus;
+  severity: IssueSeverity;
   message: string;
   recommendation?: string;
   action?: CheckIssueAction;
@@ -694,6 +702,8 @@ export interface CalculatedNodeResult {
   breakerBrand: BreakerBrand;
   breakerBrandLabel: string;
   equipmentSeries: string;
+  /** Kết quả tra bảng chọn lọc của hãng (null = không có số liệu, dùng ước tính) */
+  selectivityVendor?: import('../engine/vendorSelectivity').VendorSelectivity | null;
   /** Sụt áp trên đoạn cáp (%) và tích lũy từ MBA (%) */
   segmentDropPercent: number;
   cumulativeDropPercent: number;

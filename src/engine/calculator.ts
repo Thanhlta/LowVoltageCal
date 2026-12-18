@@ -32,6 +32,7 @@ import {
 import { selectSpd } from './spd';
 import { starterOf } from '../utils/motorStarter';
 import { mccbLetThroughI2t } from '../data/letThrough';
+import { lookupVendorSelectivity, vendorKeyLabel, type VendorSelectivity } from './vendorSelectivity';
 import { OPERATING_MODES, branchActiveIn, computeLoadActivity, computeLoadRoles, loadActiveIn } from './operatingModes';
 import {
   BreakerBrand,
@@ -119,7 +120,8 @@ export function getNodeSafetyFactor(node: DistributionNode, settings?: KatSettin
   return getProjectDefaultKat(node, settings);
 }
 
-function worstStatus(statuses: CheckStatus[]): CheckStatus {
+/** Trạng thái tổng hợp; mục INFO (ghi chú, trong phạm vi cho phép) không tính */
+function worstStatus(statuses: (CheckStatus | 'INFO')[]): CheckStatus {
   if (statuses.includes('FAIL')) return 'FAIL';
   if (statuses.includes('WARNING')) return 'WARNING';
   return 'PASS';
@@ -278,6 +280,7 @@ export function markFireResistantCables(
       const fr = branchActiveIn(ch, 'FIRE', activity);
       if (res) {
         delete res.fireResistantCable;
+        if (fr && !res.isSpare) markSafetySelectivity(res, nodesById);
         if (fr && res.cableLabel && !res.isSpare && res.buswayRatingA) {
           const mode = ch.cable?.buswayFireRated ?? 'AUTO';
           if (mode === 'OFF') {
@@ -310,6 +313,133 @@ export function markFireResistantCables(
     }
   };
   visit(rootMsb);
+}
+
+/**
+ * Phương án đạt chọn lọc toàn phần cho lộ PCCC, xếp theo chi phí tăng dần:
+ *  1. (Có bảng hãng) tăng cỡ CB cấp trên cùng loại tới cỡ nhỏ nhất mà bảng hãng cho T hoặc Is ≥ Ik3 tại tủ.
+ *  2. (Có bảng hãng) CB cấp trên cùng cỡ dùng bộ cắt MicroLogic (NSX100–250), hoặc đổi EasyPact CVS → ComPacT NSX.
+ *  3. (Không có bảng) ước tính: CB nhiệt-từ đủ lớn để ngưỡng cắt từ ≥ Ik3 (≤ 2,5 × cỡ cần cho tỷ số 1,6).
+ *  4. Cuối cùng: CB cấp trên bộ cắt điện tử LSI có trễ ngắn hạn (chi phí cao nhất).
+ * Không phương án nào được "Tự động khắc phục" tự áp dụng — người thiết kế chọn.
+ */
+function safetySelectivityFix(
+  res: CalculatedNodeResult,
+  up: CalculatedNodeResult | undefined
+): { text: string; action?: CheckIssueAction; secondaryAction?: CheckIssueAction } {
+  const vendorNote = 'Hoặc giữ nguyên nếu bảng chọn lọc của hãng xác nhận chọn lọc toàn phần cho cặp CB này.';
+  if (!up) return { text: `Dùng CB cấp trên điện tử (LSI) / ACB có trễ ngắn hạn. ${vendorNote}` };
+  const inDown = res.selectedBreakerInA;
+  const inUp = up.selectedBreakerInA;
+  const ikBusKa = up.ik3MaxKa;
+  const needIn = pickStandardBreakerIn(inDown * 1.6);
+  const upName = `CB cấp trên (lộ ${up.code}, ${up.selectedBreakerType} ${inUp}A)`;
+  const brand = res.breakerBrand;
+  const ok = (v: VendorSelectivity | null) => !!v && (v.limit === 'T' || (v.limit > 0 && ikBusKa <= v.limit));
+  const show = (v: VendorSelectivity) =>
+    `bảng Schneider ${v.page}: ${v.limit === 'T' ? 'T' : `Is ${v.limit}kA ≥ Ik3 ${ikBusKa.toFixed(1)}kA`}`;
+  const dn = { series: res.equipmentSeries.split(' + ')[0], curve: res.selectedBreakerCurve, inA: inDown };
+  const opts: { text: string; action?: CheckIssueAction }[] = [];
+
+  // 1. Tăng cỡ CB cấp trên cùng loại, theo bảng hãng
+  const upCurve: BreakerCurve = up.selectedBreakerCurve === 'ELEC' ? 'ELEC' : up.selectedBreakerType === 'MCB' ? up.selectedBreakerCurve : 'TM';
+  const capIn = 2.5 * Math.max(needIn, inUp);
+  for (const a of BREAKER_RATINGS_A) {
+    if (a <= inUp || a > capIn || a >= 800) continue;
+    const type: BreakerType = up.selectedBreakerType === 'MCB' && a <= 63 ? 'MCB' : 'MCCB';
+    const series = resolveEquipmentModel(brand, type, a, up.selectedBreakerIcuKa);
+    const v = lookupVendorSelectivity(brand, { series, curve: type === 'MCB' ? upCurve : upCurve === 'ELEC' ? 'ELEC' : 'TM', inA: a }, dn);
+    if (ok(v)) {
+      opts.push({
+        text: `nâng ${upName} lên ${a}A (${show(v!)}); kiểm tra cáp cấp tủ ${up.code} có Iz ≥ ${a}A`,
+        action: { label: `${up.code}: CB ${a}A`, kind: 'SET_BREAKER_IN', valueNum: a, targetNodeId: up.nodeId },
+      });
+      break;
+    }
+  }
+  // 2a. Cùng cỡ, bộ cắt MicroLogic (ComPacT NSX100–250 đang TM-D)
+  const upSeries = up.equipmentSeries.split(' + ')[0];
+  if (upSeries === 'ComPacT NSX100–250' && up.selectedBreakerCurve !== 'ELEC') {
+    const v = lookupVendorSelectivity(brand, { series: upSeries, curve: 'ELEC', inA: inUp }, dn);
+    if (ok(v))
+      opts.push({
+        text: `giữ cỡ ${inUp}A, đổi ${upName} sang bộ cắt MicroLogic (${show(v!)}) — không đổi cáp`,
+        action: { label: `${up.code}: MicroLogic`, kind: 'SET_BREAKER_ELEC', targetNodeId: up.nodeId },
+      });
+  }
+  // 2b. EasyPact CVS (không có bảng chọn lọc trong LVPED318033EN) → ComPacT NSX cùng cỡ (Icu ≥ 36 kA)
+  if (upSeries === 'EasyPact CVS100–250') {
+    const v = lookupVendorSelectivity(brand, { series: 'ComPacT NSX100–250', curve: upCurve, inA: inUp }, dn);
+    if (ok(v))
+      opts.push({
+        text: `giữ cỡ ${inUp}A, đổi ${upName} từ EasyPact CVS sang ComPacT NSX (Icu ≥ 36kA; ${show(v!)})`,
+        action: { label: `${up.code}: ComPacT NSX`, kind: 'SET_BREAKER_ICU', valueNum: 36, valueNum2: inUp, targetNodeId: up.nodeId },
+      });
+  }
+  const anyVendor = !!res.selectivityVendor;
+  // 3. Ước tính nhiệt-từ (khi không có bảng hãng)
+  if (!anyVendor) {
+    const tmMult = (a: number) => (a > 63 ? magTripMultiplier('TM', 'MCCB', 'min') : magTripMultiplier('C', 'MCB', 'min'));
+    const tmIn = BREAKER_RATINGS_A.find((a) => a >= Math.max(needIn, inUp) && a * tmMult(a) >= ikBusKa * 1000);
+    if (tmIn && tmIn > inUp && tmIn <= capIn)
+      opts.push({
+        text: `CB nhiệt-từ cấp trên ${tmIn}A (ước tính Is ≈ ${((tmIn * tmMult(tmIn)) / 1000).toFixed(1)}kA ≥ Ik3 ${ikBusKa.toFixed(1)}kA tại tủ); kiểm tra cáp cấp tủ Iz ≥ ${tmIn}A`,
+        action: { label: `${up.code}: CB ${tmIn}A`, kind: 'SET_BREAKER_IN', valueNum: tmIn, targetNodeId: up.nodeId },
+      });
+  }
+  // Không có cách rẻ bằng đổi CB: bỏ cấp trung gian (cỡ CB lộ gần bằng CB cấp tủ, hoặc tủ nhỏ)
+  if (!opts.length && up.parentId)
+    opts.push({
+      text: `cấp trực tiếp lộ ${res.code} từ tủ phía trên ${up.code} (thanh cái / phân đoạn PCCC), bỏ CB cấp tủ trung gian — chọn lọc khi đó xét với CB cấp tủ lớn hơn`,
+    });
+  // 4. Bộ cắt điện tử LSI — chi phí cao nhất, để cuối
+  const elecIn = pickStandardBreakerIn(Math.max(needIn, inUp, 16));
+  const frame = elecIn >= 800 ? 'ACB' : elecIn < MIN_ELECTRONIC_MCCB_A ? 'MCCB khung 100AF' : 'MCCB';
+  opts.push({
+    text: `${upName} dùng ${frame} bộ cắt điện tử LSI, Ir = ${elecIn}A, đặt tsd cấp trên lớn hơn cấp dưới ≥ 1 bậc${elecIn === inUp ? '' : `; kiểm tra cáp cấp tủ Iz ≥ ${elecIn}A`} (chi phí cao nhất)`,
+    action: {
+      label: `${up.code}: CB điện tử ${elecIn}A`,
+      kind: 'SET_BREAKER_ELEC',
+      valueNum: elecIn,
+      valueNum2: up.selectedBreakerIcuKa,
+      targetNodeId: up.nodeId,
+    },
+  });
+  const text = opts.map((o, i) => `Phương án ${i + 1}: ${o.text}.`).join(' ');
+  const tail = anyVendor
+    ? `Hiện tại: ${res.selectivityLabel}.`
+    : vendorNote;
+  const acts = opts.map((o) => o.action).filter((a): a is CheckIssueAction => !!a);
+  return { text: `${text} ${tail}`, action: acts[0], secondaryAction: acts[1] };
+}
+
+/**
+ * Mạch PCCC / an toàn (phải chạy khi cháy): sự cố ở một mạch không được làm mất mạch an toàn khác
+ * (IEC 60364-5-56 §560.7) → chọn lọc phải toàn phần. Lộ thường chỉ ghi chú (INFO).
+ */
+function markSafetySelectivity(res: CalculatedNodeResult, nodesById: Record<string, CalculatedNodeResult>): void {
+  if (res.selectivityStatus !== 'NONE' && res.selectivityStatus !== 'PARTIAL') return;
+  const note = 'Mạch PCCC / an toàn: cần chọn lọc toàn phần (IEC 60364-5-56 §560.7, QCVN 06:2022) để sự cố ở mạch này không làm mất nguồn các mạch PCCC khác.';
+  const fix = safetySelectivityFix(res, res.parentId ? nodesById[res.parentId] : undefined);
+  const sel = res.issues.find((i) => i.code === 'SELECTIVITY');
+  if (sel) {
+    if (sel.severity === 'WARNING') return;
+    sel.severity = 'WARNING';
+    sel.message = sel.message.replace(/ Lộ thường:.*$/, '');
+    sel.recommendation = `${note} ${fix.text}`;
+    sel.action = fix.action ?? sel.action;
+    sel.secondaryAction = fix.secondaryAction ?? sel.secondaryAction;
+  } else if (!res.issues.some((i) => i.code === 'SELECTIVITY_PARTIAL')) {
+    res.issues.push({
+      code: 'SELECTIVITY_PARTIAL',
+      severity: 'WARNING',
+      message: `Chỉ đạt chọn lọc một phần với CB cấp trên (${res.selectivityLabel}).`,
+      recommendation: `${note} ${fix.text}`,
+      action: fix.action,
+      secondaryAction: fix.secondaryAction,
+    });
+  }
+  if (res.status === 'PASS') res.status = 'WARNING';
 }
 
 /**
@@ -562,6 +692,8 @@ function evaluateSegment(params: {
   upstreamBreakerInA: number | null;
   upstreamBreakerType: BreakerType | null;
   upstreamBreakerCurve: BreakerCurve | null;
+  /** Dòng sản phẩm CB cấp trên (resolveEquipmentModel) — để tra bảng chọn lọc của hãng */
+  upstreamEquipmentSeries?: string;
   /** In tối thiểu của CB (vd. CB tổng MBA → MSB ≥ In MBA) */
   minBreakerInA?: number;
   /** In tối đa hợp lý của CB cấp trên (CB tổng MBA ≈ 1.25 × In MBA) — không gợi ý nâng vượt mức này */
@@ -606,6 +738,7 @@ function evaluateSegment(params: {
     upstreamBreakerInA,
     upstreamBreakerType,
     upstreamBreakerCurve,
+    upstreamEquipmentSeries,
     minBreakerInA,
     upstreamMaxBreakerInA,
     voltageLineV,
@@ -1165,7 +1298,7 @@ function evaluateSegment(params: {
     const nextRow = CABLE_TABLE.find((r) => r.sectionMm2 > chosen.sectionMm2);
     issues.push({
       code: 'VOLTAGE_DROP_NEAR',
-      severity: 'WARNING',
+      severity: 'INFO',
       message: `Sụt áp tích lũy ${cumulativeDropPercent.toFixed(2)}% tiệm cận giới hạn ${allowedDropPercent}%.`,
       recommendation: nextRow
         ? `Nếu tuyến thực tế dài hơn hoặc dự kiến tăng tải, nên tăng 1 cấp tiết diện lên ${formatCableLabel(cable, nextRow.sectionMm2, chosen.runs, isSinglePhase, category, params.noNeutral)} để dư biên độ sụt áp.`
@@ -1220,7 +1353,7 @@ function evaluateSegment(params: {
     const frLabel = `${fr.runs > 1 ? `${fr.runs}×` : ''}${fr.sectionMm2}mm²`;
     issues.push({
       code: 'CABLE_MIN_FLOOR_EXCESS',
-      severity: 'WARNING',
+      severity: 'INFO',
       message: `Cáp đang bị giữ ở tiết diện tối thiểu ${cable.minTotalSectionMm2}mm² (đặt trước đây, vd do "Tự động khắc phục"); với sụt áp hiện tại chỉ cần ${frLabel}.`,
       recommendation: `Bỏ tiết diện tối thiểu để chọn lại cáp ${frLabel} (vẫn đạt Iz, ổn định nhiệt và sụt áp tích lũy ≤ ${allowedDropPercent}%).`,
       action: { label: `Bỏ tối thiểu → ${frLabel}`, kind: 'CLEAR_MIN_SECTION' },
@@ -1289,7 +1422,20 @@ function evaluateSegment(params: {
     });
   }
 
+  const effectiveBrand: BreakerBrand =
+    breaker.brand && breaker.brand !== 'PROJECT_DEFAULT'
+      ? breaker.brand
+      : projectBreakerBrand;
+  const breakerBrandLabel = BREAKER_BRAND_SHORT[effectiveBrand];
+  const equipmentSeries = resolveEquipmentModel(
+    effectiveBrand,
+    selectedBreakerType,
+    selectedBreakerInA,
+    selectedBreakerIcuKa
+  );
+
   // Phối hợp chọn lọc (Selectivity)
+  let selectivityVendor: VendorSelectivity | null = null;
   let selectivityStatus: 'FULL' | 'PARTIAL' | 'NONE' | 'ROOT' = 'ROOT';
   let selectivityLabel = 'Thiết bị tổng đầu nguồn';
   if (upstreamBreakerInA !== null && upstreamBreakerType !== null) {
@@ -1304,7 +1450,44 @@ function evaluateSegment(params: {
     const isTimeSelective = upstreamBreakerType === 'ACB' || upCurve === 'ELEC';
     const isKa = (upstreamBreakerInA * magTripMultiplier(upCurve, upstreamBreakerType, 'min')) / 1000;
     const faultAtBranchKa = upstreamIk3Ka;
-    if (ratio >= 1.6 && (isTimeSelective || faultAtBranchKa <= isKa)) {
+    // Ưu tiên bảng chọn lọc của hãng (cùng dòng sản phẩm đã đề xuất cho CB trên & CB dưới)
+    const vendor = upstreamEquipmentSeries
+      ? lookupVendorSelectivity(
+          effectiveBrand,
+          { series: upstreamEquipmentSeries, curve: upCurve, inA: upstreamBreakerInA },
+          {
+            // lộ có RCBO: tra hàng iC60 RCBO của bảng hãng
+            series: rcdDevice === 'RCBO' ? resolveRcdModel(effectiveBrand, 'RCBO') : equipmentSeries,
+            curve: selectedBreakerCurve,
+            inA: selectedBreakerInA,
+          }
+        )
+      : null;
+    selectivityVendor = vendor;
+    const vRef = vendor
+      ? `bảng Schneider ${vendor.page}: ${vendorKeyLabel(vendor.upKey)} / ${vendorKeyLabel(vendor.dnKey)}`
+      : '';
+    if (vendor && (vendor.limit === 'T' || (vendor.limit > 0 && faultAtBranchKa <= vendor.limit))) {
+      selectivityStatus = 'FULL';
+      selectivityLabel =
+        vendor.limit === 'T'
+          ? `Chọn lọc toàn phần (${vRef} = T)`
+          : `Chọn lọc toàn phần (Ik ${faultAtBranchKa.toFixed(1)}kA ≤ Is ${vendor.limit}kA, ${vRef})`;
+    } else if (vendor && vendor.limit !== 'T' && vendor.limit > 0) {
+      selectivityStatus = 'PARTIAL';
+      selectivityLabel = `Chọn lọc một phần (đến Is ${vendor.limit}kA < Ik ${faultAtBranchKa.toFixed(1)}kA, ${vRef})`;
+    } else if (vendor) {
+      // Ô trống trong bảng hãng = không chọn lọc
+      selectivityStatus = 'NONE';
+      selectivityLabel = `Không chọn lọc (${vRef})`;
+      issues.push({
+        code: 'SELECTIVITY',
+        severity: 'INFO',
+        message: `Không chọn lọc với CB cấp trên theo ${vRef}. Lộ thường: chỉ ảnh hưởng liên tục cấp điện, không ảnh hưởng an toàn.`,
+        recommendation: `Nâng CB cấp trên hoặc dùng CB cấp trên loại điện tử (MicroLogic) — tra lại bảng ${vendor.page} của hãng.`,
+        action: parentId ? { label: 'Mở tủ cấp trên', kind: 'SELECT_NODE', targetNodeId: parentId } : undefined,
+      });
+    } else if (ratio >= 1.6 && (isTimeSelective || faultAtBranchKa <= isKa)) {
       selectivityStatus = 'FULL';
       selectivityLabel = isTimeSelective
         ? `Chọn lọc toàn phần (thời gian, ${ratio.toFixed(1)}×)`
@@ -1319,9 +1502,22 @@ function evaluateSegment(params: {
       const canLowerBranch =
         minCbForLoad < selectedBreakerInA && upstreamBreakerInA / minCbForLoad >= 1.6;
       const minUpPartial = pickStandardBreakerIn(selectedBreakerInA * 1.6);
-      const minUpFull = pickStandardBreakerIn(
-        Math.max(selectedBreakerInA * 1.6, (faultAtBranchKa * 1000) / magTripMultiplier(upCurve, upstreamBreakerType, 'min'))
-      );
+      // Cỡ CB trên (nhiệt-từ) để chọn lọc toàn phần theo dòng: bội số cắt từ tối thiểu theo loại CB ở CỠ MỚI
+      // (≤ 63 A MCB giữ đường cong hiện tại, > 63 A MCCB nhiệt-từ 8×). Cỡ ≥ 100 A có thể dùng MCCB điện tử
+      // (chọn lọc theo thời gian) thay cho việc nâng cỡ quá lớn.
+      const mcbCurve: BreakerCurve = upCurve === 'B' || upCurve === 'D' ? upCurve : 'C';
+      const tmMultMin = (a: number) =>
+        a > 63 ? magTripMultiplier('TM', 'MCCB', 'min') : magTripMultiplier(mcbCurve, 'MCB', 'min');
+      const minUpFull =
+        BREAKER_RATINGS_A.find((a) => a >= selectedBreakerInA * 1.6 && a * tmMultMin(a) >= faultAtBranchKa * 1000) ??
+        BREAKER_RATINGS_A[BREAKER_RATINGS_A.length - 1];
+      const minUpElec = pickStandardBreakerIn(Math.max(selectedBreakerInA * 1.6, MIN_ELECTRONIC_MCCB_A));
+      /** Chỉ gợi ý nâng cỡ để chọn lọc toàn phần khi không vượt quá 2,5 × cỡ đạt chọn lọc một phần */
+      const fullReasonable = minUpFull <= 2.5 * minUpPartial;
+      const fullText =
+        (fullReasonable ? `; ≥ ${minUpFull}A nhiệt-từ để chọn lọc toàn phần` : '') +
+        `; hoặc MCCB điện tử (LSI) / ACB ≥ ${minUpElec}A để chọn lọc toàn phần theo thời gian` +
+        '. Giới hạn chọn lọc thực tế của CB hạn dòng thường cao hơn ước tính — tra bảng chọn lọc của hãng trước khi nâng cỡ.';
       const ratioPartial = (minUpPartial / Math.max(1, selectedBreakerInA)).toFixed(1);
       // CB cấp trên là CB tổng MBA: không gợi ý nâng vượt ≈ 1.25 × In MBA (MBA mất bảo vệ quá tải, cáp tổng phình to)
       const upCapped = upstreamMaxBreakerInA !== undefined && minUpPartial > upstreamMaxBreakerInA;
@@ -1333,13 +1529,13 @@ function evaluateSegment(params: {
             : '') +
           `Dùng ACB/MCCB điện tử (LSI) cho cả hai cấp: chỉnh Ir nhánh sát Ib (Ir ≥ ${ib.toFixed(0)}A), Ir tổng theo In MBA, và đặt thời gian trễ ngắn hạn tsd cấp trên lớn hơn cấp dưới ít nhất 1 bậc để chọn lọc theo thời gian ở vùng ngắn mạch. Nếu Ib nhánh gần bằng tủ tổng, kiểm tra Kdt có đặt sai cấp (Kdt nên đặt ở tủ con).`
         : canLowerBranch
-          ? `Hạ CB nhánh xuống ${minCbForLoad}A (phù hợp với Ib=${ib.toFixed(1)}A, tỷ số ${(upstreamBreakerInA / minCbForLoad).toFixed(1)}×); hoặc nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (${ratioPartial}×) / ≥ ${minUpFull}A để đạt chọn lọc.`
-          : `Nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (đạt chọn lọc một phần ${ratioPartial}×) hoặc ≥ ${minUpFull}A / dùng MCCB điện tử (LSI) – ACB để chọn lọc toàn phần; lưu ý kiểm tra Iz cáp cấp trên ≥ In mới.`;
+          ? `Hạ CB nhánh xuống ${minCbForLoad}A (phù hợp với Ib=${ib.toFixed(1)}A, tỷ số ${(upstreamBreakerInA / minCbForLoad).toFixed(1)}×); hoặc nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (tỷ số ${ratioPartial}× ≥ 1,6: chọn lọc một phần)${fullText}`
+          : `Nâng CB cấp trên từ ${upstreamBreakerInA}A lên ≥ ${minUpPartial}A (tỷ số In ${ratioPartial}× ≥ 1,6: chọn lọc một phần)${fullText} Kiểm tra Iz cáp cấp trên ≥ In mới.`;
 
       issues.push({
         code: 'SELECTIVITY',
-        severity: 'WARNING',
-        message: `Chưa đạt chọn lọc bảo vệ với CB cấp trên (${upstreamBreakerInA}A vs ${selectedBreakerInA}A).`,
+        severity: 'INFO',
+        message: `Chưa đạt chọn lọc với CB cấp trên (${upstreamBreakerInA}A / ${selectedBreakerInA}A = ${ratio.toFixed(2)}× < 1,6). Lộ thường: chỉ ảnh hưởng liên tục cấp điện, không ảnh hưởng an toàn.`,
         recommendation: recText,
         action: parentId && !upCapped
           ? {
@@ -1370,17 +1566,6 @@ function evaluateSegment(params: {
     }
   }
 
-  const effectiveBrand: BreakerBrand =
-    breaker.brand && breaker.brand !== 'PROJECT_DEFAULT'
-      ? breaker.brand
-      : projectBreakerBrand;
-  const breakerBrandLabel = BREAKER_BRAND_SHORT[effectiveBrand];
-  const equipmentSeries = resolveEquipmentModel(
-    effectiveBrand,
-    selectedBreakerType,
-    selectedBreakerInA,
-    selectedBreakerIcuKa
-  );
 
   if (isBusway && busway) {
     const nextBw = BUSWAY_CATALOG.find((b) => b.ratedA > busway!.ratedA);
@@ -1520,6 +1705,7 @@ function evaluateSegment(params: {
     maxProtectedLengthM,
     selectivityStatus,
     selectivityLabel,
+    selectivityVendor,
     breakerBrand: effectiveBrand,
     breakerBrandLabel,
     equipmentSeries: rcd ? (rcd.device === 'RCBO' ? rcd.model : `${equipmentSeries} + ${rcd.model}`) : equipmentSeries,
@@ -1778,7 +1964,7 @@ function computeRacewayForCable(params: {
   } else if ((singleLayer && fillPercent > 85) || (!singleLayer && fillPercent > 40)) {
     issues.push({
       code: 'TRAY_HIGH_FILL',
-      severity: 'WARNING',
+      severity: 'INFO',
       message: `${nodeCode}: Thang cáp ${widthMm}×${heightMm}mm mang tải ${fillPercent}%, ít dự phòng mở rộng.`,
       recommendation: `Cân nhắc chọn thang cáp ${recommendedWidth}×${recHeightMm}mm để giữ tối thiểu ${sparePercent}% không gian dự phòng theo TCVN 9207.`,
       action: {
@@ -1952,7 +2138,7 @@ function computeUpsForNode(params: {
       const nextUpsKva = UPS_RATINGS_KVA.find((k) => k > unitKva) || unitKva;
       upsIssues.push({
         code: 'UPS_HIGH_LOAD',
-        severity: 'WARNING',
+        severity: 'INFO',
         message: `UPS mang tải cao (${loadingPercent.toFixed(1)}% > 85%), thiếu biên độ dự phòng mở rộng (khuyến nghị ≤ 80%).`,
         recommendation: `Nên nâng lên cấp ${nextUpsKva}kVA/bộ để duy trì mức tải ≤ 80% và đảm bảo tuổi thọ module chỉnh lưu/nghịch lưu.`,
         action:
@@ -2623,7 +2809,7 @@ function computeGeneratorForMsb(params: {
       const nextGenKva = GENERATOR_RATINGS_KVA.find((k) => k > chosenUnitKva) || chosenUnitKva;
       genIssues.push({
         code: 'GEN_HIGH_LOAD',
-        severity: 'WARNING',
+        severity: 'INFO',
         message: `Máy phát mang tải cao (${genLoadingPercent.toFixed(1)}%), ít dự phòng dòng khởi động động cơ/bơm PCCC.`,
         recommendation: `Nên giữ hệ số mang tải MPĐ ≤ 80% khi chạy liên tục; cân nhắc nâng lên cấp ${nextGenKva}kVA nếu có động cơ lớn khởi động trực tiếp (DOL).`,
         action:
@@ -2635,7 +2821,7 @@ function computeGeneratorForMsb(params: {
       // Tối ưu kinh tế: MPĐ dư công suất → vốn đầu tư lớn, chạy non tải gây đóng muội (wet stacking)
       genIssues.push({
         code: 'GEN_OVERSIZED',
-        severity: 'WARNING',
+        severity: 'INFO',
         message: `MPĐ ${chosenUnitKva}kVA/tổ chỉ mang tải ${genLoadingPercent.toFixed(1)}% — chọn dư công suất.`,
         recommendation: `Cỡ kinh tế: ${recommendedUnitKva}kVA/tổ. MPĐ diesel chạy dưới 30–50% tải lâu dài dễ đóng muội, tốn nhiên liệu trên kWh.`,
         action: { label: `Tự chọn MPĐ ${recommendedUnitKva}kVA`, kind: 'SET_GENERATOR_AUTO' },
@@ -3054,6 +3240,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
             upstreamBreakerInA: parentResult.selectedBreakerInA,
             upstreamBreakerType: parentResult.selectedBreakerType,
             upstreamBreakerCurve: parentResult.selectedBreakerCurve,
+            upstreamEquipmentSeries: parentResult.equipmentSeries.split(' + ')[0],
             upstreamMaxBreakerInA: parent === rootMsb && isSingleMsb ? mainCbCapA : undefined,
             voltageLineV: uLine,
             voltagePhaseV: uPhase,
@@ -3288,7 +3475,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
           chosenBusSpec;
         busbarIssues.push({
           code: 'BUSBAR_HIGH_LOAD',
-          severity: 'WARNING',
+          severity: 'INFO',
           message: `Thanh cái ${rootMsb.code} mang tải cao (${busbarLoadingPercent}%), nên chọn cấp Busbar lớn hơn để dự phòng.`,
           recommendation: `Nâng lên cấp ${nextBus.ratedA}A (${busbarMaterial === 'Cu' ? nextBus.cuBarMm : nextBus.alBarMm}) để giữ độ tăng nhiệt thanh cái an toàn và dự phòng mở rộng.`,
           action:
@@ -3438,7 +3625,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
     } else if (loadingPercentAfter > 85) {
       subTrIssues.push({
         code: 'TR_HIGH_LOAD',
-        severity: 'WARNING',
+        severity: 'INFO',
         message: `${sub.code}: MBA mang tải cao (${loadingPercentAfter.toFixed(1)}%), ít dự phòng mở rộng (> 85%).`,
         recommendation: `Khuyến nghị giữ tải MBA ở mức 65–80% để tối ưu tổn thất và dự phòng; cân nhắc nâng lên ${recTrSpec.kva}kVA hoặc bù thêm công suất phản kháng.`,
         action:
@@ -3468,7 +3655,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
       const recLoading = (subAfterKva / recTrSpec.kva) * 100;
       subTrIssues.push({
         code: 'TR_OVERSIZED',
-        severity: 'WARNING',
+        severity: 'INFO',
         message: `${sub.code}: MBA ${tr.kva}kVA chỉ mang tải ${loadingPercentAfter.toFixed(1)}% — chọn dư công suất.`,
         recommendation: `Cỡ kinh tế: ${recTrSpec.kva}kVA (tải ${recLoading.toFixed(1)}% ≤ 85%), giảm vốn đầu tư và tổn thất không tải P0 (${(tr.p0Watts / 1000).toFixed(2)}kW → ${(recTrSpec.p0Watts / 1000).toFixed(2)}kW). Giữ cỡ hiện tại nếu có kế hoạch mở rộng phụ tải.`,
         action: { label: `Giảm MBA → ${recTrSpec.kva}kVA`, kind: 'SET_TRANSFORMER_KVA', valueNum: recTrSpec.kva },
@@ -3801,14 +3988,14 @@ export function calculateSystem(project: Project): SystemCalculationResult {
   } else if (loadingPercent > 85) {
     issues.push({
       code: 'GEN_HIGH_LOAD',
-      severity: 'WARNING',
+      severity: 'INFO',
       message: `Tủ ${ss.code}: MPĐ mang tải ${loadingPercent.toFixed(1)}% ở kịch bản "${gov.label}".`,
       recommendation: 'Nên giữ ≤ 80% khi chạy liên tục, có dự phòng khởi động động cơ / bơm PCCC.',
     });
   } else if (!ss.autoSelect && loadingPercent < 50 && recommendedUnitKva < unitKva) {
     issues.push({
       code: 'GEN_OVERSIZED',
-      severity: 'WARNING',
+      severity: 'INFO',
       message: `Tủ ${ss.code}: MPĐ ${unitKva} kVA/tổ chỉ mang tải ${loadingPercent.toFixed(1)}%.`,
       recommendation: `Cỡ kinh tế ${recommendedUnitKva} kVA/tổ.`,
     });
@@ -3873,7 +4060,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
     sharedSync,
     overallStatus: worstStatus([pass2.overallStatus, ownStatus]),
     totalFailCount: pass2.totalFailCount + fails,
-    totalWarningCount: pass2.totalWarningCount + issues.length - fails,
+    totalWarningCount: pass2.totalWarningCount + issues.filter((i) => i.severity === 'WARNING').length,
   };
 }
 
