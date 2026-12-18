@@ -32,6 +32,34 @@ describe('Cáp chống cháy cho tải PCCC', () => {
     expect(calc.nodesById[db.children[0].id].cableLabel).toMatch(/^(\d+×\()?Cu\/XLPE\/PVC-Fr /);
     expect(calc.nodesById[db.children[1].id].cableLabel).not.toContain('PVC-Fr');
   });
+
+  it('lộ điều khiển (Control) của tải PCCC: Cu/PVC-Fr, không dùng XLPE', () => {
+    const p = preset();
+    const db = p.substations![0].msbs[0].rootMsb.children.find((k) => k.children.length > 1)!;
+    const [pump, ctl] = db.children;
+    pump.category = 'SMOKE_FAN';
+    ctl.category = 'SMOKE_FAN';
+    ctl.name = 'Control';
+    const calc = calculateSystem(p);
+    expect(calc.nodesById[ctl.id].fireResistantCable).toBe(true);
+    expect(calc.nodesById[ctl.id].cableLabel).toMatch(/^(\d+×\()?Cu\/PVC-Fr \d/);
+    expect(calc.nodesById[pump.id].cableLabel).toMatch(/^(\d+×\()?Cu\/XLPE\/PVC-Fr /);
+    // tủ cấp (DB) vẫn là cáp động lực XLPE chống cháy
+    expect(calc.nodesById[db.id].cableLabel).toMatch(/^(\d+×\()?Cu\/XLPE\/PVC-Fr /);
+  });
+});
+
+import { isControlCircuit } from '../calculator';
+
+describe('Nhận diện lộ điều khiển', () => {
+  it('theo tên lộ tải', () => {
+    for (const name of ['Control', 'Nguồn điều khiển bơm', 'ĐK quạt', 'Nguồn CTRL'])
+      expect(isControlCircuit({ kind: 'LOAD', name })).toBe(true);
+    // cấp nguồn cho TỦ điều khiển = cáp động lực
+    for (const name of ['Quạt hút khói', 'Controller room AHU', 'Bơm PCCC', 'Lighting', 'Tủ điều khiển bơm', 'Control panel', 'MCC control'])
+      expect(isControlCircuit({ kind: 'LOAD', name })).toBe(false);
+    expect(isControlCircuit({ kind: 'DB', name: 'Control' })).toBe(false);
+  });
 });
 
 import { cableConstructionLabel } from '../calculator';

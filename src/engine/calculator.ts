@@ -264,6 +264,16 @@ export function buswayLabel(material: string, ratedA: number, icwKa: number, fir
 }
 
 /**
+ * Lộ điều khiển (nguồn mạch control của tải PCCC…): lộ tải cuối có tên "Control" / "Điều khiển" / "ĐK".
+ * Không tính lộ cấp nguồn cho TỦ điều khiển ("Tủ điều khiển bơm", "Control panel", "MCC…"): đó là cáp động lực.
+ */
+export function isControlCircuit(n: Pick<DistributionNode, 'kind' | 'name'>): boolean {
+  const name = n.name ?? '';
+  if (/(^|[^a-zà-ỹ])tủ([^a-zà-ỹ]|$)|panel|cabinet|\bMCC\b/i.test(name)) return false;
+  return n.kind === 'LOAD' && /(^|[^a-z])(control|ctrl)([^a-z]|$)|điều khiển|(^|[\s\-_.])đk([\s\-_.]|$)/i.test(name);
+}
+
+/**
  * Cáp chống cháy: mọi lộ cấp tải phải chạy khi CHÁY theo vai trò (tải PCCC, tải luôn chạy — tủ báo cháy,
  * chiếu sáng sự cố) và các tủ chứa tải đó → ghi Cu/XLPE/PVC-Fr (QCVN 06:2022 — mạch PCCC phải duy trì khi cháy).
  * Xét theo vai trò thuần (không theo kịch bản "giữ tải thiết yếu khi cháy"). Lộ dự phòng bỏ qua.
@@ -304,9 +314,13 @@ export function markFireResistantCables(
           }
         } else if (fr && res.cableLabel && !res.isSpare) {
           res.fireResistantCable = true;
-          // "Cu/XLPE/PVC 4x16…" → "Cu/XLPE/PVC-Fr 4x16…" (giữ tiền tố số sợi "2×(")
-          // cáp chống cháy luôn cách điện XLPE: "Cu/PVC 2x2.5…" cũng ghi Cu/XLPE/PVC-Fr
-          res.cableLabel = res.cableLabel.replace(/^(\d+×\()?([A-Za-z]+)\/[A-Za-z]+(?:\/PVC(?:-Fr)?)? /, '$1$2/XLPE/PVC-Fr ');
+          // Lộ động lực: "Cu/XLPE/PVC 4x16…" → "Cu/XLPE/PVC-Fr 4x16…" (giữ tiền tố số sợi "2×(");
+          // "Cu/PVC 2x2.5…" cũng ghi Cu/XLPE/PVC-Fr.
+          // Lộ điều khiển (Control) của tải PCCC: cáp PVC chống cháy "Cu/PVC-Fr", không dùng XLPE.
+          res.cableLabel = res.cableLabel.replace(
+            /^(\d+×\()?([A-Za-z]+)\/[A-Za-z]+(?:\/PVC(?:-Fr)?)? /,
+            isControlCircuit(ch) ? '$1$2/PVC-Fr ' : '$1$2/XLPE/PVC-Fr '
+          );
         }
       }
       visit(ch);

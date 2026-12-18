@@ -159,6 +159,7 @@ Ví dụ Promea, 8 lộ đang đi ≥ 3 sợi/pha, chuyển sang busway: vẫn 0
 | Dây tiếp địa PE 1 lõi | Cu/PVC (dòng "E … Cu/PVC" trên bản vẽ) |
 | Lộ chọn cách điện PVC (bảng dòng PVC), từ 6 mm² | Cu/PVC/PVC |
 | Cáp chống cháy (tải PCCC, mục 7a) | Cu/XLPE/PVC-Fr |
+| Cáp chống cháy lộ điều khiển (Control) của tải PCCC | Cu/PVC-Fr |
 
 Áp dụng cho mọi nhãn: lộ ra, cáp MBA → MSB, cáp máy phát, cáp tủ bù. Nhôm thay "Cu" bằng "Al".
 
@@ -166,7 +167,8 @@ Ví dụ Promea, 8 lộ đang đi ≥ 3 sợi/pha, chuyển sang busway: vẫn 0
 
 - Lộ phải duy trì cấp điện khi cháy dùng cáp chống cháy, ghi **Cu/XLPE/PVC-Fr** (QCVN 06:2022). Gồm: tải PCCC (bơm chữa cháy, quạt hút khói / tăng áp, lộ chế độ PCCC), tải luôn chạy (tủ báo cháy, chiếu sáng sự cố) và mọi tủ cấp tới các tải đó.
 - Xét theo vai trò tải. Kịch bản "giữ tải thiết yếu khi cháy" không làm tải ưu tiên thành cáp chống cháy.
-- Cáp chống cháy luôn ghi cách điện XLPE, kể cả khi lộ chọn PVC. Cỡ cáp vẫn tính như cáp thường. Lộ dự phòng không đổi. Lộ đi busway dùng busway chống cháy (mục 7).
+- Cáp chống cháy lộ động lực luôn ghi cách điện XLPE, kể cả khi lộ chọn PVC.
+- **Lộ điều khiển** của tải PCCC (lộ tải cuối có tên "Control" / "Điều khiển" / "ĐK" / "CTRL") ghi **Cu/PVC-Fr**, không dùng XLPE (từ 18/12/2026). Lộ cấp nguồn cho **tủ** điều khiển ("Tủ điều khiển…", "Control panel", "MCC…") là cáp động lực, vẫn ghi Cu/XLPE/PVC-Fr. Cỡ cáp vẫn tính như cáp thường. Lộ dự phòng không đổi. Lộ đi busway dùng busway chống cháy (mục 7).
 - Bản vẽ SLD / PDF / CAD: **chỉ chữ cáp chống cháy (tải PCCC) màu đỏ**. Tải ưu tiên chạy MPĐ nhưng không phải PCCC giữ màu như tải thường.
 
 ## 8. Lộ dự phòng (Spare)
