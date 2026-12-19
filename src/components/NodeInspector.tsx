@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import { DEFAULT_UPS_CONFIG } from '../data/presets';
 import {
   ATS_INTERLOCK_LABELS,
+  PROTECTION_RELAY_LABELS,
   BREAKER_BRAND_LABELS,
   BREAKER_ICU_KA,
   BREAKER_RATINGS_A,
@@ -41,6 +42,7 @@ import { INCOMER_RELAY_DESC, INCOMER_RELAY_LABEL, resolveIncomerRelay } from '..
 import { breakerTypeText } from '../utils/breakerText';
 import {
   AtsInterlockType,
+  ProtectionRelaySet,
   BreakerBrand,
   RcdMode,
   BreakerCurve,
@@ -1858,6 +1860,25 @@ export function NodeInspector({
                       ))}
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Relay bảo vệ đầu vào MPĐ (bản vẽ)
+                  </label>
+                  <select
+                    value={gen.incomerRelays ?? 'BOTH'}
+                    onChange={(e) =>
+                      updateThisGen((g) => ({ ...g, incomerRelays: e.target.value as ProtectionRelaySet }))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                  >
+                    {Object.entries(PROTECTION_RELAY_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {genCalc.requiresSyncPanel && (

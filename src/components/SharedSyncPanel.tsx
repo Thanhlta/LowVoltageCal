@@ -1,6 +1,6 @@
-import { GENERATOR_RATINGS_KVA } from '../data/standards';
+import { GENERATOR_RATINGS_KVA, PROTECTION_RELAY_LABELS } from '../data/standards';
 import { sharedSyncMembers } from '../engine/calculator';
-import type { Project, SharedSyncConfig, SharedSyncMember, SystemCalculationResult } from '../types/electrical';
+import type { Project, ProtectionRelaySet, SharedSyncConfig, SharedSyncMember, SystemCalculationResult } from '../types/electrical';
 import { ensureProjectSubstations } from '../utils/treeHelpers';
 import { StatusText } from './StatusText';
 
@@ -112,6 +112,20 @@ export function SharedSyncPanel({ project, calc, onUpdateProject }: Props) {
                 >
                   <option value="CABLE">Cáp</option>
                   <option value="BUSWAY">Busway</option>
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className={lbl}>Relay bảo vệ CB tủ hòa (bản vẽ)</label>
+                <select
+                  className={input}
+                  value={cfg.relays ?? 'EF_OC'}
+                  onChange={(e) => set({ relays: e.target.value as ProtectionRelaySet })}
+                >
+                  {Object.entries(PROTECTION_RELAY_LABELS).map(([k, l]) => (
+                    <option key={k} value={k}>
+                      {l}
+                    </option>
+                  ))}
                 </select>
               </div>
               <label className="col-span-2 inline-flex items-center gap-2 text-xs text-slate-700">

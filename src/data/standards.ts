@@ -293,6 +293,12 @@ export const ATS_INTERLOCK_LABELS = {
   ACB_INTERLOCK: '2 ACB/MCCB khóa liên động cơ-điện',
 } as const;
 
+export const PROTECTION_RELAY_LABELS = {
+  BOTH: 'EF/OC + UV/OV',
+  EF_OC: 'EF/OC (chạm đất / quá dòng)',
+  UV_OV: 'UV/OV (thấp áp / quá áp)',
+} as const;
+
 export const UPS_RATINGS_KVA = [
   1, 2, 3, 5, 6, 10, 15, 20, 30, 40, 60, 80, 100, 120, 160, 200, 250, 300, 400,
   500, 600, 800,

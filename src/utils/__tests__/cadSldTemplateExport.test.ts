@@ -104,3 +104,43 @@ describe('Relay đầu vào tủ DB: ELR qua ZCT', () => {
     expect(dxf).toContain('ELR');
   });
 });
+
+describe('Đầu vào MSB: ATS / liên động, relay chọn được, cuộn cắt ST phía MPĐ', () => {
+  const withGen = (ats: 'ATS_4P' | 'ACB_INTERLOCK', relays: 'EF_OC' | 'UV_OV' | 'BOTH') => {
+    const project: any = firstPreset();
+    for (const s of project.substations ?? []) {
+      s.transformer.incomerRelays = relays;
+      for (const m of s.msbs) {
+        m.generator.enabled = true;
+        m.generator.atsInterlockType = ats;
+        m.generator.incomerRelays = relays;
+      }
+    }
+    const calc = calculateSystem(project);
+    return planTemplateSldSheets(project, calc)[0].rec.prims as any[];
+  };
+  const texts = (prims: any[]) => prims.filter((p) => p.k === 'text').map((p) => p.value as string);
+
+  it('ATS → khóa chuyển ATS (0/1), không ghi M&E INTERLOCK', () => {
+    const t = texts(withGen('ATS_4P', 'BOTH'));
+    expect(t.some((s) => /^ATS-\d+A \(4P\)$/.test(s))).toBe(true);
+    expect(t).not.toContain('M&E INTERLOCK');
+  });
+
+  it('2 ACB liên động → M&E INTERLOCK, không có khóa ATS', () => {
+    const t = texts(withGen('ACB_INTERLOCK', 'BOTH'));
+    expect(t).toContain('M&E INTERLOCK');
+    expect(t.some((s) => /^ATS-\d+A/.test(s))).toBe(false);
+  });
+
+  it('relay chỉ EF/OC hoặc chỉ UV/OV; cả MBA và MPĐ đều có ST', () => {
+    const ef = texts(withGen('ACB_INTERLOCK', 'EF_OC'));
+    expect(ef.filter((s) => s === 'EF/OC').length).toBe(2);
+    expect(ef).not.toContain('UV/OV');
+    const uv = texts(withGen('ACB_INTERLOCK', 'UV_OV'));
+    expect(uv.filter((s) => s === 'UV/OV').length).toBe(2);
+    expect(uv).not.toContain('EF/OC');
+    const st0 = texts(withGen('ACB_INTERLOCK', 'BOTH')).filter((s) => s === 'ST').length;
+    expect(st0).toBeGreaterThanOrEqual(2);
+  });
+});

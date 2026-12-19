@@ -271,6 +271,8 @@ export interface TransformerConfig {
   /** Đường dây/thanh cái từ MBA tới tủ tổng MSB */
   feederCable: CableInput;
   mainBreaker: BreakerInput;
+  /** Relay bảo vệ đầu vào MBA trên bản vẽ (mặc định cả EF/OC và UV/OV) */
+  incomerRelays?: ProtectionRelaySet;
 }
 
 export interface CapacitorConfig {
@@ -284,6 +286,9 @@ export interface CapacitorConfig {
 export type GeneratorOperationMode = 'PRIORITY_ONLY' | 'ALL_LOADS';
 
 export type AtsInterlockType = 'ATS_4P' | 'ATS_3P' | 'ACB_INTERLOCK';
+
+/** Relay bảo vệ đầu vào (MBA / MPĐ / tủ hòa): EF/OC (chạm đất / quá dòng), UV/OV (thấp / quá áp) hoặc cả hai */
+export type ProtectionRelaySet = 'EF_OC' | 'UV_OV' | 'BOTH';
 
 export interface GeneratorConfig {
   enabled: boolean;
@@ -300,6 +305,8 @@ export interface GeneratorConfig {
   operationMode: GeneratorOperationMode;
   /** Cơ cấu chuyển nguồn tự động ATS */
   atsInterlockType: AtsInterlockType;
+  /** Relay bảo vệ đầu vào MPĐ tại MSB (mặc định cả EF/OC và UV/OV) */
+  incomerRelays?: ProtectionRelaySet;
   /** Mã tủ hòa đồng bộ (khi có >= 2 máy phát) */
   syncPanelCode: string;
   /** Chiều dài cáp từ MPĐ / Tủ hòa đến ATS/MSB (m) */
@@ -368,6 +375,8 @@ export interface SharedSyncConfig {
   autoSelect: boolean;
   /** Dây dẫn tổ máy → SYNC: cáp (mặc định) hoặc busway */
   unitConductor?: 'CABLE' | 'BUSWAY';
+  /** Relay bảo vệ các CB đầu vào / lộ ra tủ hòa (mặc định EF/OC) */
+  relays?: ProtectionRelaySet;
   /** @deprecated cấu hình cũ 2 MSB (ưu tiên / không ưu tiên) — tự chuyển sang members */
   priorityMsbId?: string;
   /** @deprecated */
@@ -411,6 +420,8 @@ export interface SharedSyncOutput {
 
 export interface SharedSyncCalculation {
   code: string;
+  /** Relay bảo vệ các CB tủ hòa */
+  relays: ProtectionRelaySet;
   memberMsbCodes: string[];
   scenarios: SharedSyncScenario[];
   governingCase: SharedSyncScenario['key'];
@@ -844,6 +855,10 @@ export interface GeneratorCalculation {
   /** Dòng định mức bộ chuyển nguồn phía LƯỚI (= ATS khi dùng ATS) */
   atsRatingA: number;
   atsLabel: string;
+  /** Cơ cấu chuyển nguồn đã chọn (bản vẽ: ATS → khối ATS; ACB_INTERLOCK → M&E INTERLOCK) */
+  atsInterlockType: AtsInterlockType;
+  /** Relay bảo vệ đầu vào MPĐ tại MSB */
+  incomerRelays: ProtectionRelaySet;
   /**
    * CB phía MÁY PHÁT trong cặp khóa liên động (ACB_INTERLOCK): chọn theo dòng MPĐ,
    * không theo dòng MBA. ≥ 630A → ACB, nhỏ hơn → MCCB.

@@ -27,6 +27,7 @@ import { BREAKER_BRAND_LABELS } from '../data/standards';
 import type {
   GeneratorConfig,
   IncomerRelayMode,
+  ProtectionRelaySet,
   NodeKind,
   CalculatedNodeResult,
   DistributionNode,
@@ -386,35 +387,68 @@ function drawPhaseLamps(r: Recorder, x: number, y: number, side: 1 | -1, fuseLab
  * Bảo vệ & đo lường đầu vào MSB (MBA hoặc MPĐ) theo bản vẽ mẫu: đèn báo pha qua cầu chì 3x5A,
  * 4xPCT → relay EF/OC & UV/OV (áp qua cầu chì 3x5A), MCT → Power Meter (áp 0-500V qua cầu chì 3x5A).
  * side: phía vẽ relay / đồng hồ (-1 trái, +1 phải); chữ biến dòng ghi phía đối diện.
+ * relays: EF/OC (qua 4xPCT), UV/OV (áp qua cầu chì 3x5A) hoặc cả hai. Relay tác động cuộn cắt ST của CB
+ * (vẽ cùng phía, ngay cạnh CB) bằng đường tín hiệu nét đứt.
  */
-function drawMsbIncomerProtection(r: Recorder, x: number, inA: number, side: 1 | -1, mctCount: number) {
+function drawMsbIncomerProtection(
+  r: Recorder,
+  x: number,
+  inA: number,
+  side: 1 | -1,
+  mctCount: number,
+  relays: ProtectionRelaySet = 'BOTH'
+) {
   const L = TPL_LAYERS;
   const s = side;
   const opp = s < 0 ? A.MiddleLeft : A.MiddleRight;
   // Đèn báo pha phía trên ACB
   drawPhaseLamps(r, x, 445, s, '3x5A');
-  // 4xPCT → relay
-  drawCt(r, x - s * 4, 281, 13);
-  r.text(x - s * 54, 286, 12, '4xPCT', L.TEXT, { at: opp });
-  r.text(x - s * 54, 266, 12, `${inA}/5A`, L.TEXT, { at: opp });
-  r.rect(x + s * 52, 267, x + s * 129, 293, L.THIETBI);
-  r.text(x + s * 90.5, 280, 16, 'EF/OC', L.TEXT, { at: A.MiddleCenter });
-  r.rect(x + s * 142, 267, x + s * 220, 293, L.THIETBI);
-  r.text(x + s * 181, 280, 16, 'UV/OV', L.TEXT, { at: A.MiddleCenter });
-  r.line(x + s * 9, 281, x + s * 52, 281, L.THIETBI);
-  r.line(x + s * 129, 280, x + s * 142, 280, L.THIETBI);
+  // Ô relay: ô 1 (gần CB) tâm 90,5; ô 2 tâm 181
+  const names = relays === 'BOTH' ? ['EF/OC', 'UV/OV'] : relays === 'UV_OV' ? ['UV/OV'] : ['EF/OC'];
+  const boxes: [number, number][] = [
+    [52, 129],
+    [142, 220],
+  ];
+  const centers = names.map((_, i) => (boxes[i][0] + boxes[i][1]) / 2);
+  names.forEach((nm, i) => {
+    r.rect(x + s * boxes[i][0], 267, x + s * boxes[i][1], 293, L.THIETBI);
+    r.text(x + s * centers[i], 280, 16, nm, L.TEXT, { at: A.MiddleCenter });
+  });
+  if (names.length > 1) r.line(x + s * 129, 280, x + s * 142, 280, L.THIETBI);
+  // 4xPCT → relay EF/OC
+  if (names.includes('EF/OC')) {
+    drawCt(r, x - s * 4, 281, 13);
+    r.text(x - s * 54, 286, 12, '4xPCT', L.TEXT, { at: opp });
+    r.text(x - s * 54, 266, 12, `${inA}/5A`, L.TEXT, { at: opp });
+    r.line(x + s * 9, 281, x + s * 52, 281, L.THIETBI);
+  }
   // Áp cho relay UV/OV qua cầu chì 3x5A
-  drawJunction(r, x, 240);
-  r.line(x, 240, x + s * 28, 240, L.THIETBI);
-  drawFuseH(r, x + s * 28, x + s * 60, 240, '3x5A');
-  r.pline(
-    [
-      [x + s * 60, 240],
-      [x + s * 181, 240],
-      [x + s * 181, 267],
-    ],
-    L.THIETBI
-  );
+  const uvIdx = names.indexOf('UV/OV');
+  if (uvIdx >= 0) {
+    drawJunction(r, x, 240);
+    r.line(x, 240, x + s * 28, 240, L.THIETBI);
+    drawFuseH(r, x + s * 28, x + s * 60, 240, '3x5A');
+    r.pline(
+      [
+        [x + s * 60, 240],
+        [x + s * centers[uvIdx], 240],
+        [x + s * centers[uvIdx], 267],
+      ],
+      L.THIETBI
+    );
+  }
+  // Cuộn cắt ST cạnh CB + tín hiệu cắt từ relay (nét đứt). Cung ký hiệu CB lồi sang phải tới x+14:
+  // phía phải dời ST ra thêm 14 để hai phía MBA / MPĐ đối xứng (cùng khoảng cách tính từ mép ký hiệu CB).
+  const e = s > 0 ? 14 : 3;
+  const stIn = e + 25;
+  const stC = stIn + 13;
+  r.rect(x + s * stIn, 349, x + s * (stIn + 26), 369, L.THIETBI);
+  r.text(x + s * stC, 359, 10, 'ST', L.THIETBI, { at: A.MiddleCenter });
+  r.line(x + s * e, 359, x + s * stIn, 359, L.THIETBI);
+  // (đường ngang chạy dưới chữ thông số CB, rồi lên đáy cuộn ST)
+  const outer = centers[centers.length - 1];
+  centers.forEach((c) => r.line(x + s * c, 293, x + s * c, 325, L.THIETBI, { lt: 'DASHED' }));
+  r.pline([[x + s * outer, 325], [x + s * stC, 325], [x + s * stC, 349]], L.THIETBI, { lt: 'DASHED' });
   // Áp cho Power Meter 0-500V qua cầu chì 3x5A
   drawJunction(r, x, 180);
   r.line(x, 180, x + s * 28, 180, L.THIETBI);
@@ -720,7 +754,9 @@ function drawTransformerIncomer(
   x: number,
   sub: SubstationUnit,
   subCalc: SubstationCalculationResult | undefined,
-  index: number
+  index: number,
+  /** Chuyển nguồn ATS: đầu vào không xuống thẳng thanh cái mà rẽ ngang vào tiếp điểm ATS tại x này */
+  atsJoinX?: number
 ) {
   const L = TPL_LAYERS;
   const feeder = subCalc?.transformer.feederResult;
@@ -759,35 +795,66 @@ function drawTransformerIncomer(
     r.text(x - 12, 612, 12, cab.pe, L.TEXT, { at: A.MiddleRight });
   }
   drawAcb(r, x, `ACB.${index}`, feeder?.selectedBreakerInA ?? 0, feeder?.selectedBreakerIcuKa ?? 0);
-  // Cuộn cắt ST của ACB MBA (theo bản vẽ mẫu)
-  r.rect(x - 54, 349, x - 28, 369, L.THIETBI);
-  r.text(x - 41, 359, 10, 'ST', L.THIETBI, { at: A.MiddleCenter });
-  r.line(x - 28, 359, x - 3, 359, L.THIETBI);
-  // Bảo vệ & đo lường: đèn pha, relay UV/OV – EF/OC, Power Meter (phía trái)
+  // Bảo vệ & đo lường: đèn pha, relay UV/OV – EF/OC (+ cuộn cắt ST), Power Meter (phía trái)
   const inA = feeder?.selectedBreakerInA ?? 0;
-  drawMsbIncomerProtection(r, x, inA, -1, 5);
-  r.pline(
-    [
-      [x, 334],
-      [x, 0],
-    ],
-    L.DAY,
-    { w: BUS_W }
-  );
+  drawMsbIncomerProtection(r, x, inA, -1, 5, sub.transformer.incomerRelays ?? 'BOTH');
+  drawIncomerDrop(r, x, atsJoinX);
+}
+
+/** Cao độ 2 tiếp điểm 0 / 1 của khóa chuyển ATS (trên thanh cái y = 0) */
+const ATS_CONTACT_Y = 95;
+
+/** Thanh dẫn từ CB đầu vào xuống thanh cái — hoặc rẽ ngang vào tiếp điểm ATS */
+function drawIncomerDrop(r: Recorder, x: number, atsJoinX?: number) {
+  const L = TPL_LAYERS;
+  if (atsJoinX === undefined) {
+    r.pline([[x, 334], [x, 0]], L.DAY, { w: BUS_W });
+    return;
+  }
+  r.pline([[x, 334], [x, ATS_CONTACT_Y], [atsJoinX, ATS_CONTACT_Y]], L.DAY, { w: BUS_W });
+}
+
+/**
+ * Khóa chuyển nguồn ATS theo bản vẽ mẫu: tiếp điểm 0 (lưới / MBA) bên trái, 1 (MPĐ) bên phải,
+ * lưỡi dao từ tâm xuống thanh cái; đèn báo pha (qua cầu chì 3x5A) trên đoạn sau ATS.
+ */
+function drawAtsSwitch(r: Recorder, xm: number, label: string) {
+  const L = TPL_LAYERS;
+  const y = ATS_CONTACT_Y;
+  r.circle(xm - 22, y, 3, L.THIETBI);
+  r.circle(xm + 22, y, 3, L.THIETBI);
+  r.text(xm - 22, y + 14, 12, '0', L.TEXT, { at: A.MiddleCenter });
+  r.text(xm + 22, y + 14, 12, '1', L.TEXT, { at: A.MiddleCenter });
+  r.text(xm, y + 36, 12, label, L.TEXT, { at: A.MiddleCenter });
+  // Lưỡi dao: tâm quay (xm, y-30), nghiêng về tiếp điểm 1
+  r.circle(xm, y - 30, 3, L.THIETBI);
+  r.line(xm, y - 30, xm + 20, y - 4, L.THIETBI);
+  r.pline([[xm, y - 33], [xm, 0]], L.DAY, { w: BUS_W });
+  // Đèn báo pha sau ATS (nguồn đang cấp cho thanh cái)
+  drawPhaseLamps(r, xm, 30, -1, '3x5A');
 }
 
 const MCCB_FRAMES = [100, 160, 250, 400, 630];
 const mccbFrame = (inA: number) => MCCB_FRAMES.find((f) => f >= inA) ?? inA;
 
-function drawAcb(r: Recorder, x: number, name: string, inA: number, icu: number, type: 'ACB' | 'MCCB' = 'ACB') {
+function drawAcb(
+  r: Recorder,
+  x: number,
+  name: string,
+  inA: number,
+  icu: number,
+  type: 'ACB' | 'MCCB' = 'ACB',
+  /** Khoảng cách chữ CB bên phải (CB MPĐ: chừa chỗ cuộn cắt ST + tín hiệu relay) */
+  textDx = 56
+) {
   const L = TPL_LAYERS;
   const frame = type === 'MCCB' ? mccbFrame(inA) : acbFrame(inA);
   r.circle(x, 380, 3, L.THIETBI);
   r.circle(x, 337, 3, L.THIETBI);
   r.arc(x - 10, 358.5, 24, -62, 63, L.THIETBI);
-  r.text(x + 56, 410, 12, `${name}-4P`, L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 56, 387, 12, `${frame}AF/${inA}AT`, L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 56, 366, 12, `${icu}kA`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + textDx, 410, 12, `${name}-4P`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + textDx, 387, 12, `${frame}AF/${inA}AT`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + textDx, 366, 12, `${icu}kA`, L.TEXT, { at: A.MiddleLeft });
 }
 
 function drawGeneratorIncomer(
@@ -795,7 +862,8 @@ function drawGeneratorIncomer(
   x: number,
   gen: MsbCalculationResult['generator'],
   index: number,
-  fromSync?: string
+  fromSync?: string,
+  atsJoinX?: number
 ) {
   const L = TPL_LAYERS;
   if (fromSync) {
@@ -826,17 +894,10 @@ function drawGeneratorIncomer(
   // CB phía MPĐ trong cặp liên động: chọn theo tải MPĐ (ACB khi ≥ 630A, nhỏ hơn dùng MCCB)
   const inA = gen.interlockGenBreakerInA;
   const genType = gen.interlockGenBreakerType === 'ACB' ? 'ACB' : 'MCCB';
-  drawAcb(r, x, `${genType}.${index}`, inA, gen.interlockGenBreakerIcuKa, genType);
-  // Bảo vệ & đo lường giống phía MBA, vẽ sang phải (theo bản vẽ mẫu)
-  drawMsbIncomerProtection(r, x, inA, 1, 3);
-  r.pline(
-    [
-      [x, 334],
-      [x, 0],
-    ],
-    L.DAY,
-    { w: BUS_W }
-  );
+  drawAcb(r, x, `${genType}.${index}`, inA, gen.interlockGenBreakerIcuKa, genType, 78);
+  // Bảo vệ & đo lường giống phía MBA (kể cả cuộn cắt ST), vẽ sang phải (theo bản vẽ mẫu)
+  drawMsbIncomerProtection(r, x, inA, 1, 3, gen.incomerRelays ?? 'BOTH');
+  drawIncomerDrop(r, x, atsJoinX);
 }
 
 /**
@@ -1430,28 +1491,42 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
 
     if (isMsb && first) {
       const xT = fireSplitHere ? fireXT : lastColX + P * 2;
-      drawTransformerIncomer(r, xT, sub, subCalc, 1);
+      const xG = xT + P * 3.2;
+      const xmid = (xT + xG) / 2;
+      const isAts = !!(genEnabled && msbCalc && msbCalc.generator.atsInterlockType !== 'ACB_INTERLOCK');
+      drawTransformerIncomer(r, xT, sub, subCalc, 1, isAts ? xmid - 22 : undefined);
       busRight = xT + P * 0.9;
       if (genEnabled && msbCalc) {
-        const xG = xT + P * 3.2;
         drawGeneratorIncomer(
           r,
           xG,
           msbCalc.generator,
           2,
-          calc.sharedSync?.outputs.some((o) => o.msbId === job.msbUnit.id && o.breakerLabel !== '—') ? calc.sharedSync.code : undefined
+          calc.sharedSync?.outputs.some((o) => o.msbId === job.msbUnit.id && o.breakerLabel !== '—') ? calc.sharedSync.code : undefined,
+          isAts ? xmid + 22 : undefined
         );
         // chừa chỗ cho relay / Power Meter vẽ bên phải đầu vào MPĐ
         busRight = fireSplitHere ? Math.max(fireCouplerX + P * 1.6, lastColX + P * 0.75) : xG + P * 1.65;
-        r.line(xT + 8, 359, xG - 8, 359, L.CABLE, { lt: 'DASHED' });
-        r.text((xT + xG) / 2, 346, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleCenter });
-        // Cáp tín hiệu từ MPĐ về bộ liên động
+        const xm = xmid;
+        /** điểm cuối cáp tín hiệu MPĐ (bộ liên động / bộ điều khiển ATS) */
+        let linkTop = 359;
+        if (isAts) {
+          // Chuyển nguồn ATS (theo bản vẽ mẫu): 2 đầu vào rẽ vào tiếp điểm 0 / 1, lưỡi dao xuống thanh cái
+          const g = msbCalc.generator;
+          drawAtsSwitch(r, xm, `ATS-${g.atsRatingA}A (${g.atsInterlockType === 'ATS_3P' ? '3P' : '4P'})`);
+          linkTop = ATS_CONTACT_Y + 50;
+        } else {
+          // 2 ACB / MCCB khóa liên động cơ-điện
+          r.line(xT + 8, 359, xG - 8, 359, L.CABLE, { lt: 'DASHED' });
+          r.text(xm, 346, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleCenter });
+        }
+        // Cáp tín hiệu từ MPĐ về bộ liên động / bộ điều khiển ATS
         r.pline(
           [
             [xG - 14, 754],
             [xG - 14, 400],
-            [(xT + xG) / 2, 400],
-            [(xT + xG) / 2, 359],
+            [xm, 400],
+            [xm, linkTop],
           ],
           L.CABLE,
           { lt: 'DASHED' }
@@ -1459,18 +1534,20 @@ function buildPanelSheets(job: PanelJob, calc: SystemCalculationResult): Templat
         r.text((xT + xG) / 2 + 10, 410, 10, 'SIGNAL CABLE', L.TEXT, { at: A.BottomLeft });
         if (splitHere && !merged) {
           // Liên động ACB liên lạc với cặp ACB MBA / MPĐ (theo mẫu)
-          const xm = (xT + xG) / 2;
+          // ATS: tín hiệu lấy từ bộ điều khiển ATS, đi lệch khỏi lưỡi dao
+          const xs = isAts ? xm + (couplerX > xm ? 45 : -45) : xm;
           r.pline(
             [
-              [xm, 359],
-              [xm, 40],
+              ...(isAts ? ([[xm, linkTop], [xs, linkTop]] as [number, number][]) : []),
+              [xs, isAts ? linkTop : 359],
+              [xs, 40],
               [couplerX, 40],
               [couplerX, 12],
             ],
             L.CABLE,
             { lt: 'DASHED' }
           );
-          r.text(couplerX + 8, 30, 10, 'M&E INTERLOCK', L.TEXT, { at: A.MiddleLeft });
+          r.text(couplerX + 8, 30, 10, isAts ? 'ATS CONTROL' : 'M&E INTERLOCK', L.TEXT, { at: A.MiddleLeft });
         }
         drawAcbStateTable(
           r,
@@ -1583,18 +1660,48 @@ function drawBreakerAt(r: Recorder, x: number, yc: number, name: string, b: { ty
   r.text(x + 40, yc - 16, 12, `${b.icu}kA`, L.TEXT, { at: A.MiddleLeft });
 }
 
-/** 4xPCT → relay EF/OC, cuộn cắt ST nối vào CB (theo bản vẽ mẫu tủ hòa) */
-function drawPctRelay(r: Recorder, x: number, yCt: number, yCb: number, inA: number) {
+/** 4xPCT → relay EF/OC và/hoặc UV/OV (áp qua cầu chì), cuộn cắt ST nối vào CB (theo bản vẽ mẫu tủ hòa) */
+function drawPctRelay(
+  r: Recorder,
+  x: number,
+  yCt: number,
+  yCb: number,
+  inA: number,
+  relays: ProtectionRelaySet = 'EF_OC'
+) {
   const L = TPL_LAYERS;
-  drawCt(r, x - 4, yCt, 11);
-  r.text(x - 30, yCt + 8, 12, '4xPCT', L.TEXT, { at: A.MiddleRight });
-  r.text(x - 30, yCt - 10, 12, `${inA}A/5A`, L.TEXT, { at: A.MiddleRight });
-  r.line(x + 7, yCt, x + 60, yCt, L.THIETBI);
-  r.rect(x + 60, yCt - 13, x + 135, yCt + 13, L.THIETBI);
-  r.text(x + 97.5, yCt, 14, 'EF/OC', L.TEXT, { at: A.MiddleCenter });
-  // EF/OC → cuộn cắt ST của CB (đi vòng bên phải, không cắt qua chữ CB)
   const up = yCb > yCt ? 1 : -1;
-  r.pline([[x + 135, yCt], [x + 173, yCt], [x + 173, yCb - up * 10]], L.THIETBI, { lt: 'DASHED' });
+  const names = relays === 'BOTH' ? ['EF/OC', 'UV/OV'] : relays === 'UV_OV' ? ['UV/OV'] : ['EF/OC'];
+  const boxes: [number, number][] = [
+    [60, 135],
+    [148, 223],
+  ];
+  const centers = names.map((_, i) => (boxes[i][0] + boxes[i][1]) / 2);
+  names.forEach((nm, i) => {
+    r.rect(x + boxes[i][0], yCt - 13, x + boxes[i][1], yCt + 13, L.THIETBI);
+    r.text(x + centers[i], yCt, 14, nm, L.TEXT, { at: A.MiddleCenter });
+  });
+  if (names.length > 1) r.line(x + 135, yCt, x + 148, yCt, L.THIETBI);
+  if (names.includes('EF/OC')) {
+    drawCt(r, x - 4, yCt, 11);
+    r.text(x - 30, yCt + 8, 12, '4xPCT', L.TEXT, { at: A.MiddleRight });
+    r.text(x - 30, yCt - 10, 12, `${inA}A/5A`, L.TEXT, { at: A.MiddleRight });
+    r.line(x + 7, yCt, x + 60, yCt, L.THIETBI);
+  }
+  const uvIdx = names.indexOf('UV/OV');
+  if (uvIdx >= 0) {
+    // Áp cho relay UV/OV qua cầu chì 3x5A (phía đối diện CB)
+    const yV = yCt - up * 30;
+    drawJunction(r, x, yV);
+    r.line(x, yV, x + 20, yV, L.THIETBI);
+    drawFuseH(r, x + 20, x + 52, yV, '3x5A');
+    r.pline([[x + 52, yV], [x + centers[uvIdx], yV], [x + centers[uvIdx], yCt - up * 13]], L.THIETBI);
+  }
+  // Relay → cuộn cắt ST của CB (nét đứt, đi phía trên các ô relay)
+  const yJ = yCt + up * 28;
+  centers.forEach((c) => r.line(x + c, yCt + up * 13, x + c, yJ, L.THIETBI, { lt: 'DASHED' }));
+  r.pline([[x + centers[0], yJ], [x + Math.max(173, centers[centers.length - 1]), yJ]], L.THIETBI, { lt: 'DASHED' });
+  r.line(x + 173, yJ, x + 173, yCb - up * 10, L.THIETBI, { lt: 'DASHED' });
   r.rect(x + 160, yCb - 10, x + 186, yCb + 10, L.THIETBI);
   r.text(x + 173, yCb, 10, 'ST', L.THIETBI, { at: A.MiddleCenter });
 }
@@ -1658,7 +1765,7 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
     r.pline([[x, -228.5], [x, 0]], L.DAY, { w: BUS_W });
     drawMultiMeter(r, x, -520, unitCb.inA);
     drawPhaseLamps(r, x, -440, 1, '2A');
-    drawPctRelay(r, x, -370, -250, unitCb.inA);
+    drawPctRelay(r, x, -370, -250, unitCb.inA, ss.relays);
     drawBreakerAt(r, x, -250, `Q${no}`, unitCb);
   });
 
@@ -1678,7 +1785,7 @@ export function buildSharedSyncSheet(calc: SystemCalculationResult): TemplateSld
     const name = `Q${n + 1 + j}`;
     r.pline([[x, 0], [x, 208.5]], L.DAY, { w: BUS_W });
     r.pline([[x, 251.5], [x, ENC_TOP]], L.DAY, { w: BUS_W });
-    drawPctRelay(r, x, 110, 230, b.inA);
+    drawPctRelay(r, x, 110, 230, b.inA, ss.relays);
     drawBreakerAt(r, x, 230, name, b);
     drawPhaseLamps(r, x, 340, 1, '2A');
     drawMultiMeter(r, x, 420, b.inA);

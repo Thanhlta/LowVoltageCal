@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { DEFAULT_UPS_CONFIG } from '../data/presets';
 import {
   ATS_INTERLOCK_LABELS,
+  PROTECTION_RELAY_LABELS,
   CAPACITOR_STEP_SIZES,
   GENERATOR_RATINGS_KVA,
   TRANSFORMER_CATALOG,
@@ -12,6 +13,7 @@ import {
 import { lookupTransformerSpec } from '../engine/calculator';
 import {
   AtsInterlockType,
+  ProtectionRelaySet,
   CalculatedNodeResult,
   DistributionNode,
   GeneratorOperationMode,
@@ -230,6 +232,23 @@ export function TransformerCapacitorView({
             >
               <option value="OIL">Máy biến áp Dầu (ONAN)</option>
               <option value="DRY">Máy biến áp Khô (Cast Resin)</option>
+            </select>
+            <select
+              title="Relay bảo vệ đầu vào MBA trên bản vẽ"
+              value={tr.incomerRelays ?? 'BOTH'}
+              onChange={(e) =>
+                updateActiveSubstation((sub) => ({
+                  ...sub,
+                  transformer: { ...sub.transformer, incomerRelays: e.target.value as ProtectionRelaySet },
+                }))
+              }
+              className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded"
+            >
+              {Object.entries(PROTECTION_RELAY_LABELS).map(([k, lbl]) => (
+                <option key={k} value={k}>
+                  Relay đầu vào MBA: {lbl}
+                </option>
+              ))}
             </select>
             <StatusText status={trCalc.status} />
           </div>
@@ -553,6 +572,28 @@ export function TransformerCapacitorView({
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
                 >
                   {Object.entries(ATS_INTERLOCK_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Relay bảo vệ đầu vào MPĐ (bản vẽ)
+                </label>
+                <select
+                  value={gen.incomerRelays ?? 'BOTH'}
+                  onChange={(e) =>
+                    updateActiveMsb((msb) => ({
+                      ...msb,
+                      generator: { ...msb.generator, incomerRelays: e.target.value as ProtectionRelaySet },
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                >
+                  {Object.entries(PROTECTION_RELAY_LABELS).map(([k, lbl]) => (
                     <option key={k} value={k}>
                       {lbl}
                     </option>

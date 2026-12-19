@@ -65,6 +65,13 @@ CB tổ máy = cấp chuẩn ≥ 1,15 × Ir ;  CB tủ hòa = ≥ 1,1 × ΣIr ; 
 
 **Chưa kiểm tra:** sụt áp khi khởi động động cơ, khả năng nhận tải từng bậc.
 
+### 3a0. Bản vẽ đầu vào MSB (MBA / MPĐ)
+
+- **Chuyển nguồn ATS (ATS 3P / 4P):** vẽ khóa chuyển ATS theo mẫu. Hai đầu vào MBA và MPĐ rẽ vào tiếp điểm 0 / 1, lưỡi dao đi xuống thanh cái, ghi `ATS-<In>A (3P/4P)`. Sau ATS có đèn báo pha qua cầu chì 3x5A. Cáp tín hiệu từ MPĐ về bộ điều khiển ATS.
+- **2 ACB / MCCB khóa liên động cơ-điện:** không có ATS; hai CB xuống thẳng thanh cái, nối với nhau bằng nét đứt `M&E INTERLOCK`.
+- **Relay bảo vệ đầu vào:** chọn riêng cho MBA (mục 1) và MPĐ: EF/OC (qua 4xPCT), UV/OV (lấy áp qua cầu chì 3x5A) hoặc cả hai (mặc định).
+- Cả CB phía MBA và phía MPĐ đều có cuộn cắt **ST**, với đường tín hiệu nét đứt từ relay đến ST. Hai phía vẽ đối xứng.
+
 ### 3a. Nguyên tắc chung: MPĐ chỉ cấp tải ưu tiên + PCCC (từ 17/12/2026)
 
 - Máy phát chỉ cấp **tải PCCC, tải đánh dấu "Tải ưu tiên (MPĐ)" và tải luôn chạy**. Tải không ưu tiên không cấp từ MPĐ, nên không tính vào công suất máy phát và không dự phòng cho chúng.
@@ -129,7 +136,7 @@ CB lộ i ≥ 1,1 × I lộ i ;  cáp / busway lộ i theo In CB ;  ATS MSB i �
 - Cỡ lớn nhất trong bảng tra vẫn không đủ thì báo số tổ máy cần (mang tải ≤ 80%).
 - Dẫn điện tổ máy → SYNC và từng lộ SYNC → MSB chọn được Cáp hoặc Busway (busway tự chọn cỡ theo In CB, Icw ≥ I²t, sụt áp).
 - Cấu hình cũ (MSB ưu tiên / MSB không ưu tiên) tự chuyển sang danh sách MSB dùng chung; MSB "không ưu tiên" cũ nay cũng chỉ tính tải ưu tiên / PCCC của nó.
-- Xuất CAD / PDF: tờ "SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG" theo mẫu DB-SYNC (tổ máy → ACB Q1…Qn có MCT / đồng hồ đa năng, đèn pha, 4xPCT – EF/OC – ST → thanh cái + bộ điều khiển hòa tự động → các ACB lộ ra → MSB) và bảng trạng thái ACB theo 3 trường hợp (có lưới / mất lưới / báo cháy). Tờ MSB thành viên ghi nguồn dự phòng "TỪ TỦ HÒA ĐỒNG BỘ".
+- Xuất CAD / PDF: tờ "SƠ ĐỒ NGUYÊN LÝ TỦ HÒA ĐỒNG BỘ DÙNG CHUNG" theo mẫu DB-SYNC (tổ máy → ACB Q1…Qn có MCT / đồng hồ đa năng, đèn pha, 4xPCT – relay (EF/OC mặc định; chọn được UV/OV hoặc cả hai ở cấu hình tủ SYNC) – ST → thanh cái + bộ điều khiển hòa tự động → các ACB lộ ra → MSB) và bảng trạng thái ACB theo 3 trường hợp (có lưới / mất lưới / báo cháy). Tờ MSB thành viên ghi nguồn dự phòng "TỪ TỦ HÒA ĐỒNG BỘ".
 - Ví dụ Promea: MSB-1 có 12 lộ ưu tiên (2.314 kVA), MSB-2 không có tải ưu tiên / PCCC → 2 × 1.500 kVA (77%), lộ → MSB-1 ACB 4000 A, không có lộ → MSB-2; cháy 480 kVA.
 
 ## 4. UPS (IEC 62040-3)

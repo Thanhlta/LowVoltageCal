@@ -2902,6 +2902,8 @@ function computeGeneratorForMsb(params: {
     busCoupler,
     fireCoupler,
     atsLabel,
+    atsInterlockType: genConfig.atsInterlockType,
+    incomerRelays: genConfig.incomerRelays ?? 'BOTH',
     recommendedUnitKva,
     caseLoads: { GRID_LOSS: case1, FIRE: case2 },
     governingCase,
@@ -4041,6 +4043,7 @@ export function calculateSystem(project: Project): SystemCalculationResult {
   const status = worstStatus([ownStatus, ...memberIssues.map((i) => i.severity)]);
   const sharedSync: SharedSyncCalculation = {
     code: ss.code || 'SYNC-01',
+    relays: ss.relays ?? 'EF_OC',
     memberMsbCodes: per.map((x) => x.code),
     scenarios: scenarios.map(({ load: _l, ...x }) => x),
     governingCase: gov.key,
