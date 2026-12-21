@@ -46,7 +46,7 @@ import { ensureProjectSubstations } from './treeHelpers';
 import { clampPanelKdt } from '../engine/demandFactor';
 import { bmsMeterOf } from './bmsMeter';
 import { isRedCableText, PRIORITY_CABLE_ACI } from './priorityStyle';
-import { isPriorityNode } from '../engine/calculator';
+import { isPriorityNode, singlePhaseBreakerPoles } from '../engine/calculator';
 import { MOTOR_STARTER_INFO, MOTOR_STARTERS, starterOf } from './motorStarter';
 import { IncomerRelay, resolveIncomerRelay } from './incomerRelay';
 
@@ -495,7 +495,11 @@ export function splitCableLabel(
 }
 
 const breakerPoles = (node: DistributionNode | undefined, type: string) =>
-  type === 'ACB' || ((type === 'RCBO' || type === 'MCCB-RCD') && (!node || node.phase === '3P')) ? '4P' : !node || node.phase === '3P' ? '3P' : '2P';
+  type === 'ACB' || ((type === 'RCBO' || type === 'MCCB-RCD') && (!node || node.phase === '3P'))
+    ? '4P'
+    : !node || node.phase === '3P'
+      ? '3P'
+      : singlePhaseBreakerPoles(node, type);
 
 const acbFrame = (inA: number) => ACB_FRAMES.find((f) => f >= inA) ?? inA;
 
@@ -570,7 +574,7 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   const cbColor =
     col.res?.status === 'FAIL' ? Colors.Red : col.res?.status === 'WARNING' ? Colors.Yellow : undefined;
   r.text(x - 6, -50, 15, `${type}-${breakerPoles(col.node, type)}`, L.TEXT, { at: A.MiddleRight, color: cbColor });
-  r.text(x - 6, -79, 15, `${inA}A`, L.TEXT, { at: A.MiddleRight, color: cbColor });
+  r.text(x - 6, -79, 15, col.res?.breakerIrA ? `${inA}A Ir=${col.res.breakerIrA}A` : `${inA}A`, L.TEXT, { at: A.MiddleRight, color: cbColor });
   r.text(x - 6, -100, 15, `${icu}kA`, L.TEXT, { at: A.MiddleRight, color: cbColor });
   // Cuộn cắt Shunt Trip: cắt lộ không ưu tiên khi có tín hiệu FIRE ALARM
   if (col.kind === 'NODE' && col.res?.fireShuntTrip) {
@@ -1249,7 +1253,7 @@ function drawSubPanelIncomer(r: Recorder, x: number, job: PanelJob, spd: Calcula
   // CB tổng: chữ bên phải (bên trái dành cho relay)
   drawCb(r, x, 330, 270);
   r.text(x + 28, 320, 15, `${type}-${breakerPoles(panel, type)}`, L.TEXT, { at: A.MiddleLeft });
-  r.text(x + 28, 300, 15, `${inA}A`, L.TEXT, { at: A.MiddleLeft });
+  r.text(x + 28, 300, 15, res.breakerIrA ? `${inA}A Ir=${res.breakerIrA}A` : `${inA}A`, L.TEXT, { at: A.MiddleLeft });
   r.text(x + 28, 280, 15, `${res.selectedBreakerIcuKa}kA`, L.TEXT, { at: A.MiddleLeft });
   r.line(x, 267, x, 0, L.DAY);
 

@@ -536,6 +536,18 @@ export interface ProjectSettings {
   katLoad?: number;
   katMotor?: number;
   katPanel?: number;
+  /**
+   * Tối ưu CB tủ (phương án A): khi cấp chuẩn chọn theo Kat × Ib dư > 15% thì hạ 1 cấp
+   * nếu cấp dưới vẫn ≥ Kat tối thiểu × Ib (và ≥ CB các lộ ra). Không đặt → bật.
+   */
+  cbDownsizeEnabled?: boolean;
+  /** Kat tối thiểu của tủ khi hạ cấp CB (mặc định 1.00 — IEC 60364: Ib ≤ In) */
+  katPanelMin?: number;
+  /**
+   * CB điện tử chỉnh Ir (phương án B): ACB / MCCB điện tử tự chỉnh Ir sát Kat × Ib (bước 0,05 In),
+   * cáp và kiểm tra quá tải theo Ir; MCCB tủ ≥ 400A tự dùng bộ cắt điện tử. Không đặt → bật.
+   */
+  cbElectronicIrEnabled?: boolean;
 }
 
 export interface Project {
@@ -665,6 +677,10 @@ export interface CalculatedNodeResult {
   selectedBreakerCurve: BreakerCurve;
   /** Isd/Ir của bộ cắt điện tử (chỉ có khi đặc tính ELEC) */
   isdMultiple?: number;
+  /** Dòng chỉnh Ir của bộ cắt điện tử khi chỉnh dưới In khung (phương án B); cáp chọn theo Ir */
+  breakerIrA?: number;
+  /** CB tủ đã hạ 1 cấp so với Kat × Ib (phương án A) */
+  breakerDownsized?: boolean;
   breakerLabel: string;
   /** Chế độ vận hành quyết định dòng tính toán của lộ (S lớn nhất) */
   governingMode?: OperatingMode;

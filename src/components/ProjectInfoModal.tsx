@@ -1,4 +1,4 @@
-import { DEFAULT_KAT } from '../engine/calculator';
+import { DEFAULT_KAT, DEFAULT_KAT_PANEL_MIN } from '../engine/calculator';
 import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { BREAKER_BRAND_LABELS } from '../data/standards';
@@ -90,6 +90,9 @@ export function ProjectInfoModal({
   const [katLoad, setKatLoad] = useState(project.settings.katLoad ?? DEFAULT_KAT.load);
   const [katMotor, setKatMotor] = useState(project.settings.katMotor ?? DEFAULT_KAT.motor);
   const [katPanel, setKatPanel] = useState(project.settings.katPanel ?? DEFAULT_KAT.panel);
+  const [cbDownsize, setCbDownsize] = useState(project.settings.cbDownsizeEnabled !== false);
+  const [katPanelMin, setKatPanelMin] = useState(project.settings.katPanelMin ?? DEFAULT_KAT_PANEL_MIN);
+  const [cbElecIr, setCbElecIr] = useState(project.settings.cbElectronicIrEnabled !== false);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -115,6 +118,9 @@ export function ProjectInfoModal({
     setKatLoad(project.settings.katLoad ?? DEFAULT_KAT.load);
     setKatMotor(project.settings.katMotor ?? DEFAULT_KAT.motor);
     setKatPanel(project.settings.katPanel ?? DEFAULT_KAT.panel);
+    setCbDownsize(project.settings.cbDownsizeEnabled !== false);
+    setKatPanelMin(project.settings.katPanelMin ?? DEFAULT_KAT_PANEL_MIN);
+    setCbElecIr(project.settings.cbElectronicIrEnabled !== false);
   }, [open, project]);
 
   if (!open) return null;
@@ -157,6 +163,9 @@ export function ProjectInfoModal({
         katLoad: clampKatInput(katLoad, DEFAULT_KAT.load),
         katMotor: clampKatInput(katMotor, DEFAULT_KAT.motor),
         katPanel: clampKatInput(katPanel, DEFAULT_KAT.panel),
+        cbDownsizeEnabled: cbDownsize,
+        katPanelMin: clampKatInput(katPanelMin, DEFAULT_KAT_PANEL_MIN),
+        cbElectronicIrEnabled: cbElecIr,
       },
     });
     onClose();
@@ -439,6 +448,33 @@ export function ProjectInfoModal({
                 In ≥ Kat × Ib. Áp cho lộ không nhập Kat riêng (ô Kat trống trong Excel). Mặc định 1.00 / 1.25 / 1.10:
                 tải thường theo IEC (Ib ≤ In ≤ Iz), động cơ giữ dự phòng dòng khởi động, tủ dự phòng 10% để giữ chọn lọc.
                 CB cấp tủ luôn ≥ CB lộ ra lớn nhất.
+              </div>
+              <div className="border-t border-slate-200 pt-2 space-y-2">
+                <div className="font-semibold text-slate-700">Tự tối ưu CB tủ</div>
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input type="checkbox" checked={cbDownsize} onChange={(e) => setCbDownsize(e.target.checked)} />
+                  A. Hạ 1 cấp CB tủ khi cấp chọn theo Kat dư &gt; 15%, nếu cấp dưới vẫn ≥ Kat tối thiểu × Ib
+                  <input
+                    type="number"
+                    min={1}
+                    max={2.5}
+                    step={0.05}
+                    value={katPanelMin}
+                    disabled={!cbDownsize}
+                    onChange={(e) => setKatPanelMin(Number(e.target.value))}
+                    className="w-20 px-2 py-1 font-mono tabular-nums bg-white border border-slate-300 rounded disabled:opacity-50"
+                    aria-label="Kat tối thiểu của tủ"
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input type="checkbox" checked={cbElecIr} onChange={(e) => setCbElecIr(e.target.checked)} />
+                  B. ACB / MCCB điện tử chỉnh Ir sát Kat × Ib (bước 0,05 In), chọn cáp theo Ir
+                </label>
+                <div className="text-[11px] text-slate-500">
+                  VD Ib 526A, Kat 1.2: không tối ưu → CB 800A; A → 630A. Ib 1.677A: A → ACB 2000A; chỉ B → ACB 2500AF Ir
+                  2125A. MCCB tủ ≥ 400A tự dùng bộ cắt điện tử (NSX400/630 chỉ có Micrologic). Lộ nhập tay CB và lộ tải
+                  cuối không áp dụng A.
+                </div>
               </div>
             </div>
             <div className="col-span-full border border-slate-200 rounded p-3 space-y-2">

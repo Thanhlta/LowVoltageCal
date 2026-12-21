@@ -90,6 +90,83 @@ export const DEFAULT_KAT = { load: 1.0, motor: 1.25, panel: 1.1 } as const;
 
 type KatSettings = { katLoad?: number; katMotor?: number; katPanel?: number };
 
+/** Kat tối thiểu của tủ khi tự hạ cấp CB (phương án A) — IEC 60364: Ib ≤ In */
+export const DEFAULT_KAT_PANEL_MIN = 1.0;
+/** Phương án A: chỉ hạ cấp khi In chọn theo Kat dư quá tỷ lệ này so với Kat × Ib */
+export const CB_DOWNSIZE_OVERSHOOT = 0.15;
+/** Phương án B: MCCB tủ từ cỡ này tự dùng bộ cắt điện tử (NSX400/630 chỉ có Micrologic) */
+export const AUTO_ELECTRONIC_PANEL_MCCB_A = 400;
+/** Phương án B: dải và bước chỉnh Ir/In của bộ cắt điện tử */
+export const IR_RATIO_RANGE = { min: 0.4, step: 0.05 } as const;
+/** Ib > tỷ lệ này × In (hoặc Ir) → cảnh báo "CB mang tải sát định mức" */
+export const CB_HIGH_LOAD_RATIO = 0.9;
+
+/** Tùy chọn tối ưu CB truyền vào evaluateSegment */
+export interface BreakerOptimizeOptions {
+  /** Phương án A: hạ 1 cấp CB tủ khi dư nhiều */
+  downsize: boolean;
+  /** Kat tối thiểu cho phương án A */
+  katMin: number;
+  /** Phương án B: bộ cắt điện tử chỉnh Ir */
+  electronicIr: boolean;
+}
+
+export function getBreakerOptimizeOptions(settings?: {
+  cbDownsizeEnabled?: boolean;
+  katPanelMin?: number;
+  cbElectronicIrEnabled?: boolean;
+}): BreakerOptimizeOptions {
+  return {
+    downsize: settings?.cbDownsizeEnabled !== false,
+    katMin: clampKat(settings?.katPanelMin, DEFAULT_KAT_PANEL_MIN),
+    electronicIr: settings?.cbElectronicIrEnabled !== false,
+  };
+}
+
+/** Cấp CB chuẩn ngay dưới inA (null nếu inA là cấp nhỏ nhất) */
+function previousStandardBreakerIn(inA: number): number | null {
+  let prev: number | null = null;
+  for (const r of BREAKER_RATINGS_A) {
+    if (r >= inA) return prev;
+    prev = r;
+  }
+  return prev;
+}
+
+/**
+ * Phương án A — chọn In tủ tối ưu: cấp chuẩn theo Kat × Ib; nếu cấp đó dư > CB_DOWNSIZE_OVERSHOOT so với
+ * Kat × Ib mà cấp ngay dưới vẫn ≥ max(Kat_min × Ib, sàn In) thì dùng cấp dưới.
+ */
+export function pickOptimizedPanelBreakerIn(
+  ibA: number,
+  kat: number,
+  katMin: number,
+  floorA = 0
+): { inA: number; downsized: boolean } {
+  const target = Math.max(ibA * kat, floorA);
+  const inA = pickStandardBreakerIn(target);
+  if (katMin >= kat) return { inA, downsized: false };
+  const lower = previousStandardBreakerIn(inA);
+  // Cấp dưới phải ≥ Kat_min × Ib, ≥ sàn In (CB lộ ra / In MBA) và mang tải ≤ 90% (không báo "CB sát định mức")
+  if (
+    lower !== null &&
+    inA > target * (1 + CB_DOWNSIZE_OVERSHOOT) &&
+    lower >= Math.max(ibA * katMin, ibA / CB_HIGH_LOAD_RATIO, floorA, 6)
+  ) {
+    return { inA: lower, downsized: true };
+  }
+  return { inA, downsized: false };
+}
+
+/**
+ * Phương án B — Ir của bộ cắt điện tử: bội số nhỏ nhất của bước 0,05 In (≥ 0,4 In) đạt ≥ target; tối đa In.
+ */
+export function pickElectronicIrA(inA: number, targetA: number): number {
+  const { min, step } = IR_RATIO_RANGE;
+  const ratio = Math.max(min, Math.ceil((targetA / inA - 1e-9) / step) * step);
+  return ratio >= 1 ? inA : Math.round(inA * ratio);
+}
+
 /** Tải có dòng khởi động lớn → giữ Kat cao để CB không nhảy khi khởi động */
 export function isMotorLikeLoad(node: DistributionNode): boolean {
   return (
@@ -271,6 +348,24 @@ export function isControlCircuit(n: Pick<DistributionNode, 'kind' | 'name'>): bo
   const name = n.name ?? '';
   if (/(^|[^a-zà-ỹ])tủ([^a-zà-ỹ]|$)|panel|cabinet|\bMCC\b/i.test(name)) return false;
   return n.kind === 'LOAD' && /(^|[^a-z])(control|ctrl)([^a-z]|$)|điều khiển|(^|[\s\-_.])đk([\s\-_.]|$)/i.test(name);
+}
+
+/**
+ * Số cực CB lộ 1 pha (quy ước TPL 21/12/2026):
+ * - Lộ ổ cắm có chống rò (RCBO / MCCB+RCD) → 2P (cắt cả trung tính).
+ * - Lộ điều khiển (Control) → MCB 2P.
+ * - Lộ cấp tủ 1 pha → 2P (cách ly trung tính khi bảo trì tủ).
+ * - Các lộ tải 1 pha còn lại dùng MCB → 1P; MCCB 1 pha → 2P.
+ */
+export function singlePhaseBreakerPoles(
+  n: Pick<DistributionNode, 'kind' | 'name'>,
+  /** Loại thiết bị: MCB / MCCB / ACB / RCBO / MCCB+RCD / MCCB-RCD */
+  device: string
+): '1P' | '2P' {
+  if (device !== 'MCB') return '2P';
+  if (n.kind !== 'LOAD') return '2P';
+  if (isControlCircuit(n)) return '2P';
+  return '1P';
 }
 
 /**
@@ -730,6 +825,10 @@ function evaluateSegment(params: {
   skipDropCheck?: boolean;
   /** Lộ động cơ 3 pha qua bộ khởi động / biến tần: cáp 3 lõi + PE, không có trung tính */
   noNeutral?: boolean;
+  /** Tối ưu CB (phương án A / B); không truyền → không tối ưu */
+  breakerOpt?: BreakerOptimizeOptions;
+  /** Nút không nhập Kat riêng (Kat lấy theo dự án) — chỉ khi đó mới được hạ cấp CB (phương án A) */
+  katIsProjectDefault?: boolean;
 }): CalculatedNodeResult {
   const {
     nodeId,
@@ -784,9 +883,16 @@ function evaluateSegment(params: {
   /** In tối thiểu cần cho một dòng tải cho trước (đã gồm Kat và ràng buộc In MBA) */
   const requiredBreakerIn = (currentA: number) =>
     pickStandardBreakerIn(Math.max(currentA * kat, minInA));
+  const breakerOpt = params.breakerOpt;
+  // Phương án A: chỉ cho tủ (không áp lộ tải cuối — động cơ cần dự phòng dòng khởi động), CB tự chọn, Kat theo dự án
+  const optimizedPanelIn =
+    breaker.autoSelect && breakerOpt?.downsize && kind !== 'LOAD' && params.katIsProjectDefault
+      ? pickOptimizedPanelBreakerIn(feederDesignCurrentA, kat, breakerOpt.katMin, minInA)
+      : null;
   const selectedBreakerInA = breaker.autoSelect
-    ? requiredBreakerIn(feederDesignCurrentA)
+    ? optimizedPanelIn?.inA ?? requiredBreakerIn(feederDesignCurrentA)
     : breaker.manualInA;
+  const breakerDownsized = !!optimizedPanelIn?.downsized;
   const selectedBreakerType = breaker.autoSelect
     ? pickDefaultBreakerType(selectedBreakerInA, kind)
     : breaker.type;
@@ -799,11 +905,28 @@ function evaluateSegment(params: {
         ? 'B' // giữ đường cong B đã chọn (vd. do "Tự động khắc phục" để đạt cắt từ)
         : 'C'
       : selectedBreakerType === 'ACB' ||
-          (breaker.curve === 'ELEC' && selectedBreakerInA >= MIN_ELECTRONIC_MCCB_A)
+          (breaker.curve === 'ELEC' && selectedBreakerInA >= MIN_ELECTRONIC_MCCB_A) ||
+          // Phương án B: MCCB tủ cỡ lớn dùng bộ cắt điện tử (NSX400/630 chỉ có Micrologic)
+          (breakerOpt?.electronicIr && kind !== 'LOAD' && selectedBreakerInA >= AUTO_ELECTRONIC_PANEL_MCCB_A)
         ? 'ELEC' // giữ bộ cắt điện tử đã chọn cho MCCB (vd. do "Tự động khắc phục" để đạt cắt nguồn)
         : 'TM'
     : breaker.curve;
   const isdMultiple = selectedBreakerCurve === 'ELEC' ? clampIsd(breaker.isdMultiple) : undefined;
+  /**
+   * Phương án B: Ir của bộ cắt điện tử chỉnh sát Kat × Ib (CB tự chọn). Dòng bảo vệ quá tải của lộ
+   * (protA) = Ir khi có chỉnh, ngược lại = In — dùng chọn cáp (Iz ≥ Ir), kiểm tra quá tải và ngưỡng Isd × Ir.
+   */
+  const breakerIrA =
+    breaker.autoSelect && breakerOpt?.electronicIr && selectedBreakerCurve === 'ELEC'
+      ? pickElectronicIrA(
+          selectedBreakerInA,
+          Math.max(feederDesignCurrentA * kat, feederDesignCurrentA / CB_HIGH_LOAD_RATIO, minInA)
+        )
+      : undefined;
+  const irAdjusted = breakerIrA !== undefined && breakerIrA < selectedBreakerInA;
+  const protA = irAdjusted ? breakerIrA! : selectedBreakerInA;
+  /** Ký hiệu dòng bảo vệ trong thông báo: "Ir CB (2125A)" hoặc "In CB (2500A)" */
+  const protLabel = irAdjusted ? `Ir CB (${protA}A)` : `In CB (${protA}A)`;
 
   // Chống dòng rò 30mA: bắt buộc cho lộ ổ cắm ≤ 32A (IEC 60364-4-41 §411.3.3), áp dụng cho mọi lộ ổ cắm.
   // MCB → RCBO (IEC 61009-1); MCCB → MCCB + khối RCD. ACB không áp dụng.
@@ -960,7 +1083,7 @@ function evaluateSegment(params: {
       for (const c of candidates) {
         const candidate = computeCableMetrics(c.sectionMm2, c.runs);
         if (
-          candidate.correctedAmpacityA >= selectedBreakerInA &&
+          candidate.correctedAmpacityA >= protA &&
           candidate.sectionMm2 * c.runs >= minThermalSectionMm2 &&
           okDrop(candidate.segmentDropPercent)
         ) {
@@ -1045,7 +1168,7 @@ function evaluateSegment(params: {
     };
     if (cable.autoSelect) {
       const ok = BUSWAY_CATALOG.filter(
-        (b) => b.ratedA * kAmb >= selectedBreakerInA && (b.icwKa * 1000) ** 2 >= faultI2t
+        (b) => b.ratedA * kAmb >= protA && (b.icwKa * 1000) ** 2 >= faultI2t
       );
       const pick = (lim: number) => ok.find((b) => bwMetrics(b).segmentDropPercent <= lim);
       const remaining = allowedDropPercent - upstreamDropPercent;
@@ -1056,7 +1179,7 @@ function evaluateSegment(params: {
         BUSWAY_CATALOG[BUSWAY_CATALOG.length - 1];
     } else {
       busway =
-        BUSWAY_CATALOG.find((b) => b.ratedA >= (cable.buswayRatingA || selectedBreakerInA)) ??
+        BUSWAY_CATALOG.find((b) => b.ratedA >= (cable.buswayRatingA || protA)) ??
         BUSWAY_CATALOG[BUSWAY_CATALOG.length - 1];
     }
     chosen = bwMetrics(busway);
@@ -1115,34 +1238,49 @@ function evaluateSegment(params: {
   // Kiểm tra các điều kiện kỹ thuật
   const issues: CheckIssue[] = [];
 
-  if (ib > selectedBreakerInA) {
+  // Ghi chú tối ưu CB (phương án A / B) — INFO, không ảnh hưởng trạng thái
+  if (breakerDownsized || irAdjusted) {
+    const fullIn = requiredBreakerIn(feederDesignCurrentA);
+    issues.push({
+      code: 'CB_OPTIMIZED',
+      severity: 'INFO',
+      message: breakerDownsized
+        ? `CB tủ hạ 1 cấp: ${fullIn}A → ${selectedBreakerInA}A (Kat × Ib = ${(kat * feederDesignCurrentA).toFixed(0)}A; In / Ib = ${(selectedBreakerInA / feederDesignCurrentA).toFixed(2)}).`
+        : `Bộ cắt điện tử chỉnh Ir = ${protA}A (${(protA / selectedBreakerInA).toFixed(2)} × In ${selectedBreakerInA}A) sát Kat × Ib = ${(kat * feederDesignCurrentA).toFixed(0)}A; cáp chọn theo Ir.`,
+      recommendation: breakerDownsized
+        ? `Tối ưu tự động (thông tin dự án → Tự tối ưu CB tủ). Cần giữ dự phòng Kat đầy đủ: nhập Kat riêng cho tủ hoặc tắt tùy chọn A.`
+        : `Ghi rõ giá trị chỉnh Ir trên sơ đồ / bảng thiết bị. Tắt tùy chọn B trong thông tin dự án nếu muốn chọn cáp theo In khung.`,
+    });
+  }
+
+  if (ib > protA) {
     const recIn = requiredBreakerIn(ib);
     issues.push({
       code: 'CB_OVERLOAD',
       severity: 'FAIL',
-      message: `Dòng tải Ib (${ib.toFixed(1)}A) vượt quá In CB (${selectedBreakerInA}A).`,
+      message: `Dòng tải Ib (${ib.toFixed(1)}A) vượt quá ${protLabel}.`,
       recommendation: `Nâng dòng định mức CB lên tối thiểu ${recIn}A (In ≥ Kat×Ib = ${kat.toFixed(2)}×${ib.toFixed(1)}A) hoặc bật "Tự chọn CB"; đồng thời đảm bảo cáp có Iz ≥ ${recIn}A.`,
       action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
       secondaryAction: !breaker.autoSelect
         ? { label: 'Bật Tự chọn CB', kind: 'SET_BREAKER_AUTO' }
         : undefined,
     });
-  } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > selectedBreakerInA) {
+  } else if (upsCalc && upsCalc.enabled && upsCalc.inputCurrentWithChargeA > protA) {
     const recIn = requiredBreakerIn(upsCalc.inputCurrentWithChargeA);
     issues.push({
       code: 'UPS_FEEDER_CB',
       severity: 'FAIL',
-      message: `Dòng đầu vào UPS gồm nạp ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A) vượt quá In CB cấp nguồn (${selectedBreakerInA}A).`,
+      message: `Dòng đầu vào UPS gồm nạp ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A) vượt quá ${protLabel} cấp nguồn.`,
       recommendation: `Nâng CB đầu vào tủ UPS lên tối thiểu ${recIn}A để đủ cấp cả dòng tải và dòng sạc ắc quy (${upsCalc.inputCurrentWithChargeA.toFixed(1)}A).`,
       action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
     });
-  } else if (ib > selectedBreakerInA * 0.9) {
+  } else if (ib > protA * CB_HIGH_LOAD_RATIO) {
     const recIn = requiredBreakerIn(ib);
-    if (recIn > selectedBreakerInA) {
+    if (recIn > protA) {
       issues.push({
         code: 'CB_HIGH_LOAD',
         severity: 'WARNING',
-        message: `CB đang mang tải sát định mức (${((ib / selectedBreakerInA) * 100).toFixed(1)}%: Ib=${ib.toFixed(1)}A vs In=${selectedBreakerInA}A), dễ nhảy nhiệt nhầm.`,
+        message: `CB đang mang tải sát định mức (${((ib / protA) * 100).toFixed(1)}%: Ib=${ib.toFixed(1)}A vs ${irAdjusted ? "Ir" : "In"}=${protA}A), dễ nhảy nhiệt nhầm.`,
         recommendation: `Nên nâng CB lên cấp ${recIn}A (In ≥ Kat×Ib = ${kat.toFixed(2)}×${ib.toFixed(1)}A) để đảm bảo dự phòng nhiệt và tuổi thọ tiếp điểm; kiểm tra cáp đạt Iz ≥ ${recIn}A.`,
         action: { label: `Nâng CB → ${recIn}A`, kind: 'SET_BREAKER_IN', valueNum: recIn },
         secondaryAction: !breaker.autoSelect
@@ -1167,19 +1305,19 @@ function evaluateSegment(params: {
     });
   }
 
-  if (chosen.correctedAmpacityA < selectedBreakerInA) {
+  if (chosen.correctedAmpacityA < protA) {
     const recCable = findRecommendedCableText(
-      selectedBreakerInA,
+      protA,
       Math.max(0.5, allowedDropPercent - upstreamDropPercent),
       minThermalSectionMm2
     );
     issues.push({
       code: 'CABLE_AMPACITY',
       severity: 'FAIL',
-      message: `Dòng cho phép cáp Iz (${chosen.correctedAmpacityA}A) nhỏ hơn In CB (${selectedBreakerInA}A).`,
+      message: `Dòng cho phép cáp Iz (${chosen.correctedAmpacityA}A) nhỏ hơn ${protLabel}.`,
       recommendation: recCable
-        ? `Tăng tiết diện cáp lên ${recCable.text} (Iz=${recCable.iz}A ≥ In=${selectedBreakerInA}A), hoặc giảm số mạch đi chung (K2) / đặt cáp trên thang cáp thoáng (PP E).`
-        : `Tăng số sợi cáp chạy song song trên mỗi pha (2–4 sợi) hoặc chuyển phương pháp lắp đặt sang thang cáp (PP E/F) để tăng dòng cho phép Iz ≥ ${selectedBreakerInA}A.`,
+        ? `Tăng tiết diện cáp lên ${recCable.text} (Iz=${recCable.iz}A ≥ ${irAdjusted ? "Ir" : "In"}=${protA}A), hoặc giảm số mạch đi chung (K2) / đặt cáp trên thang cáp thoáng (PP E).`
+        : `Tăng số sợi cáp chạy song song trên mỗi pha (2–4 sợi) hoặc chuyển phương pháp lắp đặt sang thang cáp (PP E/F) để tăng dòng cho phép Iz ≥ ${protA}A.`,
       action: recCable
         ? {
             label: `Đặt cáp ${recCable.runs > 1 ? `${recCable.runs}×` : ''}${recCable.sectionMm2}mm²`,
@@ -1236,7 +1374,7 @@ function evaluateSegment(params: {
 
   if (chosen.sectionMm2 * chosen.runs < minThermalSectionMm2) {
     const recThermal = findRecommendedCableText(
-      selectedBreakerInA,
+      protA,
       Math.max(0.5, allowedDropPercent - upstreamDropPercent),
       minThermalSectionMm2
     );
@@ -1274,7 +1412,7 @@ function evaluateSegment(params: {
   } else if (cumulativeDropPercent > allowedDropPercent) {
     const maxSegDrop = Math.max(0.2, allowedDropPercent - upstreamDropPercent);
     const recDrop = findRecommendedCableText(
-      selectedBreakerInA,
+      protA,
       maxSegDrop,
       minThermalSectionMm2
     );
@@ -1339,7 +1477,7 @@ function evaluateSegment(params: {
   // Ngưỡng cắt tức thời ĐẢM BẢO cắt (cận trên dung sai):
   // MCB IEC 60898-1: B 5In, C 10In, D 20In · MCCB nhiệt-từ 10In ±20% → 12In · ACB/điện tử Isd 8In ±10% → 8.8In
   const magMultiplier = magTripMultiplier(selectedBreakerCurve, selectedBreakerType, 'max', isdMultiple);
-  const magThresholdA = selectedBreakerInA * magMultiplier;
+  const magThresholdA = protA * magMultiplier;
   const magThresholdKa = magThresholdA / 1000;
 
   // Lmax: chiều dài cáp lớn nhất để Ik1 min cuối tuyến còn ≥ ngưỡng cắt từ,
@@ -1398,7 +1536,7 @@ function evaluateSegment(params: {
           ? 6
           : 2
         : 3;
-    const neededIsd = Math.floor(((ik1MinKa * 1000) / (1.1 * selectedBreakerInA)) * 2) / 2; // bước 0,5
+    const neededIsd = Math.floor(((ik1MinKa * 1000) / (1.1 * protA)) * 2) / 2; // bước 0,5
     const isdFix = canUseElectronic && neededIsd >= minIsd ? Math.min(ISD_RANGE.max, neededIsd) : null;
     const isdAction: CheckIssueAction | undefined =
       isdFix !== null
@@ -1427,7 +1565,7 @@ function evaluateSegment(params: {
       recommendation: canFixWithCurveB
         ? `Đổi MCB sang đường cong B (ngưỡng ${(selectedBreakerInA * 5 / 1000).toFixed(2)}kA) nếu không phải động cơ; hoặc lắp thêm RCD/RCBO chống rò đất; hoặc tăng tiết diện lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax ≥ ${cable.lengthM}m.`
         : isdFix !== null
-          ? `${selectedBreakerCurve === 'ELEC' ? 'Chỉnh' : 'Dùng bộ cắt điện tử (Micrologic / ETS…) và chỉnh'} ngưỡng ngắn mạch có trễ Isd = ${isdFix}×Ir (tsd ≤ 0,4 s): ngưỡng ${((isdFix * 1.1 * selectedBreakerInA) / 1000).toFixed(2)}kA ≤ Ik1 min — không cần tăng cáp. Hoặc lắp RCD, hoặc tăng tiết diện lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`}.`
+          ? `${selectedBreakerCurve === 'ELEC' ? 'Chỉnh' : 'Dùng bộ cắt điện tử (Micrologic / ETS…) và chỉnh'} ngưỡng ngắn mạch có trễ Isd = ${isdFix}×Ir (tsd ≤ 0,4 s): ngưỡng ${((isdFix * 1.1 * protA) / 1000).toFixed(2)}kA ≤ Ik1 min — không cần tăng cáp. Hoặc lắp RCD, hoặc tăng tiết diện lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`}.`
           : `Lắp thêm thiết bị bảo vệ rò đất RCD/RCBO (30–300mA) hoặc tăng tiết diện cáp lên ${nextSecRow ? `${nextSecRow.sectionMm2}mm²` : `≥ ${minSecForLen}mm²`} để Lmax (${maxProtectedLengthM}m) ≥ L tuyến (${cable.lengthM}m).`,
       action: canFixWithCurveB
         ? { label: 'Đổi CB đường cong B', kind: 'SET_BREAKER_CURVE_B' }
@@ -1632,7 +1770,11 @@ function evaluateSegment(params: {
     ...(isSpare ? [] : [raceway.status]),
   ]);
   // ACB (tổng / lộ lớn) cắt cả trung tính 4P: chuyển nguồn MBA ↔ MPĐ, liên lạc thanh cái, TN-S nhiều điểm nối đất
-  const polesLabel = isSinglePhase ? '2P' : rcdDevice || selectedBreakerType === 'ACB' ? '4P' : '3P';
+  const polesLabel = isSinglePhase
+    ? singlePhaseBreakerPoles({ kind, name }, rcdDevice ?? selectedBreakerType)
+    : rcdDevice || selectedBreakerType === 'ACB'
+      ? '4P'
+      : '3P';
   const rcd = rcdDevice
     ? {
         device: rcdDevice,
@@ -1694,9 +1836,12 @@ function evaluateSegment(params: {
         ? `RCBO ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA) ${rcd.idnMa}mA`
         : `MCCB ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA) + RCD ${rcd.idnMa}mA`
       : `${selectedBreakerType} ${polesLabel} ${selectedBreakerInA}A (${selectedBreakerIcuKa}kA)${
-          isdMultiple !== undefined && breaker.isdMultiple !== undefined ? ` Isd ${isdMultiple}×Ir` : ''
+          (irAdjusted ? ` Ir ${protA}A` : '') +
+          (isdMultiple !== undefined && breaker.isdMultiple !== undefined ? ` Isd ${isdMultiple}×Ir` : '')
         }`,
     isdMultiple,
+    breakerIrA: irAdjusted ? protA : undefined,
+    breakerDownsized: breakerDownsized || undefined,
     rcd,
     segmentImpedance: {
       rOhm: Number(chosen.rSeg.toFixed(5)),
@@ -2985,6 +3130,7 @@ export function assignSpdToPanels(
 
 function calculateSystemCore(project: Project): SystemCalculationResult {
   const { settings } = project;
+  const breakerOpt = getBreakerOptimizeOptions(settings);
   const substations = getNormalizedSubstations(project);
   const projectBreakerBrand: BreakerBrand = settings.breakerBrand || 'SCHNEIDER';
 
@@ -3188,6 +3334,8 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
         segmentDropCapPercent: dropBudget.segmentCap(rootMsb, 0),
         projectBreakerBrand,
         upsCalc: rootMsbUpsCalc,
+        breakerOpt,
+        katIsProjectDefault: typeof rootMsb.safetyFactor !== 'number',
       });
 
       // CB tổng MBA → MSB: không nên vượt ≈ 1.25 × In MBA (MBA mất bảo vệ quá tải, cáp tổng / ATS phình to)
@@ -3268,6 +3416,8 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
             minBreakerInA: child.children.length > 0 ? outgoingBreakerFloorA(child) : undefined,
             projectBreakerBrand,
             upsCalc: childUpsCalc,
+            breakerOpt,
+            katIsProjectDefault: typeof child.safetyFactor !== 'number',
           });
 
           // Kdt đặt sai cấp: tủ con có S tính toán lớn hơn tủ cấp nguồn (Kdt tủ cha < 1 nhưng tủ con gánh gần hết tải)
