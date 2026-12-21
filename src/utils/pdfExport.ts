@@ -13,6 +13,7 @@ import {
 } from '../types/electrical';
 import {
   normalizePdfExportOptions,
+  orderScheduleRows,
   PdfExportOptions,
   resolveScheduleColumns,
   ScheduleColumnDef,
@@ -337,6 +338,74 @@ interface TableColumn {
   width: number;
   align?: 'left' | 'right' | 'center';
   mono?: boolean;
+  /** Chữ dài hơn ô → xuống dòng, dòng bảng tự cao lên */
+  wrap?: boolean;
+}
+
+/** Khoảng cách dòng chữ trong ô bảng (đơn vị thiết kế logic) */
+const CELL_LINE_H = 22;
+const CELL_PAD_X = 10;
+
+/** Ngắt chữ theo khoảng trắng cho vừa maxW; từ quá dài thì cắt theo ký tự */
+function wrapCellText(text: string, maxW: number, measure: (s: string) => number): string[] {
+  const lines: string[] = [];
+  let cur = '';
+  for (const word of text.split(' ')) {
+    const cand = cur ? `${cur} ${word}` : word;
+    if (measure(cand) <= maxW) {
+      cur = cand;
+      continue;
+    }
+    if (cur) lines.push(cur);
+    let w = word;
+    while (w.length > 1 && measure(w) > maxW) {
+      let k = w.length - 1;
+      while (k > 1 && measure(w.slice(0, k)) > maxW) k--;
+      // Ưu tiên ngắt sau dấu nối trong mã (UPS-PRO-3F → UPS-PRO- / 3F)
+      const sep = Math.max(...['-', '/', '_', '.', '·'].map((c) => w.slice(0, k).lastIndexOf(c)));
+      if (sep > 0 && sep < k - 1) k = sep + 1;
+      lines.push(w.slice(0, k));
+      w = w.slice(k);
+    }
+    cur = w;
+  }
+  if (cur || lines.length === 0) lines.push(cur);
+  return lines;
+}
+
+/**
+ * Bố cục 1 dòng bảng: các cột wrap được ngắt dòng, chiều cao dòng = max(rowH, số dòng chữ).
+ * measureFor(col) trả hàm đo độ rộng chữ (cùng đơn vị với maxW truyền vào qua toMeasureUnit).
+ */
+function layoutTableRow(
+  columns: TableColumn[],
+  values: string[],
+  rowH: number,
+  measureFor: (col: TableColumn) => (s: string) => number,
+  toMeasureUnit: (w: number) => number = (w) => w
+): { h: number; lines: (string[] | null)[] } {
+  let maxLines = 1;
+  const lines = columns.map((col, i) => {
+    if (!col.wrap) return null;
+    const ls = wrapCellText(values[i] ?? '', toMeasureUnit(col.width - CELL_PAD_X * 2), measureFor(col));
+    maxLines = Math.max(maxLines, ls.length);
+    return ls;
+  });
+  const h = maxLines > 1 ? Math.max(rowH, maxLines * CELL_LINE_H + 18) : rowH;
+  return { h, lines };
+}
+
+function canvasRowLayout(
+  ctx: CanvasRenderingContext2D,
+  columns: TableColumn[],
+  values: string[],
+  rowH: number,
+  bold?: boolean
+) {
+  return layoutTableRow(columns, values, rowH, (col) => {
+    ctx.font = `${bold ? '700' : '500'} 17.5px ${col.mono ? FONT_MONO : FONT_SANS}`;
+    return (str) => ctx.measureText(str).width;
+  });
 }
 
 function drawTableHeaderRow(
@@ -345,6 +414,9 @@ function drawTableHeaderRow(
   y: number,
   rowH: number
 ): number {
+  ctx.font = `700 18px ${FONT_SANS}`;
+  const layout = layoutTableRow(columns, columns.map((c) => c.label), rowH, () => (str) => ctx.measureText(str).width);
+  rowH = layout.h;
   ctx.fillStyle = '#334155';
   ctx.fillRect(MARGIN_X, y, CONTENT_W, rowH);
 
@@ -371,14 +443,11 @@ function drawTableHeaderRow(
         : col.align === 'center'
           ? curX + col.width / 2
           : curX + pad;
-    drawTruncatedText(
-      ctx,
-      col.label,
-      tx,
-      y + rowH * 0.65,
-      col.width - pad * 2,
-      col.align || 'left'
-    );
+    const labelLines = layout.lines[i] ?? [col.label];
+    const top = y + (rowH - labelLines.length * CELL_LINE_H) / 2;
+    labelLines.forEach((line, li) => {
+      drawTruncatedText(ctx, line, tx, top + CELL_LINE_H * li + 17, col.width - pad * 2, col.align || 'left');
+    });
     curX += col.width;
   }
 
@@ -419,6 +488,9 @@ function drawTableDataRow(
   rowH: number,
   opts?: { highlightBg?: string; bold?: boolean; statusColor?: string }
 ): number {
+  const layout = canvasRowLayout(ctx, columns, values, rowH, opts?.bold);
+  const minRowH = rowH;
+  rowH = layout.h;
   if (opts?.highlightBg) {
     ctx.fillStyle = opts.highlightBg;
     ctx.fillRect(MARGIN_X, y, CONTENT_W, rowH);
@@ -452,14 +524,22 @@ function drawTableDataRow(
           ? curX + col.width / 2
           : curX + pad;
 
-    drawTruncatedText(
-      ctx,
-      values[i] ?? '',
-      tx,
-      y + rowH * 0.65,
-      col.width - pad * 2,
-      col.align || 'left'
-    );
+    const wrapped = layout.lines[i];
+    if (wrapped) {
+      const top = y + (rowH - wrapped.length * CELL_LINE_H) / 2;
+      wrapped.forEach((line, li) => {
+        drawTruncatedText(ctx, line, tx, top + CELL_LINE_H * li + 17, col.width - pad * 2, col.align || 'left');
+      });
+    } else {
+      drawTruncatedText(
+        ctx,
+        values[i] ?? '',
+        tx,
+        y + rowH / 2 + minRowH * 0.15,
+        col.width - pad * 2,
+        col.align || 'left'
+      );
+    }
     curX += col.width;
   }
 
@@ -536,6 +616,7 @@ function buildSection1AndScheduleRows(
     width: d.width,
     align: d.align,
     mono: d.mono,
+    wrap: d.wrap,
   }));
   const hasTextSections =
     opts.sections.sources ||
@@ -556,9 +637,9 @@ function buildSection1AndScheduleRows(
   };
 }
 
-function scheduleRowCells(row: CalculatedNodeResult, defs: ScheduleColumnDef[]) {
+function scheduleRowCells(row: CalculatedNodeResult, defs: ScheduleColumnDef[], parentCode: string) {
   return {
-    values: defs.map((d) => d.value(row)),
+    values: defs.map((d) => d.value(row, parentCode)),
     statusColor: statusColorOf(row),
     isPanel: isPanelKind(row.kind),
   };
@@ -973,8 +1054,11 @@ export async function buildPdfReportPages(
 
   y = drawTableHeaderRow(ctx, scheduleCols, y, rowH);
 
-  for (const row of calc.orderedNodes) {
-    if (y + rowH > PAGE_H - MARGIN_BOTTOM) {
+  for (const { row, isBlockHeader, parentCode } of orderScheduleRows(calc.orderedNodes)) {
+    const { values: rowValues, statusColor } = scheduleRowCells(row, scheduleDefs, parentCode);
+    const isPanel = isBlockHeader;
+    const thisRowH = canvasRowLayout(ctx, scheduleCols, rowValues, rowH, isPanel).h;
+    if (y + thisRowH > PAGE_H - MARGIN_BOTTOM) {
       pages.push(canvas);
       const next = createPageCanvas();
       canvas = next.canvas;
@@ -989,8 +1073,6 @@ export async function buildPdfReportPages(
       );
       y = drawTableHeaderRow(ctx, scheduleCols, MARGIN_TOP + 24, rowH);
     }
-
-    const { values: rowValues, statusColor, isPanel } = scheduleRowCells(row, scheduleDefs);
 
     y = drawTableDataRow(
       ctx,
@@ -1272,6 +1354,17 @@ function drawPdfTableHeaderRow(
   y: number,
   rowH: number
 ): number {
+  const layout = layoutTableRow(
+    columns,
+    columns.map((c) => c.label),
+    rowH,
+    () => (str) => {
+      setPdfFont(doc, str, { bold: true, sizePt: pt(16.8) });
+      return doc.getTextWidth(str);
+    },
+    (w) => mw(w)
+  );
+  rowH = layout.h;
   doc.setFillColor('#334155');
   doc.setDrawColor('#475569');
   doc.setLineWidth(mh(1.2));
@@ -1292,11 +1385,15 @@ function drawPdfTableHeaderRow(
         : col.align === 'center'
           ? curX + col.width / 2
           : curX + pad;
-    drawPdfTruncatedText(doc, col.label, mx(tx), my(y + rowH * 0.65), mw(col.width - pad * 2), {
-      bold: true,
-      sizePt: pt(16.8),
-      color: '#FFFFFF',
-      align: col.align || 'left',
+    const labelLines = layout.lines[i] ?? [col.label];
+    const top = y + (rowH - labelLines.length * CELL_LINE_H) / 2;
+    labelLines.forEach((line, li) => {
+      drawPdfTruncatedText(doc, line, mx(tx), my(top + CELL_LINE_H * li + 17), mw(col.width - pad * 2), {
+        bold: true,
+        sizePt: pt(16.8),
+        color: '#FFFFFF',
+        align: col.align || 'left',
+      });
     });
     curX += col.width;
   }
@@ -1308,6 +1405,25 @@ function drawPdfTableHeaderRow(
   return y + rowH;
 }
 
+function pdfRowLayout(
+  doc: jsPDF,
+  columns: TableColumn[],
+  values: string[],
+  rowH: number,
+  bold?: boolean
+) {
+  return layoutTableRow(
+    columns,
+    values,
+    rowH,
+    (col) => (str) => {
+      setPdfFont(doc, str, { mono: col.mono, bold, sizePt: pt(16.2) });
+      return doc.getTextWidth(str);
+    },
+    (w) => mw(w)
+  );
+}
+
 function drawPdfTableDataRow(
   doc: jsPDF,
   columns: TableColumn[],
@@ -1316,6 +1432,9 @@ function drawPdfTableDataRow(
   rowH: number,
   opts?: { highlightBg?: string; bold?: boolean; statusColor?: string }
 ): number {
+  const layout = pdfRowLayout(doc, columns, values, rowH, opts?.bold);
+  const minRowH = rowH;
+  rowH = layout.h;
   if (opts?.highlightBg) {
     doc.setFillColor(opts.highlightBg);
     doc.setDrawColor('#CBD5E1');
@@ -1348,20 +1467,29 @@ function drawPdfTableDataRow(
           ? curX + col.width / 2
           : curX + pad;
 
-    drawPdfTruncatedText(
-      doc,
-      values[i] ?? '',
-      mx(tx),
-      my(y + rowH * 0.65),
-      mw(col.width - pad * 2),
-      {
-        mono: col.mono,
-        bold: isBold,
-        sizePt: pt(16.2),
-        color: textColor,
-        align: col.align || 'left',
-      }
-    );
+    const cellOpts = {
+      mono: col.mono,
+      bold: isBold,
+      sizePt: pt(16.2),
+      color: textColor,
+      align: col.align || ('left' as const),
+    };
+    const wrapped = layout.lines[i];
+    if (wrapped) {
+      const top = y + (rowH - wrapped.length * CELL_LINE_H) / 2;
+      wrapped.forEach((line, li) => {
+        drawPdfTruncatedText(doc, line, mx(tx), my(top + CELL_LINE_H * li + 17), mw(col.width - pad * 2), cellOpts);
+      });
+    } else {
+      drawPdfTruncatedText(
+        doc,
+        values[i] ?? '',
+        mx(tx),
+        my(y + rowH / 2 + minRowH * 0.15),
+        mw(col.width - pad * 2),
+        cellOpts
+      );
+    }
     curX += col.width;
   }
 
@@ -1796,8 +1924,11 @@ async function renderProjectPdfVector(
   y += 20;
   y = drawPdfTableHeaderRow(doc, scheduleCols, y, rowH);
 
-  for (const row of calc.orderedNodes) {
-    if (y + rowH > PAGE_H - MARGIN_BOTTOM) {
+  for (const { row, isBlockHeader, parentCode } of orderScheduleRows(calc.orderedNodes)) {
+    const { values: rowValues, statusColor } = scheduleRowCells(row, scheduleDefs, parentCode);
+    const isPanel = isBlockHeader;
+    const thisRowH = pdfRowLayout(doc, scheduleCols, rowValues, rowH, isPanel).h;
+    if (y + thisRowH > PAGE_H - MARGIN_BOTTOM) {
       doc.addPage('a4', 'landscape');
       drawPdfTruncatedText(
         doc,
@@ -1809,8 +1940,6 @@ async function renderProjectPdfVector(
       );
       y = drawPdfTableHeaderRow(doc, scheduleCols, MARGIN_TOP + 24, rowH);
     }
-
-    const { values: rowValues, statusColor, isPanel } = scheduleRowCells(row, scheduleDefs);
 
     y = drawPdfTableDataRow(doc, scheduleCols, rowValues, y, rowH, {
       highlightBg: isPanel ? '#F8FAFC' : row.fedByGenerator ? '#FFF7ED' : undefined,

@@ -1,3 +1,4 @@
+import { orderScheduleRows } from './pdfExportOptions';
 import { ALLOWED_CHILD_KINDS, INFERRED_CHILD_KINDS, isPanelKind, NODE_KIND_LABEL } from './nodeKind';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
@@ -1980,6 +1981,7 @@ export async function exportProjectToXlsx(
 
   ws2.columns = [
     { width: 17 }, // 0: Trạm / MSB
+    { width: 14 }, // Tủ cấp nguồn (tủ cha)
     { width: 12 }, // 1: Mã lộ
     { width: 34 }, // 2: Tên
     { width: 12 }, // 3: Cấp
@@ -2008,11 +2010,11 @@ export async function exportProjectToXlsx(
     { width: 14 }, // 25: Trạng thái
   ];
 
-  await addHeaderBannerBlock(wb, ws2, project, 3, 27, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 28, 400);
 
   ws2.getRow(4).height = 8;
 
-  ws2.mergeCells('A5:AA5');
+  ws2.mergeCells('A5:AB5');
   const s2Title = ws2.getCell('A5');
   s2Title.value =
     calc.totals.substationCount > 1 || calc.totals.msbCount > 1
@@ -2031,6 +2033,7 @@ export async function exportProjectToXlsx(
 
   const s2Headers = [
     'Trạm / MSB',
+    'Tủ cấp nguồn',
     'Mã lộ',
     'Tên tủ / Phụ tải',
     'Cấp',
@@ -2070,19 +2073,16 @@ export async function exportProjectToXlsx(
     c.border = HEADER_BORDER;
   });
 
-  // Cấp của mỗi dòng trong cây (MSB = 0, lộ ra MSB = 1, …) → outline (group) Excel, tối đa 7 cấp
-  const depthById = new Map<string, number>();
-  for (const n of calc.orderedNodes) {
-    const parentDepth = n.parentId !== null ? depthById.get(n.parentId) : undefined;
-    depthById.set(n.nodeId, parentDepth === undefined ? 0 : parentDepth + 1);
-  }
+  // In theo khối tủ: dòng tiêu đề tủ → các lộ ra trực tiếp (tủ con là 1 dòng như phụ tải) → khối tủ con.
+  // Outline (group) Excel: mỗi khối gom các lộ của tủ dưới dòng tiêu đề tủ.
+  const scheduleRows = orderScheduleRows(calc.orderedNodes);
 
-  calc.orderedNodes.forEach((row, idx) => {
+  scheduleRows.forEach(({ row, isBlockHeader, parentCode }, idx) => {
     const r = ws2.getRow(7 + idx);
     r.height = 22;
-    const depth = depthById.get(row.nodeId) ?? 0;
-    if (depth > 0) r.outlineLevel = Math.min(7, depth);
-    const isPanel = isPanelKind(row.kind);
+    const depth = isBlockHeader ? 0 : 1;
+    if (depth > 0) r.outlineLevel = depth;
+    const isPanel = isBlockHeader;
     const kindLabel = row.fedByGenerator
       ? `${NODE_KIND_LABEL[row.kind]} (MPĐ)`
       : NODE_KIND_LABEL[row.kind];
@@ -2095,6 +2095,7 @@ export async function exportProjectToXlsx(
 
     const vals = [
       `${row.substationCode} · ${row.msbCode}`,
+      parentCode,
       row.code,
       row.ups?.enabled ? `${row.name} [${row.ups.label}]` : row.name,
       kindLabel,
@@ -2125,8 +2126,10 @@ export async function exportProjectToXlsx(
       statusLabel,
     ];
 
-    vals.forEach((v, cIdx) => {
-      const cell = r.getCell(cIdx + 1);
+    vals.forEach((v, colIdx) => {
+      const cell = r.getCell(colIdx + 1);
+      // cIdx = chỉ số cột cũ (cột "Tủ cấp nguồn" chèn ở vị trí thứ 2 → -1)
+      const cIdx = colIdx === 0 ? 0 : colIdx === 1 ? -1 : colIdx - 1;
       cell.value = v;
       cell.border = THIN_BORDER;
 
@@ -2174,7 +2177,7 @@ export async function exportProjectToXlsx(
         } else {
           cell.numFmt = '#,##0.0';
         }
-      } else if (cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 16 || isStatusCol) {
+      } else if (cIdx === -1 || cIdx === 0 || cIdx === 1 || cIdx === 3 || cIdx === 16 || isStatusCol) {
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
       } else if (cIdx === 2) {
         // Tên tủ / phụ tải thụt lề theo cấp
@@ -2185,11 +2188,11 @@ export async function exportProjectToXlsx(
     });
   });
 
-  ws2.properties.outlineLevelRow = Math.min(7, Math.max(0, ...depthById.values()));
+  ws2.properties.outlineLevelRow = scheduleRows.some((x) => !x.isBlockHeader) ? 1 : 0;
 
   // Chú thích màu dưới bảng
   if (calc.orderedNodes.some((n) => n.fedByGenerator)) {
-    const legendRowIdx = 7 + calc.orderedNodes.length + 1;
+    const legendRowIdx = 7 + scheduleRows.length + 1;
     const swatchPanel = ws2.getCell(legendRowIdx, 2);
     swatchPanel.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GEN_FED_PANEL_FILL } };
     swatchPanel.border = THIN_BORDER;

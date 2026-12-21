@@ -11,10 +11,10 @@ import { planSldPdfSheets } from '../sldPdfPagination';
 import { buildDetailSldSvg, buildOverviewSldSvg } from '../sldPdfSheetRenderer';
 
 describe('pdfExportOptions', () => {
-  it('đủ lớp → giống bảng cũ (12 cột 1 MSB), tổng độ rộng giữ nguyên', () => {
+  it('đủ lớp → giống bảng cũ (13 cột 1 MSB, có cột tủ cấp nguồn), tổng độ rộng giữ nguyên', () => {
     const cols = resolveScheduleColumns(ALL_LAYERS_ON, false, 2188);
     expect(cols.map((c) => c.key)).toEqual([
-      'code', 'name', 'installedKw', 'kFactor', 'activeKw', 'ib', 'cable', 'iz', 'breaker', 'drop', 'ik3', 'lmax', 'status',
+      'parent', 'code', 'name', 'installedKw', 'kFactor', 'activeKw', 'ib', 'cable', 'iz', 'breaker', 'drop', 'ik3', 'lmax', 'status',
     ]);
     expect(Math.abs(cols.reduce((s, c) => s + c.width, 0) - 2188)).toBeLessThan(8);
   });

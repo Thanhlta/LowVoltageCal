@@ -97,9 +97,12 @@ export interface ScheduleColumnDef {
   width: number;
   align: 'left' | 'right' | 'center';
   mono?: boolean;
+  /** Chữ dài hơn ô → xuống dòng (dòng bảng tự cao lên) thay vì cắt "…" */
+  wrap?: boolean;
   /** Lớp thông số điều khiển cột; không có = luôn hiện */
   layer?: PdfLayerKey;
-  value: (row: CalculatedNodeResult) => string;
+  /** parentCode = mã tủ cấp nguồn của dòng (MSB → mã TBA) */
+  value: (row: CalculatedNodeResult, parentCode: string) => string;
 }
 
 export const statusTextOf = (row: CalculatedNodeResult) =>
@@ -111,20 +114,61 @@ export const statusColorOf = (row: CalculatedNodeResult) =>
 /** Các cột Bảng phụ tải (thứ tự = thứ tự in) — giống bảng cũ khi bật đủ lớp */
 export const SCHEDULE_COLUMN_DEFS: ScheduleColumnDef[] = [
   { key: 'scope', label: 'Trạm / MSB', width: 155, align: 'left', mono: true, value: (r) => `${r.substationCode}·${r.msbCode}` },
+  { key: 'parent', label: 'Tủ cấp nguồn', width: 135, align: 'left', mono: true, value: (_r, parent) => parent },
   { key: 'code', label: 'Mã lộ', width: 115, align: 'left', mono: true, value: (r) => r.code },
-  { key: 'name', label: 'Tên tủ / Phụ tải', width: 330, align: 'left', value: (r) => r.name },
+  { key: 'name', label: 'Tên tủ / Phụ tải', width: 300, align: 'left', value: (r) => r.name },
   { key: 'installedKw', label: 'Pđặt (kW)', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => r.installedKw.toFixed(1) },
   { key: 'kFactor', label: 'Ksd / Kdt', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => (r.kFactor !== undefined ? `${r.kFactorKind ?? ''} ${r.kFactor.toFixed(2)}` : '—') },
   { key: 'activeKw', label: 'Ptt (kW)', width: 112, align: 'right', mono: true, layer: 'power', value: (r) => r.activePowerKw.toFixed(1) },
   { key: 'ib', label: 'Ib (A)', width: 105, align: 'right', mono: true, layer: 'power', value: (r) => r.designCurrentA.toFixed(1) },
-  { key: 'cable', label: 'Cáp & Ống/Thang cáp', width: 335, align: 'left', mono: true, layer: 'cable', value: (r) => (r.isSpare ? '— (dự phòng)' : `${r.cableLabel} · ${r.raceway.shortLabel}`) },
+  { key: 'cable', label: 'Cáp', width: 290, align: 'left', mono: true, layer: 'cable', value: (r) => (r.isSpare ? '— (dự phòng)' : r.cableLabel) },
   { key: 'iz', label: 'Iz (A)', width: 95, align: 'right', mono: true, layer: 'cable', value: (r) => r.correctedAmpacityA.toFixed(0) },
-  { key: 'breaker', label: 'CB & Hãng / Model', width: 354, align: 'left', layer: 'breaker', value: (r) => `${r.breakerLabel} · ${r.breakerBrandLabel} ${r.equipmentSeries}` },
+  { key: 'breaker', label: 'CB', width: 290, align: 'left', layer: 'breaker', value: (r) => r.breakerLabel },
   { key: 'drop', label: 'ΔU (%)', width: 105, align: 'right', mono: true, layer: 'ik', value: (r) => `${r.cumulativeDropPercent.toFixed(2)}%` },
   { key: 'ik3', label: 'Ik3 (kA)', width: 110, align: 'right', mono: true, layer: 'ik', value: (r) => r.ik3MaxKa.toFixed(2) },
   { key: 'lmax', label: 'Lmax (m)', width: 110, align: 'right', mono: true, layer: 'ik', value: (r) => `${r.maxProtectedLengthM}` },
   { key: 'status', label: 'Kết quả', width: 150, align: 'center', value: statusTextOf },
 ];
+
+export interface ScheduleDisplayRow {
+  row: CalculatedNodeResult;
+  /** Dòng tiêu đề khối của một tủ (in đậm) — các dòng sau là lộ ra trực tiếp của tủ đó */
+  isBlockHeader: boolean;
+  /** Mã tủ cấp nguồn (tủ cha); tủ MSB → mã Trạm BA */
+  parentCode: string;
+}
+
+/**
+ * Thứ tự in Bảng phụ tải theo khối tủ: dòng tiêu đề tủ → toàn bộ lộ ra trực tiếp của tủ
+ * (tủ con chỉ là 1 dòng như một phụ tải) → sau đó mới đến khối của từng tủ con.
+ * Tránh nhầm tải của tủ cha nằm sau phần tải của tủ con (thứ tự duyệt cây phẳng).
+ */
+export function orderScheduleRows(nodes: CalculatedNodeResult[]): ScheduleDisplayRow[] {
+  const byId = new Map(nodes.map((n) => [n.nodeId, n] as const));
+  const ids = new Set(byId.keys());
+  const parentCodeOf = (n: CalculatedNodeResult) =>
+    (n.parentId !== null ? byId.get(n.parentId)?.code : undefined) ?? n.substationCode;
+  const childrenOf = new Map<string, CalculatedNodeResult[]>();
+  const roots: CalculatedNodeResult[] = [];
+  for (const n of nodes) {
+    if (n.parentId !== null && ids.has(n.parentId)) {
+      const list = childrenOf.get(n.parentId) ?? [];
+      list.push(n);
+      childrenOf.set(n.parentId, list);
+    } else {
+      roots.push(n);
+    }
+  }
+  const out: ScheduleDisplayRow[] = [];
+  const emitBlock = (panel: CalculatedNodeResult) => {
+    out.push({ row: panel, isBlockHeader: true, parentCode: parentCodeOf(panel) });
+    const kids = childrenOf.get(panel.nodeId) ?? [];
+    for (const k of kids) out.push({ row: k, isBlockHeader: false, parentCode: parentCodeOf(k) });
+    for (const k of kids) if (childrenOf.get(k.nodeId)?.length) emitBlock(k);
+  };
+  for (const r of roots) emitBlock(r);
+  return out;
+}
 
 /**
  * Cột Bảng phụ tải theo lớp thông số, co giãn để tổng độ rộng = totalWidth.
@@ -140,7 +184,8 @@ export function resolveScheduleColumns(
   );
   const sum = cols.reduce((s, c) => s + c.width, 0) || 1;
   const k = totalWidth / sum;
-  return cols.map((c) => ({ ...c, width: Math.round(c.width * k) }));
+  // Mọi ô Bảng phụ tải hiện đủ thông tin: chữ dài hơn ô thì xuống dòng
+  return cols.map((c) => ({ ...c, wrap: true, width: Math.round(c.width * k) }));
 }
 
 /** Cột bảng mục "Chống sét lan truyền SPD" */
