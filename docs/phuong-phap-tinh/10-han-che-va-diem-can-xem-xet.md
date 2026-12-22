@@ -42,7 +42,7 @@ Danh sách rà soát phương pháp tính hiện tại so với IEC / Ecodial / 
 Các quy tắc sau là lựa chọn thiết kế của công ty, cần nêu rõ khi đối chiếu với Ecodial / ETAP:
 - Kat mặc định 1,00 tải thường / 1,25 động cơ / 1,10 tủ (IEC chỉ yêu cầu Ib ≤ In ≤ Iz; 1,25 và 1,10 là dự phòng của công ty).
 - CB cấp tủ ≥ max(Kat × Ib) của các lộ ra.
-- Chia ngân sách sụt áp theo cấp, sàn 30%, nới ×1,5 / ×2 / ×3.
+- Chia ngân sách sụt áp theo cấp, sàn 30%, nới ×1,5 / ×2 / ×3; phần thừa trả lại cho tuyến cấp tủ (04 §3).
 - Không dùng cáp > 300 mm²; đi song song từ 120 mm²; ưu tiên nhiều sợi khi bằng tổng tiết diện.
 - Giới hạn sụt áp mặc định 3% / 5% (IEC loại A), chặt hơn mức cho trạm riêng (6% / 8%).
 - Máy phát chọn theo mục tiêu tải 80%; MBA gợi ý theo mức tải ≤ 85%.
@@ -58,6 +58,7 @@ Các quy tắc sau là lựa chọn thiết kế của công ty, cần nêu rõ 
 
 | Ngày | Nội dung |
 |---|---|
+| 22/12/2026 | Tuyến cấp tủ được dùng phần sụt áp mà các lộ dưới không cần tới (04 §3), thay vì chỉ chia đều theo số cấp. Promea: 13 tuyến cấp tủ giảm một cỡ cáp, không lộ nào tăng cáp, không thêm lỗi / cảnh báo. |
 | 16/12/2026 | Chia ngân sách sụt áp theo cấp (trước đây tuyến cấp tủ dùng hết ngân sách → lộ cuối phóng cáp). |
 | 16/12/2026 | Bỏ cáp 400 mm²; tuyến lớn ưu tiên nhiều sợi ≤ 300 mm². |
 | 17/12/2026 | Thêm tùy chọn dự án bỏ qua kiểm tra sụt áp lộ cuối chiếu sáng / ổ cắm (04 §3a). |

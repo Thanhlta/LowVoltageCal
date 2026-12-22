@@ -724,6 +724,11 @@ export function isDropCheckSkipped(
   );
 }
 
+/** Số lần tính lại tối đa khi trả phần ΔU thừa cho tuyến cấp tủ */
+const DROP_REBALANCE_MAX_ITER = 8;
+/** Phần ΔU thừa tuyến cấp tủ được dùng, giảm dần khi nhánh phát sinh lỗi / cảnh báo mới */
+const DROP_SPARE_SHARES = [1, 0.5, 0.25, 0];
+
 function makeDropBudget(settings: {
   maxDropPowerPercent: number;
   maxDropLightingPercent: number;
@@ -771,7 +776,35 @@ function makeDropBudget(settings: {
       const floor = (allowed * 0.3) / (levels + 1);
       return Math.max(fair, floor);
     },
+    /**
+     * ΔU tích lũy lớn nhất được phép tại cuối đoạn cấp tới từng nút để mọi lộ bên dưới giữ nguyên cáp
+     * của lượt tính `results` mà vẫn ≤ 95% giới hạn (không rơi vào vùng "gần giới hạn").
+     */
+    headroom(root: DistributionNode, results: Record<string, CalculatedNodeResult>): Map<string, number> {
+      const map = new Map<string, number>();
+      const visit = (n: DistributionNode): number => {
+        const own = n.category === 'LIGHTING' && n !== root ? settings.maxDropLightingPercent : settings.maxDropPowerPercent;
+        let h = own * VOLTAGE_DROP_NEAR_RATIO;
+        for (const c of n.children) {
+          const hc = visit(c);
+          if (!isDropCheckSkipped(c, settings)) h = Math.min(h, hc - (results[c.id]?.segmentDropPercent ?? 0));
+        }
+        map.set(n.id, h);
+        return h;
+      };
+      visit(root);
+      return map;
+    },
   };
+}
+
+/** Lộ có lỗi / cảnh báo mới (hoặc nặng hơn) so với lượt tính trước; bỏ qua mức Ghi chú */
+function hasNewProblem(before: CalculatedNodeResult, after: CalculatedNodeResult): boolean {
+  const rank = { INFO: 0, WARNING: 1, FAIL: 2 } as Record<string, number>;
+  return after.issues.some((i) => {
+    const now = rank[i.severity] ?? 0;
+    return now > 0 && !before.issues.some((b) => b.code === i.code && (rank[b.severity] ?? 0) >= now);
+  });
 }
 
 /**
@@ -3304,6 +3337,10 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
         uPhase,
       });
 
+      const mainCbCapA = pickStandardBreakerIn(ratedCurrentA * 1.25);
+
+      /** Tính toàn bộ cáp / CB của MSB với hàm trần ΔU đoạn cho trước */
+      const solveMsb = (capFor: (node: DistributionNode, upstreamDropPercent: number) => number) => {
       const feederResult = evaluateSegment({
         nodeId: rootMsb.id,
         code: rootMsb.code,
@@ -3331,7 +3368,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
         voltageLineV: uLine,
         voltagePhaseV: uPhase,
         allowedDropPercent: settings.maxDropPowerPercent,
-        segmentDropCapPercent: dropBudget.segmentCap(rootMsb, 0),
+        segmentDropCapPercent: capFor(rootMsb, 0),
         projectBreakerBrand,
         upsCalc: rootMsbUpsCalc,
         breakerOpt,
@@ -3339,7 +3376,6 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
       });
 
       // CB tổng MBA → MSB: không nên vượt ≈ 1.25 × In MBA (MBA mất bảo vệ quá tải, cáp tổng / ATS phình to)
-      const mainCbCapA = pickStandardBreakerIn(ratedCurrentA * 1.25);
       if (isSingleMsb && feederResult.selectedBreakerInA > mainCbCapA) {
         feederResult.issues.push({
           code: 'MAIN_CB_OVERSIZED',
@@ -3409,7 +3445,7 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
             voltageLineV: uLine,
             voltagePhaseV: uPhase,
             allowedDropPercent: allowedDrop,
-            segmentDropCapPercent: dropBudget.segmentCap(child, parentResult.cumulativeDropPercent),
+            segmentDropCapPercent: capFor(child, parentResult.cumulativeDropPercent),
             isLeaf: child.children.length === 0,
             skipDropCheck: isDropCheckSkipped(child, settings),
             noNeutral: !isSinglePhaseSupply(child) && !!starterOf(child),
@@ -3455,6 +3491,39 @@ function calculateSystemCore(project: Project): SystemCalculationResult {
       };
 
       traverseDown(rootMsb, feederResult, 1);
+      return { feederResult, msbNodesById, msbOrderedNodes };
+      };
+
+      // Lượt 1: chia đều ngân sách ΔU theo số cấp. Lượt 2: phần ΔU các lộ dưới không dùng tới được trả lại
+      // cho tuyến cấp tủ phía trên (cáp nhỏ hơn, lộ dưới giữ nguyên cáp). Nhánh nào phát sinh lỗi / cảnh báo mới
+      // (vd. cắt từ, chọn lọc) thì lùi dần về trần lượt 1 và tính lại; không hội tụ → dùng kết quả lượt 1.
+      const fairSolution = solveMsb(dropBudget.segmentCap);
+      let solution = fairSolution;
+      const headroom = dropBudget.headroom(rootMsb, fairSolution.msbNodesById);
+      /** Bậc lùi của từng lộ: chỉ số trong DROP_SPARE_SHARES (phần ΔU thừa được dùng; bậc cuối = 0 → trần lượt 1) */
+      const backoff = new Map<string, number>();
+      const lastStep = DROP_SPARE_SHARES.length - 1;
+      for (let iter = 0; iter < DROP_REBALANCE_MAX_ITER; iter++) {
+        const trial = solveMsb((node, up) => {
+          const fair = dropBudget.segmentCap(node, up);
+          const share = DROP_SPARE_SHARES[backoff.get(node.id) ?? 0];
+          const used = fairSolution.msbNodesById[node.id].segmentDropPercent;
+          const spare = (headroom.get(node.id) ?? 0) - up;
+          // Nhánh không còn ΔU thừa → giữ trần cũ (trần mới hẹp hơn mức đang dùng sẽ bị nới ×1.5 thành cáp nhỏ quá)
+          return share === 0 || spare < used ? fair : Math.max(fair, used + share * (spare - used));
+        });
+        const toBackOff = new Set<string>();
+        for (const res of trial.msbOrderedNodes) {
+          if (!hasNewProblem(fairSolution.msbNodesById[res.nodeId], res)) continue;
+          for (let id: string | null = res.nodeId; id; id = trial.msbNodesById[id]?.parentId ?? null) toBackOff.add(id);
+        }
+        if (toBackOff.size === 0) {
+          solution = trial;
+          break;
+        }
+        for (const id of toBackOff) backoff.set(id, Math.min(lastStep, (backoff.get(id) ?? 0) + 1));
+      }
+      const { feederResult, msbNodesById, msbOrderedNodes } = solution;
 
       const genConfig: GeneratorConfig = msbUnit.generator || {
         enabled: false,

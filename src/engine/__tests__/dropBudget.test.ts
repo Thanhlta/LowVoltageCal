@@ -49,4 +49,26 @@ describe('Ngân sách sụt áp chia theo cấp', () => {
     // MDB còn 2 cấp bên dưới, nhánh có chiếu sáng (3%) → đoạn MSB→MDB ≤ 3/3 = 1%
     expect(byCode('MDB-F1').segmentDropPercent).toBeLessThanOrEqual(1.0);
   });
+
+  it('lộ dưới cần ít sụt áp → tuyến cấp tủ dùng phần thừa, không chọn dư cáp', () => {
+    const feeder = (loadLengthM: number) => {
+      const rows: (string | number)[][] = [
+        H,
+        ['MSB-1', 'DB-X', 'DB', 'DB', '3P', 0, '', 'E', 250, ''],
+        ['DB-X', 'M1', '45kW', 'LOAD', '3P', 45, 1, 'E', loadLengthM, 'MOTOR'],
+      ];
+      const c = calculateSystem(buildProjectFromExcel(parseLoadMatrix(rows), 'x'));
+      return Object.values(c.nodesById);
+    };
+    const near = feeder(5);
+    const far = feeder(120);
+    const db = (ns: typeof near) => ns.find((n) => n.code === 'DB-X')!;
+    // Tải sát tủ: tuyến cấp tủ được vượt phần chia đều (5% / 2 cấp) → cáp nhỏ hơn khi tải ở xa
+    expect(db(near).segmentDropPercent).toBeGreaterThan(2.5);
+    expect(db(near).selectedSectionMm2).toBeLessThan(db(far).selectedSectionMm2);
+    for (const n of [...near, ...far]) {
+      expect(n.cumulativeDropPercent).toBeLessThanOrEqual(5);
+      expect(n.issues.filter((i) => i.code === 'VOLTAGE_DROP')).toEqual([]);
+    }
+  });
 });

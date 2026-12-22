@@ -54,6 +54,21 @@ trần đoạn   = max(phần đều, sàn)
 - **Sàn:** khi cấp trên đã dùng gần hết giới hạn, đoạn dưới không phóng cáp lên cỡ khổng lồ. Phần mềm chọn cáp hợp lý và **báo lỗi sụt áp** để người thiết kế xử lý tuyến cấp phía trên.
 - **Không đạt trần với cả số sợi tối đa:** nới dần trần ×1,5, ×2, ×3 (không vượt phần còn lại) và chọn phương án gần mục tiêu nhất.
 
+**Trả phần sụt áp thừa cho tuyến cấp tủ (từ 22/12/2026).** Chia đều theo số cấp không xét lộ dưới thực cần bao nhiêu, nên tuyến cấp tủ có thể bị chọn dư. Phần mềm tính hai lượt:
+
+1. **Lượt 1:** chọn cáp theo trần ở trên.
+2. **Lượt 2:** với mỗi tuyến cấp tủ, tính phần còn thừa sau khi các lộ dưới giữ nguyên cáp lượt 1:
+
+```
+mức cho phép tại lộ = 95% × giới hạn của lộ
+mức cho phép tại tủ = min(95% × giới hạn của tủ, mức cho phép từng lộ ra − ΔU đoạn của lộ đó ở lượt 1)
+trần mới của đoạn   = max(trần lượt 1, mức cho phép tại tủ − ΔU tích lũy phía trên)
+```
+
+- Tuyến gần nguồn được dùng phần thừa trước. Nhánh không còn phần thừa giữ trần lượt 1.
+- Nhánh nào phát sinh lỗi / cảnh báo mới (cắt từ, chọn lọc…) so với lượt 1 thì chỉ được dùng 50%, rồi 25% phần thừa; vẫn không đạt thì quay về trần lượt 1.
+- Lộ đèn / ổ cắm đang bỏ qua sụt áp (§3a) không tham gia.
+
 ## 3a. Tùy chọn bỏ qua sụt áp lộ chiếu sáng / ổ cắm
 
 Thông tin dự án → "Bỏ qua kiểm tra sụt áp các lộ chiếu sáng / ổ cắm" (mặc định tắt). Khi bật, áp dụng cho **lộ cuối** (phụ tải không có lộ con) thuộc nhóm Chiếu sáng hoặc Ổ cắm:
