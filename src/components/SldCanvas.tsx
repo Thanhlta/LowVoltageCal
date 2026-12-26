@@ -1,4 +1,5 @@
 import { breakerTypeText } from '../utils/breakerText';
+import { rcdSvgPoints, rcdSymbolShape } from '../utils/rcdSymbol';
 import { isSubPanelKind } from '../utils/nodeKind';
 import { isPriorityNode } from '../engine/calculator';
 import { cableTextFill } from '../utils/priorityStyle';
@@ -129,16 +130,32 @@ export function SldCanvas({
     type: string,
     selected: boolean,
     status: CheckStatus,
-    modelHint?: string
+    modelHint?: string,
+    /** Dòng rò IΔn (mA) — có giá trị = RCBO / MCCB-RCD */
+    rcdMa?: number
   ) => {
     const stroke = selected ? '#B91C1C' : getStatusStroke(status);
+    const rcd = rcdMa ? rcdSymbolShape(22) : undefined;
     return (
       <g>
         <line x1={x} y1={y - 18} x2={x} y2={y - 8} stroke={stroke} strokeWidth={2} />
-        <line x1={x - 6} y1={y - 10} x2={x} y2={y + 8} stroke={stroke} strokeWidth={2} />
-        <line x1={x} y1={y + 8} x2={x} y2={y + 18} stroke={stroke} strokeWidth={2} />
-        <line x1={x - 4} y1={y - 12} x2={x + 4} y2={y - 4} stroke={stroke} strokeWidth={1.6} />
-        <line x1={x + 4} y1={y - 12} x2={x - 4} y2={y - 4} stroke={stroke} strokeWidth={1.6} />
+        {rcd ? (
+          <>
+            {rcd.strokes.map((s, i) => (
+              <polyline key={i} points={rcdSvgPoints(s, x, y - 8)} fill="none" stroke={stroke} strokeWidth={1.5} />
+            ))}
+            <polygon points={rcdSvgPoints(rcd.arrow, x, y - 8)} fill={stroke} />
+            <polygon points={rcdSvgPoints(rcd.ring, x, y - 8)} fill="none" stroke={stroke} strokeWidth={1.5} />
+            <line x1={x} y1={y + 14} x2={x} y2={y + 18} stroke={stroke} strokeWidth={2} />
+          </>
+        ) : (
+          <>
+            <line x1={x - 6} y1={y - 10} x2={x} y2={y + 8} stroke={stroke} strokeWidth={2} />
+            <line x1={x} y1={y + 8} x2={x} y2={y + 18} stroke={stroke} strokeWidth={2} />
+            <line x1={x - 4} y1={y - 12} x2={x + 4} y2={y - 4} stroke={stroke} strokeWidth={1.6} />
+            <line x1={x + 4} y1={y - 12} x2={x - 4} y2={y - 4} stroke={stroke} strokeWidth={1.6} />
+          </>
+        )}
         <rect
           x={x - 10}
           y={y - 15}
@@ -168,7 +185,7 @@ export function SldCanvas({
               fill="#64748B"
               fontFamily="Plus Jakarta Sans, sans-serif"
             >
-              {icuKa}kA{modelHint ? ` · ${modelHint}` : ''}
+              {icuKa}kA{rcdMa ? ` ${rcdMa}mA` : ''}{modelHint ? ` · ${modelHint}` : ''}
             </text>
           </g>
         )}
@@ -307,7 +324,8 @@ export function SldCanvas({
             breakerTypeText(res),
             isSelected,
             res.status,
-            brandShort
+            brandShort,
+            res.rcd?.idnMa
           )}
 
           <line

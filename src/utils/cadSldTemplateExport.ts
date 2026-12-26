@@ -1,4 +1,5 @@
 import { breakerTypeText } from './breakerText';
+import { RCD_SYMBOL_LEFT, rcdSymbolShape } from './rcdSymbol';
 /**
  * Xuất sơ đồ đơn tuyến AutoCAD (.dxf) theo bố cục bản vẽ mẫu "SINGLE LINE DIAGRAM template.dwg":
  *  - Mỗi tủ có lộ ra (MSB / MDB / DB) là một tờ: nguồn hoặc đầu vào, thanh cái ngang, các cột lộ ra
@@ -309,6 +310,17 @@ function drawCb(r: Recorder, x: number, yTop: number, yBot: number) {
   r.arc(x - rad * 0.42, (yTop + yBot) / 2, rad, -62, 63, TPL_LAYERS.THIETBI);
 }
 
+/** CB chống dòng rò (RCBO / MCCB-RCD): dấu × tại yTop, vòng elip tại yBot, dây nối tiếp tới yWire */
+function drawRcdCb(r: Recorder, x: number, yTop: number, yBot: number, yWire: number) {
+  const L = TPL_LAYERS;
+  const shape = rcdSymbolShape(yTop - yBot);
+  const at = (pts: [number, number][]) => pts.map(([px, py]) => [x + px, yTop - py] as [number, number]);
+  for (const s of shape.strokes) r.pline(at(s), L.THIETBI);
+  r.solid(at(shape.arrow), L.THIETBI);
+  r.pline(at(shape.ring), L.THIETBI, { closed: true });
+  r.line(x, yBot, x, yWire, L.DAY);
+}
+
 /** Biến dòng CT dạng răng cưa */
 function drawCt(r: Recorder, x: number, yMid: number, size = 8) {
   r.pline(
@@ -550,8 +562,10 @@ interface SheetContext {
 function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetContext) {
   const L = TPL_LAYERS;
   r.text(x + 8, Y.feederNo, 15, String(col.feederNo), L.TEXT, { at: A.BottomLeft });
+  const rcd = col.kind === 'NODE' ? col.res?.rcd : undefined;
   r.line(x, 0, x, Y.cbTop, L.DAY);
-  drawCb(r, x, Y.cbTop, Y.cbBot);
+  if (rcd) drawRcdCb(r, x, Y.cbTop, Y.cbBot, Y.cbBot - 3);
+  else drawCb(r, x, Y.cbTop, Y.cbBot);
 
   let type = 'MCCB';
   let inA = 0;
@@ -573,9 +587,11 @@ function drawFeederColumn(r: Recorder, x: number, col: FeederColumn, ctx: SheetC
   }
   const cbColor =
     col.res?.status === 'FAIL' ? Colors.Red : col.res?.status === 'WARNING' ? Colors.Yellow : undefined;
-  r.text(x - 6, -50, 15, `${type}-${breakerPoles(col.node, type)}`, L.TEXT, { at: A.MiddleRight, color: cbColor });
-  r.text(x - 6, -79, 15, col.res?.breakerIrA ? `${inA}A Ir=${col.res.breakerIrA}A` : `${inA}A`, L.TEXT, { at: A.MiddleRight, color: cbColor });
-  r.text(x - 6, -100, 15, `${icu}kA`, L.TEXT, { at: A.MiddleRight, color: cbColor });
+  // Ký hiệu chống dòng rò nhô sang trái → dời chữ ra ngoài
+  const cbTextX = rcd ? x - (Y.cbTop - Y.cbBot) * RCD_SYMBOL_LEFT - 5 : x - 6;
+  r.text(cbTextX, -50, 15, `${type}-${breakerPoles(col.node, type)}`, L.TEXT, { at: A.MiddleRight, color: cbColor });
+  r.text(cbTextX, -79, 15, col.res?.breakerIrA ? `${inA}A Ir=${col.res.breakerIrA}A` : `${inA}A`, L.TEXT, { at: A.MiddleRight, color: cbColor });
+  r.text(cbTextX, -100, 15, rcd ? `${icu}kA ${rcd.idnMa}mA` : `${icu}kA`, L.TEXT, { at: A.MiddleRight, color: cbColor });
   // Cuộn cắt Shunt Trip: cắt lộ không ưu tiên khi có tín hiệu FIRE ALARM
   if (col.kind === 'NODE' && col.res?.fireShuntTrip) {
     r.rect(x + 18, -63, x + 31, -53, L.THIETBI);

@@ -1,4 +1,5 @@
 import { breakerTypeText } from './breakerText';
+import { rcdSvgPoints, rcdSymbolShape } from './rcdSymbol';
 import { isSubPanelKind } from './nodeKind';
 import {
   CheckStatus,
@@ -141,21 +142,31 @@ function renderBreakerSvg(
   icuKa: number,
   type: string,
   status: CheckStatus,
-  modelHint?: string
+  modelHint?: string,
+  /** Dòng rò IΔn (mA) — có giá trị = RCBO / MCCB-RCD */
+  rcdMa?: number
 ): string {
   const stroke = getStatusStroke(status);
+  const rcd = rcdMa ? rcdSymbolShape(22) : undefined;
   return `
     <g>
       <line x1="${x}" y1="${y - 18}" x2="${x}" y2="${y - 8}" stroke="${stroke}" stroke-width="2" />
-      <line x1="${x - 6}" y1="${y - 10}" x2="${x}" y2="${y + 8}" stroke="${stroke}" stroke-width="2" />
+      ${
+        rcd
+          ? `${rcd.strokes.map((s) => `<polyline points="${rcdSvgPoints(s, x, y - 8)}" fill="none" stroke="${stroke}" stroke-width="1.5" />`).join('')}
+      <polygon points="${rcdSvgPoints(rcd.arrow, x, y - 8)}" fill="${stroke}" />
+      <polygon points="${rcdSvgPoints(rcd.ring, x, y - 8)}" fill="none" stroke="${stroke}" stroke-width="1.5" />
+      <line x1="${x}" y1="${y + 14}" x2="${x}" y2="${y + 18}" stroke="${stroke}" stroke-width="2" />`
+          : `<line x1="${x - 6}" y1="${y - 10}" x2="${x}" y2="${y + 8}" stroke="${stroke}" stroke-width="2" />
       <line x1="${x}" y1="${y + 8}" x2="${x}" y2="${y + 18}" stroke="${stroke}" stroke-width="2" />
       <line x1="${x - 4}" y1="${y - 12}" x2="${x + 4}" y2="${y - 4}" stroke="${stroke}" stroke-width="1.6" />
-      <line x1="${x + 4}" y1="${y - 12}" x2="${x - 4}" y2="${y - 4}" stroke="${stroke}" stroke-width="1.6" />
+      <line x1="${x + 4}" y1="${y - 12}" x2="${x - 4}" y2="${y - 4}" stroke="${stroke}" stroke-width="1.6" />`
+      }
       ${on(
         'breaker',
         `<g transform="translate(${x + 12}, ${y - 6})">
         <text x="0" y="0" font-size="10" font-weight="600" fill="#0F172A" font-family="${FONT_MONO}">${esc(type)} ${inA}A</text>
-        <text x="0" y="12" font-size="8.8" fill="#64748B" font-family="${FONT_SANS}">${icuKa}kA${modelHint ? ` · ${esc(modelHint)}` : ''}</text>
+        <text x="0" y="12" font-size="8.8" fill="#64748B" font-family="${FONT_SANS}">${icuKa}kA${rcdMa ? ` ${rcdMa}mA` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</text>
       </g>`
       )}
     </g>
@@ -579,7 +590,7 @@ export function buildOverviewSldSvg(
 
           chunks.push(`
             <line x1="${sx}" y1="${msbBusY}" x2="${sx}" y2="${cbY - 18}" stroke="${stroke}" stroke-width="2" />
-            ${renderBreakerSvg(sx, cbY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`)}
+            ${renderBreakerSvg(sx, cbY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, `${res.breakerBrandLabel} · ${res.equipmentSeries}`, res.rcd?.idnMa)}
             <line x1="${sx}" y1="${cbY + 18}" x2="${sx}" y2="${cardTopY}" stroke="${stroke}" stroke-width="2.5" />
             ${on('cable', `<g transform="translate(${sx + 8}, ${cbY + 34})">
               <rect x="-3" y="-10" width="166" height="26" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
@@ -721,7 +732,7 @@ function renderDetailBranchSvg(
   out.push(`
     ${feederNo !== undefined ? `<text x="${x - 7}" y="${parentBusY + 16}" text-anchor="end" font-size="10" font-weight="600" fill="#475569" font-family="${FONT_MONO}">${feederNo}</text>` : ''}
     <line x1="${x}" y1="${parentBusY}" x2="${x}" y2="${breakerY - 18}" stroke="${stroke}" stroke-width="2" />
-    ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, brandShort)}
+    ${renderBreakerSvg(x, breakerY, res.selectedBreakerInA, res.selectedBreakerIcuKa, breakerTypeText(res), res.status, brandShort, res.rcd?.idnMa)}
     <line x1="${x}" y1="${cableTopY}" x2="${x}" y2="${cableBottomY}" stroke="${stroke}" stroke-width="${isSubPanelKind(node.kind) ? 2.5 : 1.75}" />
     ${res.isSpare ? '' : on('cable', `<g transform="translate(${cableTextX}, ${cableTextMidY}) rotate(-90)" font-family="${FONT_MONO}">
       <text x="0" y="0" text-anchor="middle" font-size="9.5" fill="${cableTextFill(res, '#334155')}">${esc(res.cableLabel)}</text>

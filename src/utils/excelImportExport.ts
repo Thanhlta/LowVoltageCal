@@ -1,4 +1,6 @@
 import { orderScheduleRows } from './pdfExportOptions';
+import { buildLoadFormulas, LOAD_COL, MODE_COLS } from './excelLoadFormulas';
+import { OPERATING_MODES } from '../engine/operatingModes';
 import { ALLOWED_CHILD_KINDS, INFERRED_CHILD_KINDS, isPanelKind, NODE_KIND_LABEL } from './nodeKind';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
@@ -1987,6 +1989,7 @@ export async function exportProjectToXlsx(
     { width: 12 }, // 3: Cấp
     { width: 12 }, // 4: P đặt
     { width: 11 }, // 5: Ksd / Kdt
+    { width: 9 }, // Hiệu suất η
     { width: 12 }, // 6: P tt
     { width: 12 }, // 6: Q tt
     { width: 12 }, // 7: S tt
@@ -2010,11 +2013,17 @@ export async function exportProjectToXlsx(
     { width: 14 }, // 25: Trạng thái
   ];
 
-  await addHeaderBannerBlock(wb, ws2, project, 3, 28, 400);
+  await addHeaderBannerBlock(wb, ws2, project, 3, 29, 400);
 
-  ws2.getRow(4).height = 8;
+  ws2.mergeCells('A4:AC4');
+  const s2Note = ws2.getCell('A4');
+  s2Note.value =
+    'Số màu xanh là số nhập, sửa được: P tt, Q tt, S tt, cos φ, Ib tự tính lại (xem sheet Cong_thuc_tinh). Cáp, CB, sụt áp, ngắn mạch và sheet Thong_tin_MBA_va_Tu_bu không tính lại trong Excel: sửa trong phần mềm rồi xuất lại.';
+  s2Note.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
+  s2Note.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws2.getRow(4).height = 18;
 
-  ws2.mergeCells('A5:AB5');
+  ws2.mergeCells('A5:AC5');
   const s2Title = ws2.getCell('A5');
   s2Title.value =
     calc.totals.substationCount > 1 || calc.totals.msbCount > 1
@@ -2039,6 +2048,7 @@ export async function exportProjectToXlsx(
     'Cấp',
     'P đặt (kW)',
     'Ksd (tải) / Kdt (tủ)',
+    'Hiệu suất η',
     'P tt (kW)',
     'Q tt (kVAr)',
     'S tt (kVA)',
@@ -2077,6 +2087,45 @@ export async function exportProjectToXlsx(
   // Outline (group) Excel: mỗi khối gom các lộ của tủ dưới dòng tiêu đề tủ.
   const scheduleRows = orderScheduleRows(calc.orderedNodes);
 
+  // Công thức các cột tải; điện áp và dung lượng bù nằm ở sheet Cong_thuc_tinh
+  const capRows = calc.substations.flatMap((s) => s.msbs).filter((m) => m.capacitor.enabled);
+  const nodeByKey = new Map<string, DistributionNode>();
+  for (const sub of substations) {
+    for (const m of sub.msbs) {
+      const visit = (n: DistributionNode) => {
+        nodeByKey.set(`${m.id}|${n.id}`, n);
+        n.children.forEach(visit);
+      };
+      visit(m.rootMsb);
+    }
+  }
+  const { rows: loadFormulas, usesModeColumns } = buildLoadFormulas(scheduleRows, {
+    firstRow: 7,
+    lineRef: 'U_day',
+    phaseRef: 'U_pha',
+    nodeOf: (row) => nodeByKey.get(`${row.msbId}|${row.nodeId}`),
+    capacitorOf: (row) => {
+      const i = capRows.findIndex((m) => m.msbId === row.msbId);
+      return i < 0
+        ? undefined
+        : { kvar: capRows[i].capacitor.installedKvar, ref: `Cong_thuc_tinh!$B$${FORMULA_SHEET_CAP_ROW + i}` };
+    },
+  });
+  if (usesModeColumns) {
+    for (const m of OPERATING_MODES) {
+      const label = m === 'NORMAL' ? 'Bình thường' : m === 'FIRE' ? 'Cháy' : 'Mất lưới';
+      for (const [col, unit] of [[MODE_COLS[m].p, 'P'], [MODE_COLS[m].q, 'Q']]) {
+        const c = ws2.getCell(`${col}6`);
+        c.value = `${unit} – ${label}`;
+        c.style = { ...s2HeadRow.getCell(1).style };
+        const column = ws2.getColumn(col);
+        column.width = 12;
+        column.outlineLevel = 1;
+        column.hidden = true;
+      }
+    }
+  }
+
   scheduleRows.forEach(({ row, isBlockHeader, parentCode }, idx) => {
     const r = ws2.getRow(7 + idx);
     r.height = 22;
@@ -2101,6 +2150,7 @@ export async function exportProjectToXlsx(
       kindLabel,
       row.installedKw,
       row.kFactor ?? '',
+      row.efficiency ?? '',
       row.activePowerKw,
       row.reactivePowerKvar,
       row.apparentPowerKva,
@@ -2128,8 +2178,8 @@ export async function exportProjectToXlsx(
 
     vals.forEach((v, colIdx) => {
       const cell = r.getCell(colIdx + 1);
-      // cIdx = chỉ số cột cũ (cột "Tủ cấp nguồn" chèn ở vị trí thứ 2 → -1)
-      const cIdx = colIdx === 0 ? 0 : colIdx === 1 ? -1 : colIdx - 1;
+      // cIdx = chỉ số cột cũ (cột "Tủ cấp nguồn" chèn ở vị trí thứ 2 → -1, cột η → -2)
+      const cIdx = colIdx === 0 ? 0 : colIdx === 1 ? -1 : colIdx === 7 ? -2 : colIdx < 7 ? colIdx - 1 : colIdx - 2;
       cell.value = v;
       cell.border = THIN_BORDER;
 
@@ -2167,10 +2217,10 @@ export async function exportProjectToXlsx(
         color: { argb: textArgb },
       };
 
-      const numericCols = [4, 5, 6, 7, 8, 9, 10, 11, 13, 19, 20, 21, 22, 23, 24];
+      const numericCols = [-2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 19, 20, 21, 22, 23, 24];
       if (numericCols.includes(cIdx)) {
         cell.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (cIdx === 5 || cIdx === 9 || cIdx === 10 || cIdx === 19 || cIdx === 20 || cIdx === 21 || cIdx === 22) {
+        if (cIdx === -2 || cIdx === 5 || cIdx === 9 || cIdx === 10 || cIdx === 19 || cIdx === 20 || cIdx === 21 || cIdx === 22) {
           cell.numFmt = '0.00';
         } else if (cIdx === 23 || cIdx === 13) {
           cell.numFmt = '0';
@@ -2186,6 +2236,38 @@ export async function exportProjectToXlsx(
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
       }
     });
+
+    const fx = loadFormulas[idx];
+    if (fx) {
+      const shown: Record<string, number | undefined> = {
+        installed: row.installedKw,
+        k: row.kFactor,
+        p: row.activePowerKw,
+        q: row.reactivePowerKvar,
+        s: row.apparentPowerKva,
+        cos: row.cosPhi,
+        ib: row.designCurrentA,
+      };
+      for (const [key, value] of Object.entries(fx.inputs)) {
+        const cell = r.getCell(LOAD_COL[key as keyof typeof LOAD_COL]);
+        cell.value = value;
+        cell.font = { ...cell.font, color: { argb: 'FF0000FF' } };
+      }
+      for (const [key, formula] of Object.entries(fx.formulas)) {
+        r.getCell(LOAD_COL[key as keyof typeof LOAD_COL]).value = { formula, result: shown[key] };
+      }
+    }
+    if (usesModeColumns) {
+      for (const m of OPERATING_MODES) {
+        for (const k of ['p', 'q'] as const) {
+          const v = fx?.modes?.[m][k] ?? (k === 'p' ? row.activePowerKw : row.reactivePowerKvar);
+          const cell = r.getCell(MODE_COLS[m][k]);
+          cell.value = typeof v === 'number' ? v : { formula: v };
+          cell.numFmt = '#,##0.0';
+          cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF64748B' } };
+        }
+      }
+    }
   });
 
   ws2.properties.outlineLevelRow = scheduleRows.some((x) => !x.isBlockHeader) ? 1 : 0;
@@ -2206,10 +2288,100 @@ export async function exportProjectToXlsx(
     [t1, t2].forEach((t) => (t.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF7C2D12' } }));
   }
 
+  addFormulaSheet(
+    wb,
+    project.settings.voltageLineV,
+    project.settings.voltagePhaseV,
+    capRows.map((m) => ({ code: m.msbCode, kvar: m.capacitor.installedKvar })),
+    usesModeColumns
+  );
+  // Excel tính lại toàn bộ công thức khi mở file
+  wb.calcProperties.fullCalcOnLoad = true;
+
   const safeName = project.name
     .toLowerCase()
     .replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-|-$/g, '');
   const buffer = await wb.xlsx.writeBuffer();
   triggerWorkbookDownload(buffer, `tinh-toan-ha-the-${safeName || 'du-an'}.xlsx`);
+}
+
+/** Dòng đầu tiên của danh sách tủ bù trong sheet Cong_thuc_tinh */
+const FORMULA_SHEET_CAP_ROW = 7;
+
+/** Sheet giải thích công thức các cột tải + thông số mà công thức tham chiếu (điện áp, dung lượng bù) */
+function addFormulaSheet(
+  wb: ExcelJS.Workbook,
+  voltageLineV: number,
+  voltagePhaseV: number,
+  capacitors: Array<{ code: string; kvar: number }>,
+  usesModeColumns: boolean
+) {
+  const ws = wb.addWorksheet('Cong_thuc_tinh');
+  ws.columns = [{ width: 34 }, { width: 46 }, { width: 80 }];
+  ws.pageSetup = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  const font = { name: 'Calibri', size: 10.5 };
+  const put = (rowNum: number, vals: (string | number)[], head = false) => {
+    vals.forEach((v, i) => {
+      const c = ws.getCell(rowNum, i + 1);
+      c.value = v;
+      c.font = head ? { ...font, bold: true, color: { argb: 'FFFFFFFF' } } : { ...font, bold: i === 0 };
+      if (head) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+      c.border = THIN_BORDER;
+      c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    });
+  };
+  const title = ws.getCell('A1');
+  title.value = 'CÔNG THỨC TÍNH CÁC CỘT TẢI — SHEET Bang_phu_tai_Cap_CB';
+  title.font = { ...font, size: 12, bold: true, color: { argb: 'FFB91C1C' } };
+
+  put(3, ['Thông số', 'Giá trị', 'Ghi chú'], true);
+  put(4, ['Điện áp dây U (V)', voltageLineV, 'Dùng cho lộ 3 pha']);
+  put(5, ['Điện áp pha U (V)', voltagePhaseV, 'Dùng cho lộ 1 pha']);
+  ws.getCell('B4').names = ['U_day'];
+  ws.getCell('B5').names = ['U_pha'];
+  put(6, ['Tủ bù đã lắp (kVAr)', capacitors.length ? '' : 'Không có', 'Trừ vào Q tt của tủ MSB']);
+  capacitors.forEach((c, i) => put(FORMULA_SHEET_CAP_ROW + i, [`   ${c.code}`, c.kvar, '']));
+  for (let i = 4; i < FORMULA_SHEET_CAP_ROW + capacitors.length; i++) {
+    if (typeof ws.getCell(i, 2).value === 'number') ws.getCell(i, 2).font = { ...font, color: { argb: 'FF0000FF' } };
+  }
+
+  const lines: string[][] = [
+    ['PHỤ TẢI', '', ''],
+    ['P tt (kW)', 'P đặt / η × Ksd', 'η: hiệu suất thiết bị. Ksd: hệ số sử dụng.'],
+    ['Q tt (kVAr)', 'P tt × tan(arccos(cos φ))', ''],
+    ['S tt (kVA)', '√(P tt² + Q tt²)', ''],
+    ['Ib (A), 3 pha', 'P đặt / η / cos φ × 1000 / (√3 × U dây)', 'Dòng định mức của thiết bị, không nhân Ksd (IEC 60364-4-43), nên lớn hơn dòng suy ra từ S tt.'],
+    ['Ib (A), 1 pha', 'P đặt / η / cos φ × 1000 / U pha', ''],
+    ['TỦ ĐIỆN', '', ''],
+    ['P đặt (kW)', 'Tổng P đặt các lộ ra', 'Không chia η.'],
+    ['P tt (kW)', 'Kdt × tổng P tt các lộ ra', 'Kdt: hệ số đồng thời của tủ. Tủ con là một lộ ra của tủ cha.'],
+    ['Q tt (kVAr)', 'Kdt × tổng Q tt các lộ ra', 'Riêng tủ MSB: trừ thêm dung lượng tủ bù ở trên.'],
+    ['S tt (kVA)', '√(P tt² + Q tt²)', ''],
+    ['cos φ', 'P tt / S tt', 'Tối đa 0,999.'],
+    ['Ib (A)', 'S tt × 1000 / (√3 × U dây)', 'Tủ cấp 1 pha: S tt × 1000 / U pha.'],
+    ['Tủ gộp tải', 'P tt, Q tt, S tt như phụ tải; Ib = S tt × 1000 / (√3 × U dây)', 'Tủ không khai báo tải con mà nhập P đặt: hệ số nhập ở tủ có áp vào Ib.'],
+    ['CHỌN CB', '', ''],
+    ['Kat', 'In của CB ≥ Kat × Ib', 'Kat không nhân vào P tt, S tt hay Ib. Kết quả chọn CB là số tĩnh, phần mềm tính.'],
+  ];
+  if (usesModeColumns) {
+    lines.push(
+      ['CHẾ ĐỘ VẬN HÀNH', '', ''],
+      [
+        'Cột phụ AD đến AI (đang ẩn)',
+        'P, Q của từng dòng khi Bình thường / Cháy / Mất lưới',
+        'Tải PCCC và tải thường không chạy cùng lúc. Tủ có cả hai loại lấy tổng của chế độ có dòng lớn nhất tại lúc xuất file; Excel không tự đổi chế độ.',
+      ]
+    );
+  }
+  let n = FORMULA_SHEET_CAP_ROW + capacitors.length + 1;
+  put(n++, ['Đại lượng', 'Công thức', 'Giải thích'], true);
+  for (const l of lines) {
+    put(n, l);
+    if (!l[1]) {
+      ws.mergeCells(n, 1, n, 3);
+      ws.getCell(n, 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    }
+    n++;
+  }
 }

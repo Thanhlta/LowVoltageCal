@@ -1,5 +1,6 @@
 import { isPriorityNode } from '../engine/calculator';
 import { breakerTypeText } from './breakerText';
+import { rcdSymbolShape } from './rcdSymbol';
 import { isSubPanelKind } from './nodeKind';
 import {
   Colors,
@@ -684,14 +685,31 @@ export function buildSldDxfString(
     icuKa: number,
     type: string,
     status: CheckStatus,
-    modelHint?: string
+    modelHint?: string,
+    /** Dòng rò IΔn (mA) — có giá trị = RCBO / MCCB-RCD */
+    rcdMa?: number
   ) => {
     const col = status === 'PASS' ? undefined : statusColor(status);
     addLine(x, y - 18, x, y - 8, LAYER_BREAKER, 1.5, col);
-    addLine(x - 6, y - 10, x, y + 8, LAYER_BREAKER, 1.5, col);
-    addLine(x, y + 8, x, y + 18, LAYER_BREAKER, 1.5, col);
-    addLine(x - 4, y - 12, x + 4, y - 4, LAYER_BREAKER, 1.2, col);
-    addLine(x + 4, y - 12, x - 4, y - 4, LAYER_BREAKER, 1.2, col);
+    if (rcdMa) {
+      const shape = rcdSymbolShape(22);
+      const seg = (pts: [number, number][], closed = false) => {
+        for (let i = closed ? 0 : 1; i < pts.length; i++) {
+          const [ax, ay] = pts[(i + pts.length - 1) % pts.length];
+          const [bx, by] = pts[i];
+          addLine(x + ax, y - 8 + ay, x + bx, y - 8 + by, LAYER_BREAKER, 0, col);
+        }
+      };
+      shape.strokes.forEach((s) => seg(s));
+      seg(shape.arrow, true);
+      seg(shape.ring, true);
+      addLine(x, y + 14, x, y + 18, LAYER_BREAKER, 1.5, col);
+    } else {
+      addLine(x - 6, y - 10, x, y + 8, LAYER_BREAKER, 1.5, col);
+      addLine(x, y + 8, x, y + 18, LAYER_BREAKER, 1.5, col);
+      addLine(x - 4, y - 12, x + 4, y - 4, LAYER_BREAKER, 1.2, col);
+      addLine(x + 4, y - 12, x - 4, y - 4, LAYER_BREAKER, 1.2, col);
+    }
 
     addLabel(
       x + 12,
@@ -707,7 +725,7 @@ export function buildSldDxfString(
       x + 12,
       y + 3,
       7.5,
-      `${icuKa}kA${modelHint ? ` · ${modelHint}` : ''}`,
+      `${icuKa}kA${rcdMa ? ` ${rcdMa}mA` : ''}${modelHint ? ` · ${modelHint}` : ''}`,
       LAYER_TEXT_POWER,
       MTextAttachmentPoint.MiddleLeft
     );
@@ -798,7 +816,8 @@ export function buildSldDxfString(
       res.selectedBreakerIcuKa,
       breakerTypeText(res),
       res.status,
-      brandShort
+      brandShort,
+      res.rcd?.idnMa
     );
 
     // Tuyến cáp xuống tủ / tải
@@ -2020,7 +2039,8 @@ export function buildSldDxfString(
                 res.selectedBreakerIcuKa,
                 breakerTypeText(res),
                 res.status,
-                `${res.breakerBrandLabel} - ${res.equipmentSeries}`
+                `${res.breakerBrandLabel} - ${res.equipmentSeries}`,
+                res.rcd?.idnMa
               );
               addLine(sx, cbY + 18, sx, cardTopY, LAYER_CABLE, 2.2);
 

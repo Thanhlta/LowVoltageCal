@@ -144,3 +144,29 @@ describe('Đầu vào MSB: ATS / liên động, relay chọn được, cuộn c�
     expect(st0).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe('Lộ có chống dòng rò', () => {
+  it('sơ đồ theo mẫu: RCBO ghi dòng rò và vẽ vòng elip thay ký hiệu CB thường', () => {
+    const project = firstPreset();
+    const setRcd = (mode: 'ON' | 'OFF') => {
+      const visit = (n: any) => {
+        if (n.kind === 'LOAD') n.breaker = { ...n.breaker, rcdMode: mode };
+        n.children.forEach(visit);
+      };
+      const p = structuredClone(project) as any;
+      visit(p.rootMsb);
+      (p.substations ?? []).forEach((s: any) => s.msbs.forEach((m: any) => visit(m.rootMsb)));
+      const calc = calculateSystem(p);
+      return { calc, prims: planTemplateSldSheets(p, calc).flatMap((s) => s.rec.prims) };
+    };
+    const on = setRcd('ON');
+    const off = setRcd('OFF');
+    const rings = (prims: any[]) => prims.filter((x) => x.k === 'pl' && x.closed && x.pts.length === 24).length;
+    const withRcd = on.calc.orderedNodes.filter((n) => n.rcd).length;
+    expect(withRcd).toBeGreaterThan(0);
+    expect(rings(on.prims)).toBe(withRcd);
+    expect(on.prims.filter((x: any) => x.k === 'text' && /kA 30mA$/.test(x.value))).toHaveLength(withRcd);
+    expect(rings(off.prims)).toBe(0);
+    expect(off.prims.some((x: any) => x.k === 'text' && /30mA/.test(x.value))).toBe(false);
+  });
+});
